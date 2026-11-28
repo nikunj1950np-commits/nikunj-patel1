@@ -67,7 +67,17 @@ data class OptionChainStrikeRow(
     val peVolume: Long?,
     val peIv: Double?,
     val peBuildup: OptionBuildupType,
-    val isAtm: Boolean = false
+    val isAtm: Boolean = false,
+    val ceBid: Double? = null,
+    val ceAsk: Double? = null,
+    val ceBidQty: Long? = null,
+    val ceAskQty: Long? = null,
+    val peBid: Double? = null,
+    val peAsk: Double? = null,
+    val peBidQty: Long? = null,
+    val peAskQty: Long? = null,
+    val ceMoneyness: String = "",
+    val peMoneyness: String = ""
 )
 
 data class UnusualOiAlert(

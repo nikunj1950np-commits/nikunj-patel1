@@ -141,12 +141,20 @@ enum class ChartTimeframe(
     val label: String,
     val yahooRange: String,
     val yahooInterval: String,
-    val holdingPeriodEn: String
+    val holdingPeriodEn: String,
+    val resampleGroupSize: Int = 1
 ) {
-    M5("5m", "5 Min", "5d", "5m", "Intraday Scalp (15m–90m)"),
-    M15("15m", "15 Min", "1mo", "15m", "Intraday Session (1–4 hrs)"),
-    H1("1h", "1 Hour", "3mo", "60m", "Short Swing (1–3 days)"),
-    D1("1d", "Daily", "1y", "1d", "Positional Swing (1–3 weeks)")
+    M1("1m", "1m", "1d", "1m", "Ultra-Scalp (5–20 min)", 1),
+    M3("3m", "3m", "1d", "1m", "Fast Scalp (10–45 min)", 3),
+    M5("5m", "5m", "5d", "5m", "Intraday Scalp (15m–90m)", 1),
+    M10("10m", "10m", "5d", "5m", "Intraday Momentum (30m–2h)", 2),
+    M15("15m", "15m", "1mo", "15m", "Intraday Session (1–4 hrs)", 1),
+    M30("30m", "30m", "1mo", "30m", "Intraday / BTST (2–6 hrs)", 1),
+    H1("1h", "1h", "3mo", "60m", "Short Swing (1–3 days)", 1),
+    H4("4h", "4h", "6mo", "60m", "Swing Structure (3–10 days)", 4),
+    D1("1d", "1D", "1y", "1d", "Positional Swing (1–3 weeks)", 1),
+    W1("1wk", "1W", "5y", "1wk", "Multi-Week Positional (1–6 mo)", 1),
+    MO1("1mo", "1M", "10y", "1mo", "Long-Term Investment (6m+)", 1)
 }
 
 enum class StockRecommendation(val labelEn: String, val labelHi: String) {
@@ -204,7 +212,30 @@ data class StockDeepAnalysis(
     val signalTimestampEpochMs: Long,
     val dataTimestampEpochMs: Long,
     val dataStatus: DataStatus,
-    val source: String
+    val source: String,
+    val openPrice: Double = 0.0,
+    val fiftyTwoWeekHigh: Double? = null,
+    val fiftyTwoWeekLow: Double? = null,
+    val marketCap: Double? = null,
+    val currencySymbol: String = "₹",
+    val exchangeName: String = "NSE",
+    val ema50Series: List<Double> = emptyList(),
+    val ema200Series: List<Double> = emptyList(),
+    val vwapSeries: List<Double> = emptyList(),
+    val rsiSeries: List<Double> = emptyList(),
+    val macdLineSeries: List<Double> = emptyList(),
+    val macdSignalSeries: List<Double> = emptyList(),
+    val macdHistSeries: List<Double> = emptyList(),
+    val bbUpperSeries: List<Double> = emptyList(),
+    val bbMidSeries: List<Double> = emptyList(),
+    val bbLowerSeries: List<Double> = emptyList(),
+    val supertrendSeries: List<Double> = emptyList(),
+    val supertrendBullishSeries: List<Boolean> = emptyList(),
+    val supertrendIsBullish: Boolean? = null,
+    val sectorPerfPct: Double? = null,
+    val relativeStrengthVsSector: Double? = null,
+    val relativeStrengthVsBenchmark: Double? = null,
+    val globalImpactSummary: String = ""
 )
 
 enum class FiiDiiPeriod(val labelEn: String, val labelHi: String, val days: Int) {

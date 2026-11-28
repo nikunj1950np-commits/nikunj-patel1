@@ -136,6 +136,45 @@ data class SmartAlertEntity(
     val createdAtEpochMs: Long
 )
 
+@Entity(tableName = "live_monitored_trades")
+data class LiveMonitoredTradeEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val symbol: String,
+    val displayName: String,
+    val action: String,
+    val entryPrice: Double,
+    val currentPrice: Double,
+    val initialStopLoss: Double,
+    val trailingStopLoss: Double,
+    val target1: Double,
+    val target2: Double,
+    val target3: Double,
+    val unrealizedPnlPoints: Double,
+    val unrealizedPnlPct: Double,
+    val entryStrengthScore: Int,
+    val currentStrengthScore: Int,
+    val status: String,
+    val statusReason: String,
+    val exitPrice: Double?,
+    val lastAlertMessage: String,
+    val createdAtEpochMs: Long,
+    val updatedAtEpochMs: Long,
+    val closedAtEpochMs: Long?
+)
+
+@Entity(tableName = "categorized_watchlist")
+data class CategorizedWatchlistEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val symbol: String,
+    val shortSymbol: String,
+    val displayName: String,
+    val category: String,
+    val sector: String,
+    val currencySymbol: String,
+    val notes: String,
+    val addedAtEpochMs: Long
+)
+
 @Dao
 interface MarketHistoryDao {
 
@@ -207,6 +246,32 @@ interface MarketHistoryDao {
 
     @Query("SELECT * FROM daily_report_history ORDER BY savedAtEpochMs DESC LIMIT 40")
     fun observeDailyReportHistory(): Flow<List<DailyReportHistoryEntity>>
+
+    // Live Trade Monitoring CRUD
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLiveMonitoredTrade(trade: LiveMonitoredTradeEntity): Long
+
+    @androidx.room.Update
+    suspend fun updateLiveMonitoredTrade(trade: LiveMonitoredTradeEntity)
+
+    @Query("DELETE FROM live_monitored_trades WHERE id = :id")
+    suspend fun deleteLiveMonitoredTrade(id: Long)
+
+    @Query("SELECT * FROM live_monitored_trades ORDER BY createdAtEpochMs DESC")
+    fun observeLiveMonitoredTrades(): Flow<List<LiveMonitoredTradeEntity>>
+
+    // Multi-Category Watchlist CRUD (Intraday, Swing, Long-Term, US Stocks)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCategorizedWatchlistItem(item: CategorizedWatchlistEntity): Long
+
+    @Query("DELETE FROM categorized_watchlist WHERE id = :id")
+    suspend fun deleteCategorizedWatchlistItem(id: Long)
+
+    @Query("DELETE FROM categorized_watchlist WHERE symbol = :symbol AND category = :category")
+    suspend fun deleteCategorizedWatchlistBySymbol(symbol: String, category: String)
+
+    @Query("SELECT * FROM categorized_watchlist ORDER BY addedAtEpochMs DESC")
+    fun observeCategorizedWatchlist(): Flow<List<CategorizedWatchlistEntity>>
 }
 
 @Database(
@@ -217,9 +282,11 @@ interface MarketHistoryDao {
         FiiDiiHistoryEntity::class,
         DailyReportHistoryEntity::class,
         TradingJournalEntity::class,
-        SmartAlertEntity::class
+        SmartAlertEntity::class,
+        LiveMonitoredTradeEntity::class,
+        CategorizedWatchlistEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class MarketHistoryDatabase : RoomDatabase() {

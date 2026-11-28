@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.Dashboard
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -94,7 +95,9 @@ import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.EconomicCalendarAndJournalScreen
 import com.example.ui.screens.FiiDiiIntelligenceScreen
 import com.example.ui.screens.GlobalIntelScreen
+import com.example.ui.screens.GlobalSearchScreen
 import com.example.ui.screens.IndexConstituentsScreen
+import com.example.ui.screens.IntradayTipsAndLiveMonitorScreen
 import com.example.ui.screens.MarketDecisionMakerScreen
 import com.example.ui.screens.StockDeepAnalysisScreen
 import com.example.ui.screens.StockScannerScreen
@@ -262,6 +265,8 @@ private sealed interface TerminalOverlay {
     data class TradeConfirmOrOptions(val initialTab: Int = 0) : TerminalOverlay
     data class BreakoutOrCalc(val initialTab: Int = 0) : TerminalOverlay
     data class CalendarJournalAlerts(val initialTab: Int = 0) : TerminalOverlay
+    data object GlobalSearch : TerminalOverlay
+    data class IntradayTipsMonitor(val initialTab: Int = 0) : TerminalOverlay
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -309,6 +314,9 @@ private fun IndiaUsWatchTerminalHost(
     val tradingJournalEntries by viewModel.tradingJournalEntries.collectAsStateWithLifecycle()
     val tradingJournalAnalytics by viewModel.tradingJournalAnalytics.collectAsStateWithLifecycle()
     val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
+    val liveMonitoredTrades by viewModel.liveMonitoredTrades.collectAsStateWithLifecycle()
+    val liveTradeHistoryAnalytics by viewModel.liveTradeHistoryAnalytics.collectAsStateWithLifecycle()
+    val categorizedWatchlist by viewModel.categorizedWatchlist.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var overlayStack by remember { mutableStateOf<List<TerminalOverlay>>(emptyList()) }
@@ -406,6 +414,21 @@ private fun IndiaUsWatchTerminalHost(
                         }
                     },
                     actions = {
+                        IconButton(
+                            onClick = {
+                                viewModel.searchGlobalStocks("")
+                                pushOverlay(TerminalOverlay.GlobalSearch)
+                            },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("top_global_search_btn")
+                        ) {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = "Global Stock Search (India NSE/BSE, US, ETFs)",
+                                tint = TelemetryCyan
+                            )
+                        }
                         IconButton(
                             onClick = { pushOverlay(TerminalOverlay.CommandCenter) },
                             modifier = Modifier
@@ -527,7 +550,22 @@ private fun IndiaUsWatchTerminalHost(
                                     onAddToWatchlist = { sym, name, sec ->
                                         viewModel.addStockToWatchlist(sym, name, sec)
                                     },
-                                    onOpenUrl = ::openExternalUrl
+                                    onOpenUrl = ::openExternalUrl,
+                                    onSelectOptionsExpiry = { exp ->
+                                        viewModel.loadStockOptionsChain(activeOverlay.symbol, exp)
+                                    },
+                                    onRefreshOptionsChain = {
+                                        viewModel.loadStockOptionsChain(activeOverlay.symbol, null)
+                                    },
+                                    onSaveToCategoryWatchlist = { sym, name, cat, sec, cur ->
+                                        viewModel.addToCategorizedWatchlist(
+                                            symbol = sym,
+                                            displayName = name,
+                                            category = cat,
+                                            sector = sec,
+                                            currencySymbol = cur
+                                        )
+                                    }
                                 )
 
                                 is TerminalOverlay.MarketDecision -> MarketDecisionMakerScreen(
@@ -607,6 +645,29 @@ private fun IndiaUsWatchTerminalHost(
                                     onToggleSmartAlert = viewModel::toggleSmartAlert,
                                     onDeleteSmartAlert = viewModel::deleteSmartAlert
                                 )
+
+                                TerminalOverlay.GlobalSearch -> GlobalSearchScreen(
+                                    state = uiState,
+                                    onBack = ::popOverlay,
+                                    onQueryChange = viewModel::searchGlobalStocks,
+                                    onSelectSymbol = { sym ->
+                                        popOverlay()
+                                        pushOverlay(TerminalOverlay.StockAnalysis(sym))
+                                    }
+                                )
+
+                                is TerminalOverlay.IntradayTipsMonitor -> IntradayTipsAndLiveMonitorScreen(
+                                    state = uiState,
+                                    liveTrades = liveMonitoredTrades,
+                                    analytics = liveTradeHistoryAnalytics,
+                                    initialTab = activeOverlay.initialTab,
+                                    onBack = ::popOverlay,
+                                    onRefresh = { viewModel.refreshMarketData(context) },
+                                    onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
+                                    onTrackTipLive = viewModel::trackTipInLiveMonitor,
+                                    onCloseLiveTrade = { trade -> viewModel.closeLiveMonitoredTrade(trade) },
+                                    onDeleteLiveTrade = viewModel::deleteLiveMonitoredTrade
+                                )
                             }
                         } else when (selectedTab) {
                             0 -> DashboardScreen(
@@ -640,7 +701,13 @@ private fun IndiaUsWatchTerminalHost(
                                 onOpenStopLossCalc = { pushOverlay(TerminalOverlay.BreakoutOrCalc(1)) },
                                 onOpenEconomicCalendar = { pushOverlay(TerminalOverlay.CalendarJournalAlerts(0)) },
                                 onOpenTradingJournal = { pushOverlay(TerminalOverlay.CalendarJournalAlerts(1)) },
-                                onOpenSmartAlerts = { pushOverlay(TerminalOverlay.CalendarJournalAlerts(2)) }
+                                onOpenSmartAlerts = { pushOverlay(TerminalOverlay.CalendarJournalAlerts(2)) },
+                                onOpenIntradayTips = { pushOverlay(TerminalOverlay.IntradayTipsMonitor(0)) },
+                                onOpenLiveMonitor = { pushOverlay(TerminalOverlay.IntradayTipsMonitor(1)) },
+                                onOpenGlobalSearch = {
+                                    viewModel.searchGlobalStocks("")
+                                    pushOverlay(TerminalOverlay.GlobalSearch)
+                                }
                             )
 
                             1 -> BreadthAndSectorsScreen(
@@ -649,7 +716,8 @@ private fun IndiaUsWatchTerminalHost(
                                 availableDates = availableDates,
                                 onSelectUniverse = viewModel::selectUniverse,
                                 onSelectHistoryDate = viewModel::selectHistoryDate,
-                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) }
+                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
+                                onRefresh = { viewModel.refreshMarketData(context) }
                             )
 
                             2 -> StockScannerScreen(
@@ -713,7 +781,19 @@ private fun IndiaUsWatchTerminalHost(
                                     )
                                 },
                                 onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
-                                onOpenSmartAlerts = { pushOverlay(TerminalOverlay.CalendarJournalAlerts(2)) }
+                                onOpenSmartAlerts = { pushOverlay(TerminalOverlay.CalendarJournalAlerts(2)) },
+                                categorizedWatchlist = categorizedWatchlist,
+                                onAddCategorizedWatchlist = { sym, name, cat, sec, cur, notes ->
+                                    viewModel.addToCategorizedWatchlist(
+                                        symbol = sym,
+                                        displayName = name,
+                                        category = cat,
+                                        sector = sec,
+                                        currencySymbol = cur,
+                                        notes = notes
+                                    )
+                                },
+                                onRemoveCategorizedWatchlist = viewModel::removeFromCategorizedWatchlist
                             )
                         }
                     }

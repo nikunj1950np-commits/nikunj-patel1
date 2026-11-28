@@ -66,19 +66,27 @@ import com.example.R
 import com.example.data.firebase.SavedAiReportDoc
 import com.example.data.firebase.WatchlistStockDoc
 import com.example.data.firebase.toSafeSentiment
+import androidx.compose.foundation.lazy.LazyRow
+import com.example.domain.engine.AdvancedTradingEngine
 import com.example.domain.engine.NseUniverseRegistry
 import com.example.domain.model.AppLanguage
+import com.example.domain.model.CategorizedWatchlistItem
+import com.example.domain.model.FactorImpact
+import com.example.domain.model.WatchlistCategory
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SentimentPill
 import com.example.ui.components.formatInrPrice
 import com.example.ui.components.formatSignedPct
 import com.example.ui.theme.BearishCrimson
+import com.example.ui.theme.BearishCrimsonBg
 import com.example.ui.theme.BullishEmerald
+import com.example.ui.theme.BullishEmeraldBg
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.ObsidianCanvas
 import com.example.ui.theme.SaffronAmber
+import com.example.ui.theme.SaffronAmberBg
 import com.example.ui.theme.SlateCard
 import com.example.ui.theme.TelemetryCyan
 import com.example.ui.theme.TelemetryCyanBg
@@ -103,16 +111,28 @@ fun WatchlistAndSettingsScreen(
     onSignInSuccess: () -> Unit,
     onSignOut: () -> Unit,
     onOpenStockAnalysis: (String) -> Unit = {},
-    onOpenSmartAlerts: () -> Unit = {}
+    onOpenSmartAlerts: () -> Unit = {},
+    categorizedWatchlist: List<CategorizedWatchlistItem> = emptyList(),
+    onAddCategorizedWatchlist: (String, String, WatchlistCategory, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
+    onRemoveCategorizedWatchlist: (Long) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     val isHindi = state.language == AppLanguage.HI
     var showAddDialog by remember { mutableStateOf(false) }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
+    var selectedCategory by remember { mutableStateOf(WatchlistCategory.INTRADAY) }
     var editingDoc by remember { mutableStateOf<WatchlistStockDoc?>(null) }
     var isSigningIn by remember { mutableStateOf(false) }
     var signInError by remember { mutableStateOf<String?>(null) }
+
+    val filteredCatItems = remember(categorizedWatchlist, selectedCategory) {
+        categorizedWatchlist.filter { it.category == selectedCategory }
+    }
+    val breakoutsBySymbol = remember(state.breakoutItems) {
+        state.breakoutItems.associateBy { it.quote.symbol }
+    }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -129,6 +149,194 @@ fun WatchlistAndSettingsScreen(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Multi-Category Smart Watchlists (Intraday, Swing Trading, Long-Term, US Stocks) — Works offline & signed-in
+        item {
+            SectionHeader(
+                title = if (isHindi) "4-कैटेगरी स्मार्ट वॉचलिस्ट" else "Multi-Category Watchlists",
+                subtitle = if (isHindi) "इंट्राडे • स्विंग • लॉन्ग-टर्म • यूएस शेयर (चार्ट के लिए टैप करें)" else "Intraday • Swing • Long-Term • US Stocks — Live price, technicals & breakout status",
+                trailing = {
+                    Button(
+                        onClick = { showAddCategoryDialog = true },
+                        colors = ButtonDefaults.buttonColors(containerColor = TelemetryCyan, contentColor = ObsidianCanvas),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("add_category_watchlist_btn")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isHindi) "जोड़ें" else "Add", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+            Spacer(Modifier.height(8.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(WatchlistCategory.entries, key = { it.id }) { cat ->
+                    val count = categorizedWatchlist.count { it.category == cat }
+                    FilterChip(
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = cat },
+                        label = {
+                            Text(
+                                text = "${if (isHindi) cat.labelHi else cat.labelEn} ($count)",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TelemetryCyanBg,
+                            selectedLabelColor = TelemetryCyan,
+                            containerColor = CarbonSurface
+                        ),
+                        modifier = Modifier.testTag("watchlist_cat_chip_${cat.id}")
+                    )
+                }
+            }
+        }
+
+        if (filteredCatItems.isEmpty()) {
+            item {
+                EmptyTerminalHint(
+                    if (selectedCategory == WatchlistCategory.US_STOCKS) {
+                        "No US stocks in this list yet. Tap '+ Add' to track NVDA, AAPL, MSFT, TSLA, or open any US stock via Global Search."
+                    } else {
+                        "No stocks in ${selectedCategory.labelEn} watchlist yet. Tap '+ Add' or save from any Stock Detail page."
+                    }
+                )
+            }
+        } else {
+            items(filteredCatItems, key = { "cat_${it.id}" }) { item ->
+                val quote = state.allStockQuotes[item.symbol]
+                val breakout = breakoutsBySymbol[item.symbol]
+                val nseSym = AdvancedTradingEngine.toNseFnOSymbol(item.symbol)?.first
+                val lotSize = nseSym?.let { AdvancedTradingEngine.NSE_FNO_LOT_SIZES[it] }
+
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onOpenStockAnalysis(item.symbol) }
+                        .testTag("cat_watchlist_card_${item.shortSymbol}")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        text = item.shortSymbol,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onBackground,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    if (lotSize != null) {
+                                        Surface(color = TelemetryCyanBg, shape = RoundedCornerShape(5.dp)) {
+                                            Text(
+                                                text = "F&O Lot $lotSize",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = TelemetryCyan,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    if (breakout != null) {
+                                        val isBull = breakout.direction == FactorImpact.POSITIVE
+                                        Surface(
+                                            color = if (isBull) BullishEmeraldBg else BearishCrimsonBg,
+                                            shape = RoundedCornerShape(5.dp)
+                                        ) {
+                                            Text(
+                                                text = if (breakout.isBreakout) "BREAKOUT" else if (breakout.isBreakdown) "BREAKDOWN" else "MOMENTUM",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isBull) BullishEmerald else BearishCrimson,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Text(
+                                    text = "${item.displayName} • ${item.sector}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (quote != null) {
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = "${item.currencySymbol}${formatInrPrice(quote.price)}",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = formatSignedPct(quote.changePercent),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (quote.changePercent >= 0) BullishEmerald else BearishCrimson,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                } else {
+                                    Surface(color = SlateCard, shape = RoundedCornerShape(6.dp)) {
+                                        Text(
+                                            text = "Tap for Live Chart →",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TelemetryCyan,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { onRemoveCategorizedWatchlist(item.id) },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(Icons.Default.Delete, contentDescription = "Remove", tint = BearishCrimson, modifier = Modifier.size(18.dp))
+                                }
+                            }
+                        }
+
+                        // Technical status chips (EMA / VWAP / RSI) if quote available
+                        if (quote != null) {
+                            val t = quote.technicals
+                            val emaBull = (t.ema9 != null && t.ema21 != null && t.ema9 > t.ema21)
+                            val aboveVwap = (t.vwap != null && quote.price >= t.vwap)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Trend: ${if (emaBull) "EMA9>21" else "EMA9<21"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (emaBull) BullishEmerald else BearishCrimson
+                                )
+                                Text(
+                                    text = "VWAP: ${if (aboveVwap) "Above" else "Below"}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (aboveVwap) BullishEmerald else SaffronAmber
+                                )
+                                t.rsi14?.let { rsi ->
+                                    Text(
+                                        text = "RSI: ${String.format(java.util.Locale.US, "%.0f", rsi)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = TelemetryCyan
+                                    )
+                                }
+                            }
+                        }
+
+                        if (item.notes.isNotBlank()) {
+                            Text(
+                                text = "Note: ${item.notes}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Cloud Watchlist Section
         if (!isSignedIn) {
             item {
@@ -607,6 +815,18 @@ fun WatchlistAndSettingsScreen(
         }
     }
 
+    if (showAddCategoryDialog) {
+        AddCategoryWatchlistDialog(
+            initialCategory = selectedCategory,
+            onDismiss = { showAddCategoryDialog = false },
+            onSave = { sym, name, cat, sector, cur, notes ->
+                onAddCategorizedWatchlist(sym, name, cat, sector, cur, notes)
+                selectedCategory = cat
+                showAddCategoryDialog = false
+            }
+        )
+    }
+
     if (showAddDialog) {
         AddWatchlistDialog(
             onDismiss = { showAddDialog = false },
@@ -628,6 +848,79 @@ fun WatchlistAndSettingsScreen(
             }
         )
     }
+}
+
+@Composable
+private fun AddCategoryWatchlistDialog(
+    initialCategory: WatchlistCategory,
+    onDismiss: () -> Unit,
+    onSave: (String, String, WatchlistCategory, String, String, String) -> Unit
+) {
+    var symbolInput by remember { mutableStateOf("") }
+    var notesInput by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf(initialCategory) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CarbonSurface,
+        title = { Text("Add to Category Watchlist") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(WatchlistCategory.entries) { cat ->
+                        FilterChip(
+                            selected = category == cat,
+                            onClick = { category = cat },
+                            label = { Text(cat.labelEn, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = symbolInput,
+                    onValueChange = { symbolInput = it.uppercase() },
+                    label = {
+                        Text(
+                            if (category == WatchlistCategory.US_STOCKS) {
+                                "US Ticker (e.g. NVDA, AAPL, TSLA, MSFT)"
+                            } else {
+                                "NSE Symbol (e.g. RELIANCE, HDFCBANK, TCS)"
+                            }
+                        )
+                    },
+                    singleLine = true
+                )
+                OutlinedTextField(
+                    value = notesInput,
+                    onValueChange = { notesInput = it },
+                    label = { Text("Setup / Thesis Notes (Optional)") },
+                    maxLines = 2
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val raw = symbolInput.trim()
+                    if (raw.isNotEmpty()) {
+                        val isUs = category == WatchlistCategory.US_STOCKS
+                        val fullSym = if (isUs || raw.contains(".") || raw.startsWith("^")) raw else "$raw.NS"
+                        val meta = NseUniverseRegistry.bySymbol[fullSym]
+                        onSave(
+                            fullSym,
+                            meta?.name ?: raw.removeSuffix(".NS"),
+                            category,
+                            meta?.primarySector?.titleEn ?: if (isUs) "US Equity" else "NSE Equity",
+                            if (isUs) "$" else "₹",
+                            notesInput
+                        )
+                    }
+                }
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 @Composable

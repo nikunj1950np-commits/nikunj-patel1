@@ -17,16 +17,28 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -40,12 +52,14 @@ import com.example.domain.model.MarketBreadthSummary
 import com.example.domain.model.MarketUniverse
 import com.example.domain.model.SectorMetrics
 import com.example.domain.model.SectorTrend
+import com.example.domain.model.UniverseDetailedBreadth
 import com.example.ui.components.BreadthProgressBar
 import com.example.ui.components.DataStatusBadge
 import com.example.ui.components.DivergenceAlertBanner
 import com.example.ui.components.MarketBreadthHistoryChart
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.formatCompactVolume
+import com.example.ui.components.formatInrPrice
 import com.example.ui.components.formatSignedPct
 import com.example.ui.theme.BearishCrimson
 import com.example.ui.theme.BearishCrimsonBg
@@ -69,10 +83,12 @@ fun BreadthAndSectorsScreen(
     availableDates: List<String>,
     onSelectUniverse: (MarketUniverse) -> Unit,
     onSelectHistoryDate: (String) -> Unit,
-    onOpenStockAnalysis: (String) -> Unit = {}
+    onOpenStockAnalysis: (String) -> Unit = {},
+    onRefresh: () -> Unit = {}
 ) {
     val isHindi = state.language == AppLanguage.HI
-    var subTab by remember { mutableIntStateOf(0) } // 0 = 9 Universes, 1 = 15 Sectors, 2 = Rotation & History
+    var subTab by remember { mutableIntStateOf(0) } // 0 = Breadth Explorer & 9 Universes, 1 = 15 Sectors, 2 = Rotation & History
+    var selectedDetailUniverse by remember { mutableStateOf(MarketUniverse.NIFTY_50) }
 
     LazyColumn(
         modifier = Modifier
@@ -84,7 +100,7 @@ fun BreadthAndSectorsScreen(
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val tabs = listOf(
-                    if (isHindi) "9 इंडेक्स ब्रेड्थ" else "9 Universes",
+                    if (isHindi) "ब्रेड्थ डैशबोर्ड" else "Breadth & 9 Indices",
                     if (isHindi) "15 सेक्टर स्कैनर" else "15 Sectors",
                     if (isHindi) "रोटेशन और इतिहास" else "Rotation & History"
                 )
@@ -109,21 +125,80 @@ fun BreadthAndSectorsScreen(
 
         when (subTab) {
             0 -> {
+                // Detailed Live Breadth Explorer for NIFTY 50, BANK NIFTY, SENSEX 30
+                item {
+                    DetailedIndexBreadthExplorerCard(
+                        selectedUniverse = selectedDetailUniverse,
+                        detailedMap = state.detailedBreadthByUniverse,
+                        isRefreshing = state.isRefreshingMarket,
+                        isHindi = isHindi,
+                        onSelectDetailUniverse = { selectedDetailUniverse = it },
+                        onOpenStockAnalysis = onOpenStockAnalysis,
+                        onRefresh = onRefresh
+                    )
+                }
+
                 item {
                     SectionHeader(
                         title = if (isHindi) "संपूर्ण भारतीय मार्केट ब्रेड्थ डैशबोर्ड" else "Complete Indian Market Breadth (9 Universes)",
                         subtitle = if (isHindi) "बिना डबल-काउंटिंग के प्रत्येक इंडेक्स की स्वतंत्र ब्रेड्थ" else "Independent breadth calculated per universe without double-counting"
                     )
                 }
-                items(MarketUniverse.entries, key = { it.id }) { universe ->
-                    val summary = state.breadthByUniverse[universe]
-                    if (summary != null) {
-                        UniverseBreadthCard(
-                            summary = summary,
-                            isSelected = universe == state.selectedUniverse,
-                            isHindi = isHindi,
-                            onSelect = { onSelectUniverse(universe) }
-                        )
+
+                if (state.breadthByUniverse.isEmpty()) {
+                    item {
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+                            border = BorderStroke(1.dp, HairlineBorder),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("breadth_loading_or_empty_card")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(16.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (state.isRefreshingMarket) {
+                                    CircularProgressIndicator(color = TelemetryCyan, modifier = Modifier.size(28.dp))
+                                    Text(
+                                        text = if (isHindi) "लाइव NSE ब्रेड्थ डेटा सिंक हो रहा है..." else "Syncing live NSE market breadth across all 9 indices...",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    Text(
+                                        text = if (isHindi) "ब्रेड्थ डेटा अभी लोड नहीं हुआ है। पुनः प्रयास करें।" else "Market breadth data is currently unavailable. Tap Refresh to sync live NSE feeds.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = SaffronAmber
+                                    )
+                                    Button(
+                                        onClick = onRefresh,
+                                        colors = ButtonDefaults.buttonColors(containerColor = TelemetryCyan, contentColor = ObsidianCanvas),
+                                        modifier = Modifier.testTag("breadth_retry_btn")
+                                    ) {
+                                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("Refresh Market Breadth", fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    items(MarketUniverse.entries, key = { it.id }) { universe ->
+                        val summary = state.breadthByUniverse[universe]
+                        if (summary != null) {
+                            UniverseBreadthCard(
+                                summary = summary,
+                                isSelected = universe == state.selectedUniverse,
+                                isHindi = isHindi,
+                                onSelect = { onSelectUniverse(universe) }
+                            )
+                        }
                     }
                 }
             }
@@ -540,6 +615,273 @@ private fun RotationListCard(
                         style = MaterialTheme.typography.labelSmall,
                         color = if (sec.pctChange >= 0) BullishEmerald else BearishCrimson
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailedIndexBreadthExplorerCard(
+    selectedUniverse: MarketUniverse,
+    detailedMap: Map<MarketUniverse, UniverseDetailedBreadth>,
+    isRefreshing: Boolean,
+    isHindi: Boolean,
+    onSelectDetailUniverse: (MarketUniverse) -> Unit,
+    onOpenStockAnalysis: (String) -> Unit,
+    onRefresh: () -> Unit
+) {
+    val coreUniverses = listOf(MarketUniverse.NIFTY_50, MarketUniverse.BANK_NIFTY, MarketUniverse.SENSEX_30)
+    val detail = detailedMap[selectedUniverse]
+    var showAllConstituents by remember(selectedUniverse) { mutableStateOf(false) }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        border = BorderStroke(1.2.dp, TelemetryCyan.copy(alpha = 0.5f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("detailed_breadth_explorer_card")
+    ) {
+        Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isHindi) "इंडेक्स ब्रेड्थ और तकनीकी स्थिति" else "Index Breadth & Technical Internals",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TelemetryCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "VWAP / EMA 9 / EMA 21 • 52W High/Low • Tap any stock for Chart",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = onRefresh, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh breadth", tint = TelemetryCyan, modifier = Modifier.size(15.dp))
+                }
+            }
+
+            // Selector Chips: NIFTY 50 | BANK NIFTY | SENSEX 30
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                coreUniverses.forEach { univ ->
+                    FilterChip(
+                        selected = selectedUniverse == univ,
+                        onClick = { onSelectDetailUniverse(univ) },
+                        label = { Text(if (isHindi) univ.titleHi else univ.titleEn, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TelemetryCyanBg,
+                            selectedLabelColor = TelemetryCyan,
+                            containerColor = CarbonSurface
+                        ),
+                        modifier = Modifier.testTag("detail_breadth_chip_${univ.id}")
+                    )
+                }
+            }
+
+            if (detail == null) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (isRefreshing) {
+                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = TelemetryCyan)
+                    }
+                    Text(
+                        text = if (isRefreshing) "Computing constituent breadth & technical percentages..." else "Sync market data to view detailed breadth internals.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                // Bullish / Bearish Breadth Badge + A/D counts
+                val badgeBg = if (detail.isBullishBreadth) BullishEmeraldBg else BearishCrimsonBg
+                val badgeFg = if (detail.isBullishBreadth) BullishEmerald else BearishCrimson
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        color = badgeBg,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, badgeFg.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = if (detail.isBullishBreadth) "BULLISH BREADTH" else "BEARISH BREADTH",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = badgeFg,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Text(
+                        text = "Adv ${detail.advancing} / Dec ${detail.declining} / Unch ${detail.unchanged} • A/D ${String.format(Locale.US, "%.2f", detail.adRatio)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+
+                BreadthProgressBar(detail.advancing, detail.declining, detail.unchanged)
+
+                // Technical Internals Grid: % Above VWAP, % Above EMA 9, % Above EMA 21, 52W High/Low
+                Surface(color = CarbonSurface, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        MetricMini(
+                            "% > VWAP",
+                            detail.pctAboveVwap?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—",
+                            if ((detail.pctAboveVwap ?: 0.0) >= 50.0) BullishEmerald else BearishCrimson
+                        )
+                        MetricMini(
+                            "% > EMA9",
+                            detail.pctAboveEma9?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—",
+                            if ((detail.pctAboveEma9 ?: 0.0) >= 50.0) BullishEmerald else BearishCrimson
+                        )
+                        MetricMini(
+                            "% > EMA21",
+                            detail.pctAboveEma21?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—",
+                            if ((detail.pctAboveEma21 ?: 0.0) >= 50.0) BullishEmerald else BearishCrimson
+                        )
+                        MetricMini("52W H / L", "${detail.new52WeekHighs} / ${detail.new52WeekLows}", SaffronAmber)
+                    }
+                }
+
+                // Strongest 5 Stocks (Clickable -> Stock Detail)
+                if (detail.strongestStocks.isNotEmpty()) {
+                    Text(
+                        text = if (isHindi) "सबसे मजबूत शेयर (चार्ट के लिए टैप करें)" else "Strongest Constituents (Tap for Chart)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BullishEmerald,
+                        fontWeight = FontWeight.Bold
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(detail.strongestStocks, key = { "strong_${it.symbol}" }) { q ->
+                            Surface(
+                                color = BullishEmeraldBg.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, BullishEmerald.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .clickable { onOpenStockAnalysis(q.symbol) }
+                                    .testTag("breadth_strong_${q.shortSymbol}")
+                            ) {
+                                Text(
+                                    text = "${q.shortSymbol} ${formatSignedPct(q.changePercent)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BullishEmerald,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Weakest 5 Stocks (Clickable -> Stock Detail)
+                if (detail.weakestStocks.isNotEmpty()) {
+                    Text(
+                        text = if (isHindi) "सबसे कमजोर शेयर (चार्ट के लिए टैप करें)" else "Weakest Constituents (Tap for Chart)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BearishCrimson,
+                        fontWeight = FontWeight.Bold
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(detail.weakestStocks, key = { "weak_${it.symbol}" }) { q ->
+                            Surface(
+                                color = BearishCrimsonBg.copy(alpha = 0.55f),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, BearishCrimson.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .clickable { onOpenStockAnalysis(q.symbol) }
+                                    .testTag("breadth_weak_${q.shortSymbol}")
+                            ) {
+                                Text(
+                                    text = "${q.shortSymbol} ${formatSignedPct(q.changePercent)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BearishCrimson,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Expandable Full Constituent List
+                if (detail.constituents.isNotEmpty()) {
+                    HorizontalDivider(color = HairlineBorder)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showAllConstituents = !showAllConstituents }
+                            .padding(vertical = 4.dp)
+                            .testTag("toggle_breadth_constituents_btn"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (showAllConstituents) "Hide All ${detail.constituents.size} Constituents" else "View All ${detail.constituents.size} Clickable Constituents",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TelemetryCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Icon(
+                            imageVector = if (showAllConstituents) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = "Toggle constituents",
+                            tint = TelemetryCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    if (showAllConstituents) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            detail.constituents.forEach { q ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(CarbonSurface, RoundedCornerShape(8.dp))
+                                        .clickable { onOpenStockAnalysis(q.symbol) }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = q.shortSymbol,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = q.name,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1
+                                        )
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = "₹${formatInrPrice(q.price)}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onBackground,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = formatSignedPct(q.changePercent),
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = if (q.changePercent >= 0) BullishEmerald else BearishCrimson,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

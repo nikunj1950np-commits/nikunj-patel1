@@ -27,8 +27,12 @@ import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.MonitorHeart
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ShowChart
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Verified
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -60,8 +64,11 @@ import com.example.domain.model.HistoricalBreadthPoint
 import com.example.domain.model.IndexListCategory
 import com.example.domain.model.IndexQuote
 import com.example.domain.model.IntradaySignal
+import com.example.domain.model.IntradayTipAction
 import com.example.domain.model.MacroQuote
 import com.example.domain.model.MarketDecisionSnapshot
+import com.example.domain.model.MarketSessionPhase
+import com.example.domain.model.MarketSessionStatus
 import com.example.domain.model.MarketUniverse
 import com.example.domain.model.OfficialNewsItem
 import com.example.domain.model.OptionDecisionAction
@@ -129,7 +136,10 @@ fun DashboardScreen(
     onOpenStopLossCalc: () -> Unit = {},
     onOpenEconomicCalendar: () -> Unit = {},
     onOpenTradingJournal: () -> Unit = {},
-    onOpenSmartAlerts: () -> Unit = {}
+    onOpenSmartAlerts: () -> Unit = {},
+    onOpenIntradayTips: () -> Unit = {},
+    onOpenLiveMonitor: () -> Unit = {},
+    onOpenGlobalSearch: () -> Unit = {}
 ) {
     val isHindi = state.language == AppLanguage.HI
     var showGainers by remember { mutableStateOf(true) }
@@ -163,6 +173,53 @@ fun DashboardScreen(
                 isHindi = isHindi,
                 onRefresh = onRefresh
             )
+        }
+
+        // Automatic IST Market Session Detection & Global Stock Search Bar
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MarketSessionStatusCard(
+                    session = state.marketSession,
+                    isHindi = isHindi,
+                    providerName = state.providerName
+                )
+                Surface(
+                    color = CarbonSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenGlobalSearch)
+                        .testTag("dashboard_global_search_bar")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = "Global Stock Search",
+                            tint = TelemetryCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = if (isHindi) {
+                                "NSE, BSE, F&O, US शेयर (NVDA, AAPL), ETF खोजें..."
+                            } else {
+                                "Search NSE, BSE, F&O, US Stocks (NVDA, AAPL), ETFs..."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
         }
 
         // SECTION 1: TOP INDICES (Nifty 50, Sensex 30, Bank Nifty, Nifty 500) + MACRO STRIP
@@ -270,7 +327,7 @@ fun DashboardScreen(
             )
         }
 
-        // GLOBALMARKET IQ ADVANCED INTRADAY SUITE (MODULES 11–19)
+        // GLOBALMARKET IQ ADVANCED INTRADAY SUITE (MODULES 11–19 + TIPS & LIVE MONITOR)
         item {
             IntradaySuiteLauncherCard(
                 state = state,
@@ -282,7 +339,9 @@ fun DashboardScreen(
                 onOpenStopLossCalc = onOpenStopLossCalc,
                 onOpenEconomicCalendar = onOpenEconomicCalendar,
                 onOpenTradingJournal = onOpenTradingJournal,
-                onOpenSmartAlerts = onOpenSmartAlerts
+                onOpenSmartAlerts = onOpenSmartAlerts,
+                onOpenIntradayTips = onOpenIntradayTips,
+                onOpenLiveMonitor = onOpenLiveMonitor
             )
         }
 
@@ -1126,6 +1185,87 @@ private fun AiMarketDecisionSummaryCard(
 }
 
 @Composable
+private fun MarketSessionStatusCard(
+    session: MarketSessionStatus,
+    isHindi: Boolean,
+    providerName: String
+) {
+    val (bg, accent) = when (session.phase) {
+        MarketSessionPhase.LIVE_MARKET -> BullishEmeraldBg to BullishEmerald
+        MarketSessionPhase.PRE_MARKET -> TelemetryCyanBg to TelemetryCyan
+        MarketSessionPhase.POST_MARKET -> SaffronAmberBg to SaffronAmber
+        MarketSessionPhase.WEEKEND, MarketSessionPhase.EXCHANGE_HOLIDAY -> BearishCrimsonBg to BearishCrimson
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("market_session_status_card")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Default.Schedule, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = if (isHindi) session.titleHi else session.titleEn,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = accent,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Surface(
+                    color = bg,
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.6f))
+                ) {
+                    Text(
+                        text = if (isHindi) session.badgeLabelHi else session.badgeLabelEn,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Text(
+                text = if (isHindi) session.subtitleHi else session.subtitleEn,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "IST: ${session.currentIstFormatted}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TelemetryCyan
+                )
+                Text(
+                    text = "Next Session: ${session.nextTradingSessionLabel}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = "Last Trading Day: ${session.lastTradingDayLabel} • Source: $providerName",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 private fun IntradaySuiteLauncherCard(
     state: TerminalUiState,
     isHindi: Boolean,
@@ -1136,11 +1276,14 @@ private fun IntradaySuiteLauncherCard(
     onOpenStopLossCalc: () -> Unit,
     onOpenEconomicCalendar: () -> Unit,
     onOpenTradingJournal: () -> Unit,
-    onOpenSmartAlerts: () -> Unit
+    onOpenSmartAlerts: () -> Unit,
+    onOpenIntradayTips: () -> Unit = {},
+    onOpenLiveMonitor: () -> Unit = {}
 ) {
     val cc = state.commandCenter
     val breakoutsCount = state.breakoutItems.size
     val confirmedCount = state.tradeConfirmations.count { it.stage == com.example.domain.model.TradeConfirmationStage.CONFIRMED }
+    val actionableTipsCount = state.intradayTips.count { it.action != IntradayTipAction.WAIT }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = CarbonSurface),
@@ -1165,8 +1308,8 @@ private fun IntradaySuiteLauncherCard(
                     )
                     Text(
                         text = cc?.let {
-                            "${if (isHindi) it.status.labelHi else it.status.labelEn} • $breakoutsCount breakouts • $confirmedCount confirmed"
-                        } ?: "Command Center • Options Chain • Breakouts • Journal",
+                            "${if (isHindi) it.status.labelHi else it.status.labelEn} • $actionableTipsCount tips • $breakoutsCount breakouts • $confirmedCount confirmed"
+                        } ?: "Intraday Tips • Live Monitor • Options Chain • Breakouts",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -1179,6 +1322,70 @@ private fun IntradaySuiteLauncherCard(
                     modifier = Modifier.testTag("suite_open_cockpit_btn")
                 ) {
                     Text(if (isHindi) "कॉकपिट →" else "Cockpit →", color = TelemetryCyan, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            // Highlighted New Pro Row: Intraday Tips Monitor & Live Trade Monitor
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    color = BullishEmeraldBg.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, BullishEmerald.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onOpenIntradayTips)
+                        .testTag("tile_intraday_tips_monitor")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.ShowChart, contentDescription = "Intraday Tips", tint = BullishEmerald, modifier = Modifier.size(18.dp))
+                        Column {
+                            Text(
+                                text = if (isHindi) "इंट्राडे टिप्स" else "Intraday Tips",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = BullishEmerald,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "$actionableTipsCount active / ${state.intradayTips.size} tracked",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    color = TelemetryCyanBg.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onOpenLiveMonitor)
+                        .testTag("tile_live_trade_monitor")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.MonitorHeart, contentDescription = "Live Trade Monitor", tint = TelemetryCyan, modifier = Modifier.size(18.dp))
+                        Column {
+                            Text(
+                                text = if (isHindi) "लाइव ट्रेड मॉनिटर" else "Live Monitor",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TelemetryCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Trailing SL • P/L • Alerts",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
 

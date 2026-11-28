@@ -31,16 +31,37 @@ object StockDeepAnalysisEngine {
         source: String,
         dataTimestampEpochMs: Long,
         allNews: List<OfficialNewsItem>,
-        nowEpochMs: Long = System.currentTimeMillis()
+        nowEpochMs: Long = System.currentTimeMillis(),
+        openPrice: Double = fallbackQuote?.openPrice ?: bars.lastOrNull()?.open ?: 0.0,
+        fiftyTwoWeekHigh: Double? = fallbackQuote?.fiftyTwoWeekHigh,
+        fiftyTwoWeekLow: Double? = fallbackQuote?.fiftyTwoWeekLow,
+        marketCap: Double? = fallbackQuote?.marketCap,
+        currencySymbol: String = fallbackQuote?.currencySymbol ?: if (MarketSessionEngine.isIndianSymbol(symbol)) "₹" else "$",
+        exchangeName: String = if (MarketSessionEngine.isIndianSymbol(symbol)) "NSE" else "US",
+        displayNameOverride: String? = null,
+        sectorPerfPct: Double? = null,
+        benchmarkPerfPct: Double? = null,
+        globalImpactSummary: String = ""
     ): StockDeepAnalysis {
         val meta = NseUniverseRegistry.bySymbol[symbol]
-        val shortSym = meta?.shortSymbol ?: fallbackQuote?.shortSymbol ?: symbol.removeSuffix(".NS")
-        val name = meta?.name ?: fallbackQuote?.name ?: shortSym
-        val sectorName = meta?.primarySector?.titleEn ?: fallbackQuote?.primarySector?.titleEn ?: "NSE Equity"
+        val shortSym = meta?.shortSymbol ?: fallbackQuote?.shortSymbol ?: symbol.removeSuffix(".NS").removeSuffix(".BO")
+        val name = displayNameOverride?.takeIf { it.isNotBlank() } ?: meta?.name ?: fallbackQuote?.name ?: shortSym
+        val isIndian = MarketSessionEngine.isIndianSymbol(symbol)
+        val sectorName = meta?.primarySector?.titleEn
+            ?: fallbackQuote?.primarySector?.titleEn
+            ?: if (isIndian) "NSE Equity / Index" else "Global / US Market"
 
         val closes = bars.map { it.close }
         val ema9Series = TechnicalIndicatorEngine.calculateEmaSeries(closes, 9)
         val ema21Series = TechnicalIndicatorEngine.calculateEmaSeries(closes, 21)
+        val ema50Series = TechnicalIndicatorEngine.calculateEmaSeries(closes, 50)
+        val ema200Series = TechnicalIndicatorEngine.calculateEmaSeries(closes, 200)
+        val vwapSeries = TechnicalIndicatorEngine.calculateVwapSeries(bars)
+        val rsiSeries = TechnicalIndicatorEngine.calculateRsiSeries(closes, 14)
+        val macdSeries = TechnicalIndicatorEngine.calculateMacdSeries(closes)
+        val bollinger = TechnicalIndicatorEngine.calculateBollingerBands(closes, 20, 2.0)
+        val supertrend = TechnicalIndicatorEngine.calculateSupertrend(bars, 10, 3.0)
+
         val ema9 = ema9Series.lastOrNull()?.takeIf { !it.isNaN() }
         val ema21 = ema21Series.lastOrNull()?.takeIf { !it.isNaN() }
         val prevEma9 = if (ema9Series.size >= 2) ema9Series[ema9Series.size - 2].takeIf { !it.isNaN() } else null
@@ -48,7 +69,7 @@ object StockDeepAnalysisEngine {
 
         val rsi14 = TechnicalIndicatorEngine.calculateRsi(closes, 14)
         val macd = TechnicalIndicatorEngine.calculateMacd(closes)
-        val vwap = if (timeframe == ChartTimeframe.M5 || timeframe == ChartTimeframe.M15) {
+        val vwap = if (timeframe in listOf(ChartTimeframe.M1, ChartTimeframe.M3, ChartTimeframe.M5, ChartTimeframe.M10, ChartTimeframe.M15, ChartTimeframe.M30)) {
             TechnicalIndicatorEngine.calculateVwap(bars.takeLast(50))
         } else {
             TechnicalIndicatorEngine.calculateVwap(bars.takeLast(10))
@@ -75,7 +96,7 @@ object StockDeepAnalysisEngine {
             hay.contains(shortSym.lowercase(Locale.US)) ||
                 hay.contains(name.substringBefore(" ").lowercase(Locale.US).takeIf { it.length >= 4 } ?: "____") ||
                 (meta != null && meta.primarySector in item.dimension.impactedSectors)
-        }.take(5)
+        }.take(6)
 
         val change = currentPrice - previousClose
         val changePct = if (previousClose > 0.0) (change / previousClose) * 100.0 else 0.0
@@ -121,8 +142,8 @@ object StockDeepAnalysisEngine {
             else reasons += "EMA 9 is above EMA 21 (${fmt2(ema9!!)} > ${fmt2(ema21!!)}), confirming uptrend."
             reasons += "RSI 14 is bullish at ${fmt1(rsi14!!)} (above 55 momentum threshold)."
             reasons += "MACD confirms bullish momentum (Histogram ${fmtSigned(macd!!.histogram)})."
-            if (vwapBull) reasons += "Price (₹${fmt2(currentPrice)}) holds above VWAP (₹${fmt2(vwap!!)})."
-            if (brokeResistance) reasons += "Price broke above recent resistance ₹${fmt2(breakoutLevel!!)}."
+            if (vwapBull) reasons += "Price ($currencySymbol${fmt2(currentPrice)}) holds above VWAP ($currencySymbol${fmt2(vwap!!)})."
+            if (brokeResistance) reasons += "Price broke above recent resistance $currencySymbol${fmt2(breakoutLevel!!)}."
             if (isVolBreakout) reasons += "Volume breakout active at ${fmt2(rvol!!)}x recent 20-bar average."
 
             entryLow = currentPrice - riskUnit * 0.15
@@ -140,8 +161,8 @@ object StockDeepAnalysisEngine {
             else reasons += "EMA 9 is below EMA 21 (${fmt2(ema9!!)} < ${fmt2(ema21!!)}), confirming downtrend."
             reasons += "RSI 14 shows bearish momentum at ${fmt1(rsi14!!)} (below 45)."
             reasons += "MACD confirms bearish momentum (Histogram ${fmtSigned(macd!!.histogram)})."
-            if (vwapBear) reasons += "Price (₹${fmt2(currentPrice)}) trades below VWAP (₹${fmt2(vwap!!)})."
-            if (brokeSupport) reasons += "Price broke below recent support ₹${fmt2(breakdownLevel!!)}."
+            if (vwapBear) reasons += "Price ($currencySymbol${fmt2(currentPrice)}) trades below VWAP ($currencySymbol${fmt2(vwap!!)})."
+            if (brokeSupport) reasons += "Price broke below recent support $currencySymbol${fmt2(breakdownLevel!!)}."
             if (isVolBreakout) reasons += "Volume expansion at ${fmt2(rvol!!)}x average supports downside pressure."
 
             entryLow = currentPrice - riskUnit * 0.15
@@ -167,11 +188,15 @@ object StockDeepAnalysisEngine {
                 }
             }
             if (reasons.isEmpty()) {
-                reasons += "Current price ₹${fmt2(currentPrice)} is between Support ₹${supports.firstOrNull()?.let { fmt2(it) } ?: "—"} and Resistance ₹${resistances.firstOrNull()?.let { fmt2(it) } ?: "—"}."
+                reasons += "Current price $currencySymbol${fmt2(currentPrice)} is between Support $currencySymbol${supports.firstOrNull()?.let { fmt2(it) } ?: "—"} and Resistance $currencySymbol${resistances.firstOrNull()?.let { fmt2(it) } ?: "—"}."
                 reasons += "WAIT until EMA 9/21, RSI 14, MACD, VWAP, and Volume align cleanly."
             }
             setupExplanation = "Confirmation missing on ${timeframe.label} timeframe. WAIT is preferred over forcing a low-quality setup."
         }
+
+        val rsVsSector = sectorPerfPct?.let { changePct - it }
+        val rsVsBenchmark = benchmarkPerfPct?.let { changePct - it }
+        val sanitizedStatus = MarketSessionEngine.sanitizeStatusForSymbol(symbol, dataStatus, nowEpochMs)
 
         return StockDeepAnalysis(
             symbol = symbol,
@@ -204,8 +229,16 @@ object StockDeepAnalysisEngine {
             breakoutLevel = breakoutLevel,
             breakdownLevel = breakdownLevel,
             priceActionSummary = priceActionSummary,
-            deliveryDataNote = "DATA NOT AVAILABLE — NSE security-wise delivery % requires NSE Bhavcopy / authorized broker feed.",
-            fiiDiiStockNote = "DATA NOT AVAILABLE — Stock-level institutional holdings update quarterly via exchange filings.",
+            deliveryDataNote = if (isIndian) {
+                "DATA NOT AVAILABLE — NSE security-wise delivery % requires NSE Bhavcopy / authorized broker feed."
+            } else {
+                "US/Global equity — delivery % is an NSE India metric."
+            },
+            fiiDiiStockNote = if (isIndian) {
+                "DATA NOT AVAILABLE — Stock-level institutional holdings update quarterly via exchange filings."
+            } else {
+                "Institutional 13F ownership updates quarterly via SEC filings."
+            },
             relatedNews = relatedNews,
             recommendation = recommendation,
             reasons = reasons,
@@ -220,8 +253,31 @@ object StockDeepAnalysisEngine {
             setupExplanation = setupExplanation,
             signalTimestampEpochMs = nowEpochMs,
             dataTimestampEpochMs = dataTimestampEpochMs,
-            dataStatus = dataStatus,
-            source = source
+            dataStatus = sanitizedStatus,
+            source = source,
+            openPrice = openPrice,
+            fiftyTwoWeekHigh = fiftyTwoWeekHigh,
+            fiftyTwoWeekLow = fiftyTwoWeekLow,
+            marketCap = marketCap,
+            currencySymbol = currencySymbol,
+            exchangeName = exchangeName,
+            ema50Series = ema50Series,
+            ema200Series = ema200Series,
+            vwapSeries = vwapSeries,
+            rsiSeries = rsiSeries,
+            macdLineSeries = macdSeries.macdLine,
+            macdSignalSeries = macdSeries.signalLine,
+            macdHistSeries = macdSeries.histogram,
+            bbUpperSeries = bollinger.upper,
+            bbMidSeries = bollinger.middle,
+            bbLowerSeries = bollinger.lower,
+            supertrendSeries = supertrend.values,
+            supertrendBullishSeries = supertrend.isBullish,
+            supertrendIsBullish = supertrend.isBullish.lastOrNull(),
+            sectorPerfPct = sectorPerfPct,
+            relativeStrengthVsSector = rsVsSector,
+            relativeStrengthVsBenchmark = rsVsBenchmark,
+            globalImpactSummary = globalImpactSummary
         )
     }
 

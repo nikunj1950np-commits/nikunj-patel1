@@ -150,7 +150,12 @@ data class StockQuote(
     val technicals: StockTechnicals,
     val dataStatus: DataStatus,
     val source: String,
-    val lastUpdatedEpochMs: Long
+    val lastUpdatedEpochMs: Long,
+    val openPrice: Double = 0.0,
+    val fiftyTwoWeekHigh: Double? = null,
+    val fiftyTwoWeekLow: Double? = null,
+    val marketCap: Double? = null,
+    val currencySymbol: String = "₹"
 )
 
 data class MarketBreadthSummary(

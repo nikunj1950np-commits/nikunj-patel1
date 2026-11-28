@@ -10,8 +10,10 @@ import com.example.data.firebase.UserCloudRepository
 import com.example.data.firebase.WatchlistStockDoc
 import com.example.data.firebase.toSafeLanguage
 import com.example.data.local.BreadthSnapshotEntity
+import com.example.data.local.CategorizedWatchlistEntity
 import com.example.data.local.DailyReportHistoryEntity
 import com.example.data.local.FiiDiiHistoryEntity
+import com.example.data.local.LiveMonitoredTradeEntity
 import com.example.data.local.MarketHistoryDao
 import com.example.data.local.NewsImpactHistoryEntity
 import com.example.data.local.SectorSnapshotEntity
@@ -21,16 +23,19 @@ import com.example.data.remote.ConfigurableBrokerAdapter
 import com.example.data.remote.FreePublicMarketDataProvider
 import com.example.data.remote.MarketDataProvider
 import com.example.data.remote.OfficialNewsRssService
+import com.example.domain.engine.AdvancedTradingEngine
 import com.example.domain.engine.BacktestValidationEngine
 import com.example.domain.engine.IntradaySuiteEngine
 import com.example.domain.engine.MarketAnalyticsEngine
 import com.example.domain.engine.MarketDecisionEngine
+import com.example.domain.engine.MarketSessionEngine
 import com.example.domain.engine.OhlcvBar
 import com.example.domain.engine.StockDeepAnalysisEngine
 import com.example.domain.model.ApiConnectionStatus
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.BacktestValidationResult
 import com.example.domain.model.BreakoutScannerItem
+import com.example.domain.model.CategorizedWatchlistItem
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.CommandCenterSnapshot
 import com.example.domain.model.DailyMarketReport
@@ -42,13 +47,21 @@ import com.example.domain.model.FiiDiiAiInterpretation
 import com.example.domain.model.FiiDiiDerivativesData
 import com.example.domain.model.FiiDiiFlowData
 import com.example.domain.model.FiiDiiHistoryPoint
+import com.example.domain.model.GlobalSearchSuggestion
 import com.example.domain.model.HistoricalBreadthPoint
 import com.example.domain.model.IndexQuote
 import com.example.domain.model.IntradaySignal
+import com.example.domain.model.IntradayTipAction
+import com.example.domain.model.IntradayTipSignal
+import com.example.domain.model.LiveMonitoredTrade
+import com.example.domain.model.LiveTradeAlertEvent
+import com.example.domain.model.LiveTradeHistoryAnalytics
+import com.example.domain.model.LiveTradeStatus
 import com.example.domain.model.MacroQuote
 import com.example.domain.model.MarketBreadthSummary
 import com.example.domain.model.MarketCondition
 import com.example.domain.model.MarketDecisionSnapshot
+import com.example.domain.model.MarketSessionStatus
 import com.example.domain.model.MarketStrengthAssessment
 import com.example.domain.model.MarketUniverse
 import com.example.domain.model.NewsCountry
@@ -63,11 +76,14 @@ import com.example.domain.model.SmartAlertItem
 import com.example.domain.model.SmartAlertRuleType
 import com.example.domain.model.StockDeepAnalysis
 import com.example.domain.model.StockFilterType
+import com.example.domain.model.StockOptionsChainData
 import com.example.domain.model.StockQuote
 import com.example.domain.model.TrackingDimension
 import com.example.domain.model.TradeConfirmationResult
 import com.example.domain.model.TradingJournalAnalytics
 import com.example.domain.model.TradingJournalItem
+import com.example.domain.model.UniverseDetailedBreadth
+import com.example.domain.model.WatchlistCategory
 import com.example.util.BreakingNewsNotifier
 import com.google.firebase.firestore.FirebaseFirestoreException
 import java.util.Calendar
@@ -178,6 +194,16 @@ data class TerminalUiState(
     ),
     val economicCalendar: List<EconomicCalendarEvent> = emptyList(),
     val commandCenter: CommandCenterSnapshot? = null,
+
+    // Advanced Trading Terminal Upgrade State
+    val marketSession: MarketSessionStatus = MarketSessionEngine.evaluateSession(),
+    val intradayTips: List<IntradayTipSignal> = emptyList(),
+    val detailedBreadthByUniverse: Map<MarketUniverse, UniverseDetailedBreadth> = emptyMap(),
+    val globalSearchQuery: String = "",
+    val globalSearchResults: List<GlobalSearchSuggestion> = emptyList(),
+    val isSearchingGlobal: Boolean = false,
+    val activeStockOptionsChain: AsyncPanelState<StockOptionsChainData> = AsyncPanelState.Idle,
+    val liveTradeAlerts: List<LiveTradeAlertEvent> = emptyList(),
 
     // Alert Preferences
     val breakingAlertsEnabled: Boolean = true,
@@ -357,15 +383,51 @@ class MarketTerminalViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val liveMonitoredTrades: StateFlow<List<LiveMonitoredTrade>> =
+        historyDao.observeLiveMonitoredTrades()
+            .map { rows -> rows.map { it.toDomainTrade() } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val liveTradeHistoryAnalytics: StateFlow<LiveTradeHistoryAnalytics> =
+        liveMonitoredTrades
+            .map { AdvancedTradingEngine.computeLiveTradeHistoryAnalytics(it) }
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000L),
+                AdvancedTradingEngine.computeLiveTradeHistoryAnalytics(emptyList())
+            )
+
+    val categorizedWatchlist: StateFlow<List<CategorizedWatchlistItem>> =
+        historyDao.observeCategorizedWatchlist()
+            .map { rows ->
+                rows.map { r ->
+                    CategorizedWatchlistItem(
+                        id = r.id,
+                        symbol = r.symbol,
+                        shortSymbol = r.shortSymbol,
+                        displayName = r.displayName,
+                        category = WatchlistCategory.entries.firstOrNull { it.id == r.category }
+                            ?: WatchlistCategory.INTRADAY,
+                        sector = r.sector,
+                        currencySymbol = r.currencySymbol,
+                        notes = r.notes,
+                        addedAtEpochMs = r.addedAtEpochMs
+                    )
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     private var openingLeaderSector: NseSector? = null
     private var previousSectorPctMap: Map<NseSector, Double> = emptyMap()
     private var lastBreadthSnapshotSavedMs: Long = 0L
     private var lastSectorSnapshotSavedMs: Long = 0L
     private var lastAlertedDivergenceState: MarketCondition? = null
     private var lastAutoIntradayReportMs: Long = 0L
+    private var globalSearchJob: kotlinx.coroutines.Job? = null
 
     init {
         observeUserPreferences()
+        searchGlobalStocks("")
         refreshAllData()
         startAutoRefreshLoop()
         startIntradayReportScheduler()
@@ -400,8 +462,19 @@ class MarketTerminalViewModel(
     private fun startAutoRefreshLoop() {
         viewModelScope.launch {
             while (isActive) {
-                delay(5L * 60L * 1000L) // Refresh breadth & quotes every 5 minutes during session
-                refreshMarketData()
+                delay(5L * 60L * 1000L) // Refresh every 5 minutes ONLY when exchange session is active
+                val session = MarketSessionEngine.evaluateSession()
+                _uiState.update {
+                    it.copy(
+                        marketSession = session,
+                        selectedReportType = if (!session.isIndianExchangeOpen && it.dailyReportState is AsyncPanelState.Idle) {
+                            session.recommendedReportType
+                        } else it.selectedReportType
+                    )
+                }
+                if (session.shouldAutoRefreshLive) {
+                    refreshMarketData()
+                }
             }
         }
     }
@@ -409,8 +482,9 @@ class MarketTerminalViewModel(
     private fun startIntradayReportScheduler() {
         viewModelScope.launch {
             while (isActive) {
-                delay(30L * 60L * 1000L) // Every 30 minutes during Indian market hours (9:15–15:30 IST)
-                if (isIndianMarketHoursIst() && _uiState.value.indices.isNotEmpty()) {
+                delay(30L * 60L * 1000L) // Every 30 minutes during active Indian market hours (9:15–15:30 IST, non-holiday)
+                val session = MarketSessionEngine.evaluateSession()
+                if (session.isIndianExchangeOpen && _uiState.value.indices.isNotEmpty()) {
                     val now = System.currentTimeMillis()
                     if (now - lastAutoIntradayReportMs >= 29L * 60L * 1000L) {
                         lastAutoIntradayReportMs = now
@@ -616,6 +690,58 @@ class MarketTerminalViewModel(
                     }
                 }
 
+                // Advanced Terminal Upgrade: IST Session Detection, Intraday Tips, Detailed Breadth & Live Trade Monitor
+                val sessionStatus = MarketSessionEngine.evaluateSession(bundle.lastSyncEpochMs)
+                val detailedBreadth = listOf(
+                    MarketUniverse.NIFTY_50,
+                    MarketUniverse.BANK_NIFTY,
+                    MarketUniverse.SENSEX_30
+                ).associateWith { univ ->
+                    AdvancedTradingEngine.computeDetailedUniverseBreadth(univ, bundle.stockQuotes)
+                }
+                val intradayTips = AdvancedTradingEngine.generateIntradayTips(
+                    indices = bundle.indices,
+                    indexDailyBars = bundle.indexDailyBars,
+                    stockQuotes = bundle.stockQuotes,
+                    breadthByUniverse = breadthMap,
+                    niftyDerivatives = bundle.niftyDerivatives,
+                    bankNiftyDerivatives = bundle.bankNiftyDerivatives,
+                    nowEpochMs = bundle.lastSyncEpochMs
+                )
+
+                // Auto-monitor active live trades against fresh market quotes & dispatch real alerts
+                val newTradeAlerts = mutableListOf<LiveTradeAlertEvent>()
+                liveMonitoredTrades.value.filter { it.isActive }.forEachIndexed { idx, activeTrade ->
+                    val livePrice = bundle.indices[activeTrade.symbol]?.price
+                        ?: bundle.stockQuotes[activeTrade.symbol]?.price
+                    val deriv = when (activeTrade.symbol) {
+                        "^NSEI" -> bundle.niftyDerivatives
+                        "^NSEBANK" -> bundle.bankNiftyDerivatives
+                        else -> null
+                    }
+                    val eval = AdvancedTradingEngine.evaluateActiveTrade(
+                        trade = activeTrade,
+                        livePrice = livePrice,
+                        stockQuote = bundle.stockQuotes[activeTrade.symbol],
+                        derivatives = deriv,
+                        nowEpochMs = bundle.lastSyncEpochMs
+                    )
+                    if (eval.updatedTrade != activeTrade) {
+                        historyDao.updateLiveMonitoredTrade(eval.updatedTrade.toEntity())
+                    }
+                    eval.alertEvent?.let { ev ->
+                        newTradeAlerts += ev
+                        if (context != null) {
+                            BreakingNewsNotifier.sendAlert(
+                                context = context,
+                                title = ev.title,
+                                body = ev.message,
+                                notificationId = 5100 + (activeTrade.id.toInt() % 400) + idx
+                            )
+                        }
+                    }
+                }
+
                 _uiState.update {
                     it.copy(
                         isRefreshingMarket = false,
@@ -644,7 +770,14 @@ class MarketTerminalViewModel(
                         breakoutItems = breakoutItems,
                         sectorRotationIntel = sectorRotationIntel,
                         economicCalendar = economicEvents,
-                        commandCenter = commandCenter
+                        commandCenter = commandCenter,
+                        marketSession = sessionStatus,
+                        selectedReportType = if (it.dailyReportState is AsyncPanelState.Idle) {
+                            sessionStatus.recommendedReportType
+                        } else it.selectedReportType,
+                        intradayTips = intradayTips,
+                        detailedBreadthByUniverse = detailedBreadth,
+                        liveTradeAlerts = (newTradeAlerts + it.liveTradeAlerts).take(25)
                     )
                 }
             } catch (e: CancellationException) {
@@ -1013,13 +1146,18 @@ class MarketTerminalViewModel(
     }
 
     /**
-     * Module 4: Loads real multi-timeframe candles (5m, 15m, 1h, Daily) and computes
-     * the 15-point stock analysis with numbered BUY/SELL/WAIT reasoning + optional Gemini commentary.
+     * Loads real multi-timeframe candles (all 11 timeframes: 1m..1M) and computes
+     * full technicals (EMA 9/21/50/200, VWAP, RSI, MACD, Bollinger Bands, Supertrend),
+     * 52W High/Low, Market Cap, Relative Strength vs Sector/Benchmark, Global Impact, and Options Chain.
      */
     fun loadStockDeepAnalysis(
         symbol: String,
         timeframe: ChartTimeframe = _uiState.value.selectedStockTimeframe
     ) {
+        val prevSymbol = _uiState.value.activeStockSymbol
+        if (prevSymbol != symbol) {
+            loadStockOptionsChain(symbol, selectedExpiry = null)
+        }
         viewModelScope.launch {
             _uiState.update {
                 it.copy(
@@ -1032,6 +1170,18 @@ class MarketTerminalViewModel(
                 val state = _uiState.value
                 val cachedQuote = state.allStockQuotes[symbol]
                 val parsed = marketProvider.fetchStockTimeframeBars(symbol, timeframe)
+
+                val isIndian = MarketSessionEngine.isIndianSymbol(symbol)
+                val sectorPerf = cachedQuote?.let { q ->
+                    state.sectorMetrics.firstOrNull { it.sector == q.primarySector }?.pctChange
+                }
+                val benchmarkPerf = if (isIndian) {
+                    state.indices["^NSEI"]?.changePercent
+                } else {
+                    state.macroQuotes.firstOrNull { it.id == "SP500" }?.changePercent
+                }
+                val globalImpact = buildGlobalImpactSummary(symbol, state.macroQuotes, state.indices["^NSEI"])
+
                 if (parsed == null) {
                     if (cachedQuote != null) {
                         val fallbackAnalysis = StockDeepAnalysisEngine.analyzeStock(
@@ -1047,7 +1197,10 @@ class MarketTerminalViewModel(
                             dataStatus = cachedQuote.dataStatus,
                             source = cachedQuote.source,
                             dataTimestampEpochMs = cachedQuote.lastUpdatedEpochMs,
-                            allNews = state.officialNews
+                            allNews = state.officialNews,
+                            sectorPerfPct = sectorPerf,
+                            benchmarkPerfPct = benchmarkPerf,
+                            globalImpactSummary = globalImpact
                         )
                         _uiState.update { it.copy(stockAnalysisState = AsyncPanelState.Success(fallbackAnalysis)) }
                     } else {
@@ -1071,7 +1224,17 @@ class MarketTerminalViewModel(
                     dataStatus = parsed.dataStatus,
                     source = "Yahoo Finance (${parsed.exchangeName})",
                     dataTimestampEpochMs = parsed.marketTimeMs,
-                    allNews = state.officialNews
+                    allNews = state.officialNews,
+                    openPrice = parsed.openPrice,
+                    fiftyTwoWeekHigh = parsed.fiftyTwoWeekHigh,
+                    fiftyTwoWeekLow = parsed.fiftyTwoWeekLow,
+                    marketCap = parsed.marketCap,
+                    currencySymbol = parsed.currencySymbol,
+                    exchangeName = parsed.exchangeName,
+                    displayNameOverride = parsed.displayName,
+                    sectorPerfPct = sectorPerf,
+                    benchmarkPerfPct = benchmarkPerf,
+                    globalImpactSummary = globalImpact
                 )
                 _uiState.update { it.copy(stockAnalysisState = AsyncPanelState.Success(analysis)) }
 
@@ -1092,6 +1255,177 @@ class MarketTerminalViewModel(
                 }
             }
         }
+    }
+
+    fun searchGlobalStocks(query: String) {
+        _uiState.update { it.copy(globalSearchQuery = query, isSearchingGlobal = true) }
+        globalSearchJob?.cancel()
+        globalSearchJob = viewModelScope.launch {
+            if (query.trim().length >= 2) delay(260L)
+            try {
+                val results = marketProvider.searchGlobalSymbols(query)
+                _uiState.update { it.copy(globalSearchResults = results, isSearchingGlobal = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isSearchingGlobal = false) }
+            }
+        }
+    }
+
+    fun loadStockOptionsChain(symbol: String, selectedExpiry: String? = null) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(activeStockOptionsChain = AsyncPanelState.Loading) }
+            try {
+                val chain = marketProvider.fetchOptionsChainForSymbol(symbol, selectedExpiry)
+                if (chain != null) {
+                    _uiState.update { it.copy(activeStockOptionsChain = AsyncPanelState.Success(chain)) }
+                } else {
+                    _uiState.update {
+                        it.copy(activeStockOptionsChain = AsyncPanelState.Error("Options chain unavailable for $symbol."))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(activeStockOptionsChain = AsyncPanelState.Error(e.localizedMessage ?: "Options chain fetch failed."))
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // LIVE TRADE MONITORING & MULTI-CATEGORY WATCHLIST OPERATIONS
+    // =========================================================================
+
+    fun trackTipInLiveMonitor(tip: IntradayTipSignal) {
+        if (tip.action == IntradayTipAction.WAIT || tip.stopLoss == null || tip.target1 == null) {
+            _uiState.update { it.copy(userMessage = "Only confirmed BUY/SELL signals with SL & Targets can be tracked.") }
+            return
+        }
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            historyDao.insertLiveMonitoredTrade(
+                LiveMonitoredTradeEntity(
+                    symbol = tip.symbol,
+                    displayName = tip.displayName,
+                    action = tip.action.name,
+                    entryPrice = tip.currentPrice,
+                    currentPrice = tip.currentPrice,
+                    initialStopLoss = tip.stopLoss,
+                    trailingStopLoss = tip.stopLoss,
+                    target1 = tip.target1,
+                    target2 = tip.target2 ?: (tip.target1 * 1.01),
+                    target3 = tip.target3 ?: (tip.target1 * 1.02),
+                    unrealizedPnlPoints = 0.0,
+                    unrealizedPnlPct = 0.0,
+                    entryStrengthScore = tip.strengthScore,
+                    currentStrengthScore = tip.strengthScore,
+                    status = LiveTradeStatus.ACTIVE.name,
+                    statusReason = "Entry confirmed & live monitoring started at ${String.format(Locale.US, "%,.2f", tip.currentPrice)}.",
+                    exitPrice = null,
+                    lastAlertMessage = "Entry confirmed (${tip.action.labelEn})",
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now,
+                    closedAtEpochMs = null
+                )
+            )
+            _uiState.update {
+                it.copy(userMessage = "Tracking ${tip.displayName} (${tip.action.labelEn}) in Live Trade Monitor (Informational only).")
+            }
+        }
+    }
+
+    fun closeLiveMonitoredTrade(trade: LiveMonitoredTrade, reason: String = "Manually closed by trader") {
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            historyDao.updateLiveMonitoredTrade(
+                trade.copy(
+                    status = LiveTradeStatus.CLOSED_MANUAL,
+                    statusReason = reason,
+                    exitPrice = trade.currentPrice,
+                    updatedAtEpochMs = now,
+                    closedAtEpochMs = now
+                ).toEntity()
+            )
+            _uiState.update { it.copy(userMessage = "${trade.displayName} moved to Trade History.") }
+        }
+    }
+
+    fun deleteLiveMonitoredTrade(id: Long) {
+        viewModelScope.launch {
+            historyDao.deleteLiveMonitoredTrade(id)
+            _uiState.update { it.copy(userMessage = "Removed monitored trade record.") }
+        }
+    }
+
+    fun addToCategorizedWatchlist(
+        symbol: String,
+        displayName: String,
+        category: WatchlistCategory,
+        sector: String = "",
+        currencySymbol: String = if (MarketSessionEngine.isIndianSymbol(symbol)) "₹" else "$",
+        notes: String = ""
+    ) {
+        val cleaned = symbol.trim().uppercase(Locale.US)
+        if (cleaned.isEmpty()) return
+        val finalSym = if (category == WatchlistCategory.US_STOCKS || cleaned.startsWith("^") || cleaned.contains(".")) {
+            cleaned
+        } else {
+            "$cleaned.NS"
+        }
+        val shortSym = finalSym.removeSuffix(".NS").removeSuffix(".BO")
+        viewModelScope.launch {
+            historyDao.deleteCategorizedWatchlistBySymbol(finalSym, category.id)
+            historyDao.insertCategorizedWatchlistItem(
+                CategorizedWatchlistEntity(
+                    symbol = finalSym,
+                    shortSymbol = shortSym,
+                    displayName = displayName.ifBlank { shortSym },
+                    category = category.id,
+                    sector = sector.ifBlank { if (category == WatchlistCategory.US_STOCKS) "US Equity" else "NSE Equity" },
+                    currencySymbol = if (category == WatchlistCategory.US_STOCKS) "$" else currencySymbol,
+                    notes = notes.trim(),
+                    addedAtEpochMs = System.currentTimeMillis()
+                )
+            )
+            _uiState.update {
+                it.copy(userMessage = "$shortSym saved to ${category.labelEn} Watchlist.")
+            }
+        }
+    }
+
+    fun removeFromCategorizedWatchlist(id: Long) {
+        viewModelScope.launch {
+            historyDao.deleteCategorizedWatchlistItem(id)
+            _uiState.update { it.copy(userMessage = "Removed from category watchlist.") }
+        }
+    }
+
+    private fun buildGlobalImpactSummary(
+        symbol: String,
+        macros: List<MacroQuote>,
+        niftyQuote: IndexQuote?
+    ): String {
+        val nasdaq = macros.firstOrNull { it.id == "NASDAQ" }
+        val sp500 = macros.firstOrNull { it.id == "SP500" }
+        val brent = macros.firstOrNull { it.id == "BRENT" }
+        val usdinr = macros.firstOrNull { it.id == "USDINR" }
+        val vix = macros.firstOrNull { it.id == "INDIAVIX" }
+        val parts = mutableListOf<String>()
+        if (MarketSessionEngine.isIndianSymbol(symbol)) {
+            niftyQuote?.changePercent?.let { parts += "NIFTY 50 ${String.format(Locale.US, "%+.2f%%", it)}" }
+            vix?.price?.let { parts += "India VIX ${String.format(Locale.US, "%.2f", it)}" }
+            usdinr?.price?.let { parts += "USD/INR ₹${String.format(Locale.US, "%.2f", it)}" }
+            brent?.price?.let { parts += "Brent $${String.format(Locale.US, "%.1f", it)}" }
+            nasdaq?.changePercent?.let { parts += "Nasdaq ${String.format(Locale.US, "%+.2f%%", it)}" }
+        } else {
+            sp500?.changePercent?.let { parts += "S&P 500 ${String.format(Locale.US, "%+.2f%%", it)}" }
+            nasdaq?.changePercent?.let { parts += "Nasdaq ${String.format(Locale.US, "%+.2f%%", it)}" }
+            brent?.price?.let { parts += "Brent Crude $${String.format(Locale.US, "%.1f", it)}" }
+        }
+        return if (parts.isEmpty()) "Global macro telemetry syncing..." else parts.joinToString(" • ")
     }
 
     /**
@@ -1453,5 +1787,57 @@ class MarketTerminalViewModel(
                 generatedByLabel = generatedByLabel
             )
         }
+
+        private fun LiveMonitoredTradeEntity.toDomainTrade(): LiveMonitoredTrade =
+            LiveMonitoredTrade(
+                id = id,
+                symbol = symbol,
+                displayName = displayName,
+                action = IntradayTipAction.entries.firstOrNull { it.name == action } ?: IntradayTipAction.WAIT,
+                entryPrice = entryPrice,
+                currentPrice = currentPrice,
+                initialStopLoss = initialStopLoss,
+                trailingStopLoss = trailingStopLoss,
+                target1 = target1,
+                target2 = target2,
+                target3 = target3,
+                unrealizedPnlPoints = unrealizedPnlPoints,
+                unrealizedPnlPct = unrealizedPnlPct,
+                entryStrengthScore = entryStrengthScore,
+                currentStrengthScore = currentStrengthScore,
+                status = LiveTradeStatus.entries.firstOrNull { it.name == status } ?: LiveTradeStatus.ACTIVE,
+                statusReason = statusReason,
+                exitPrice = exitPrice,
+                lastAlertMessage = lastAlertMessage,
+                createdAtEpochMs = createdAtEpochMs,
+                updatedAtEpochMs = updatedAtEpochMs,
+                closedAtEpochMs = closedAtEpochMs
+            )
+
+        private fun LiveMonitoredTrade.toEntity(): LiveMonitoredTradeEntity =
+            LiveMonitoredTradeEntity(
+                id = id,
+                symbol = symbol,
+                displayName = displayName,
+                action = action.name,
+                entryPrice = entryPrice,
+                currentPrice = currentPrice,
+                initialStopLoss = initialStopLoss,
+                trailingStopLoss = trailingStopLoss,
+                target1 = target1,
+                target2 = target2,
+                target3 = target3,
+                unrealizedPnlPoints = unrealizedPnlPoints,
+                unrealizedPnlPct = unrealizedPnlPct,
+                entryStrengthScore = entryStrengthScore,
+                currentStrengthScore = currentStrengthScore,
+                status = status.name,
+                statusReason = statusReason,
+                exitPrice = exitPrice,
+                lastAlertMessage = lastAlertMessage,
+                createdAtEpochMs = createdAtEpochMs,
+                updatedAtEpochMs = updatedAtEpochMs,
+                closedAtEpochMs = closedAtEpochMs
+            )
     }
 }

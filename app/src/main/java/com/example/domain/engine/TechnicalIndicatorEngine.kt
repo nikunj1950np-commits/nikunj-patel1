@@ -176,4 +176,239 @@ object TechnicalIndicatorEngine {
             isEma921BearishCross = isBearishCross
         )
     }
+
+    /**
+     * Aggregates consecutive OHLCV bars into higher timeframes (e.g. 1m -> 3m, 5m -> 10m, 1h -> 4h)
+     * cleanly preserving real Open, High, Low, Close, and summed Volume.
+     */
+    fun resampleBars(bars: List<OhlcvBar>, groupSize: Int): List<OhlcvBar> {
+        if (groupSize <= 1 || bars.size < groupSize) return bars
+        val result = ArrayList<OhlcvBar>(bars.size / groupSize + 1)
+        var i = 0
+        while (i < bars.size) {
+            val end = (i + groupSize).coerceAtMost(bars.size)
+            val chunk = bars.subList(i, end)
+            result.add(
+                OhlcvBar(
+                    timestampSec = chunk.first().timestampSec,
+                    open = chunk.first().open,
+                    high = chunk.maxOf { it.high },
+                    low = chunk.minOf { it.low },
+                    close = chunk.last().close,
+                    volume = chunk.sumOf { it.volume }
+                )
+            )
+            i += groupSize
+        }
+        return result
+    }
+
+    data class BollingerSeries(
+        val upper: List<Double>,
+        val middle: List<Double>,
+        val lower: List<Double>
+    )
+
+    fun calculateBollingerBands(
+        closes: List<Double>,
+        period: Int = 20,
+        stdDevMult: Double = 2.0
+    ): BollingerSeries {
+        if (closes.size < period || period <= 1) {
+            return BollingerSeries(emptyList(), emptyList(), emptyList())
+        }
+        val upper = ArrayList<Double>(closes.size)
+        val mid = ArrayList<Double>(closes.size)
+        val lower = ArrayList<Double>(closes.size)
+        for (i in closes.indices) {
+            if (i < period - 1) {
+                upper.add(Double.NaN); mid.add(Double.NaN); lower.add(Double.NaN)
+            } else {
+                var sum = 0.0
+                for (j in (i - period + 1)..i) sum += closes[j]
+                val sma = sum / period
+                var variance = 0.0
+                for (j in (i - period + 1)..i) {
+                    val diff = closes[j] - sma
+                    variance += diff * diff
+                }
+                val stdDev = kotlin.math.sqrt(variance / period)
+                mid.add(sma)
+                upper.add(sma + stdDevMult * stdDev)
+                lower.add(sma - stdDevMult * stdDev)
+            }
+        }
+        return BollingerSeries(upper, mid, lower)
+    }
+
+    data class SupertrendSeries(
+        val values: List<Double>,
+        val isBullish: List<Boolean>
+    )
+
+    /**
+     * Standard Wilder ATR-based Supertrend (period = 10, multiplier = 3.0).
+     */
+    fun calculateSupertrend(
+        bars: List<OhlcvBar>,
+        period: Int = 10,
+        multiplier: Double = 3.0
+    ): SupertrendSeries {
+        if (bars.size < period + 2) return SupertrendSeries(emptyList(), emptyList())
+        val tr = DoubleArray(bars.size)
+        for (i in bars.indices) {
+            val h = bars[i].high
+            val l = bars[i].low
+            tr[i] = if (i == 0) {
+                h - l
+            } else {
+                val prevClose = bars[i - 1].close
+                maxOf(h - l, abs(h - prevClose), abs(l - prevClose))
+            }
+        }
+
+        val atr = DoubleArray(bars.size) { Double.NaN }
+        var sumTr = 0.0
+        for (i in 0 until period) sumTr += tr[i]
+        atr[period - 1] = sumTr / period
+        for (i in period until bars.size) {
+            atr[i] = (atr[i - 1] * (period - 1) + tr[i]) / period
+        }
+
+        val finalUpper = DoubleArray(bars.size) { Double.NaN }
+        val finalLower = DoubleArray(bars.size) { Double.NaN }
+        val stValues = ArrayList<Double>(bars.size)
+        val stBullish = ArrayList<Boolean>(bars.size)
+
+        for (i in bars.indices) {
+            if (atr[i].isNaN()) {
+                stValues.add(Double.NaN)
+                stBullish.add(true)
+                continue
+            }
+            val hl2 = (bars[i].high + bars[i].low) / 2.0
+            val basicUpper = hl2 + multiplier * atr[i]
+            val basicLower = hl2 - multiplier * atr[i]
+
+            if (i == period - 1 || finalUpper[i - 1].isNaN()) {
+                finalUpper[i] = basicUpper
+                finalLower[i] = basicLower
+                val bull = bars[i].close >= hl2
+                stBullish.add(bull)
+                stValues.add(if (bull) finalLower[i] else finalUpper[i])
+            } else {
+                val prevClose = bars[i - 1].close
+                finalUpper[i] = if (basicUpper < finalUpper[i - 1] || prevClose > finalUpper[i - 1]) {
+                    basicUpper
+                } else {
+                    finalUpper[i - 1]
+                }
+                finalLower[i] = if (basicLower > finalLower[i - 1] || prevClose < finalLower[i - 1]) {
+                    basicLower
+                } else {
+                    finalLower[i - 1]
+                }
+
+                val prevBull = stBullish[i - 1]
+                val bull = if (prevBull) {
+                    bars[i].close >= finalLower[i]
+                } else {
+                    bars[i].close > finalUpper[i]
+                }
+                stBullish.add(bull)
+                stValues.add(if (bull) finalLower[i] else finalUpper[i])
+            }
+        }
+        return SupertrendSeries(stValues, stBullish)
+    }
+
+    fun calculateRsiSeries(closes: List<Double>, period: Int = 14): List<Double> {
+        if (closes.size <= period) return emptyList()
+        val result = ArrayList<Double>(closes.size)
+        repeat(period) { result.add(Double.NaN) }
+        var gainSum = 0.0
+        var lossSum = 0.0
+        for (i in 1..period) {
+            val delta = closes[i] - closes[i - 1]
+            if (delta >= 0) gainSum += delta else lossSum += abs(delta)
+        }
+        var avgGain = gainSum / period
+        var avgLoss = lossSum / period
+        result.add(if (avgLoss == 0.0) 100.0 else 100.0 - (100.0 / (1.0 + avgGain / avgLoss)))
+        for (i in (period + 1) until closes.size) {
+            val delta = closes[i] - closes[i - 1]
+            val gain = if (delta > 0) delta else 0.0
+            val loss = if (delta < 0) abs(delta) else 0.0
+            avgGain = (avgGain * (period - 1) + gain) / period
+            avgLoss = (avgLoss * (period - 1) + loss) / period
+            result.add(if (avgLoss == 0.0) 100.0 else 100.0 - (100.0 / (1.0 + avgGain / avgLoss)))
+        }
+        return result
+    }
+
+    data class MacdSeries(
+        val macdLine: List<Double>,
+        val signalLine: List<Double>,
+        val histogram: List<Double>
+    )
+
+    fun calculateMacdSeries(
+        closes: List<Double>,
+        fastPeriod: Int = 12,
+        slowPeriod: Int = 26,
+        signalPeriod: Int = 9
+    ): MacdSeries {
+        if (closes.size < slowPeriod + signalPeriod) {
+            return MacdSeries(emptyList(), emptyList(), emptyList())
+        }
+        val emaFast = calculateEmaSeries(closes, fastPeriod)
+        val emaSlow = calculateEmaSeries(closes, slowPeriod)
+        val rawMacd = ArrayList<Double>(closes.size)
+        val validMacd = mutableListOf<Double>()
+        var firstValidIdx = -1
+        for (i in closes.indices) {
+            val f = emaFast.getOrNull(i) ?: Double.NaN
+            val s = emaSlow.getOrNull(i) ?: Double.NaN
+            if (!f.isNaN() && !s.isNaN()) {
+                if (firstValidIdx == -1) firstValidIdx = i
+                val v = f - s
+                rawMacd.add(v)
+                validMacd.add(v)
+            } else {
+                rawMacd.add(Double.NaN)
+            }
+        }
+        val compactSignal = calculateEmaSeries(validMacd, signalPeriod)
+        val signalAligned = ArrayList<Double>(closes.size)
+        val histAligned = ArrayList<Double>(closes.size)
+        for (i in closes.indices) {
+            if (firstValidIdx == -1 || i < firstValidIdx) {
+                signalAligned.add(Double.NaN)
+                histAligned.add(Double.NaN)
+            } else {
+                val sig = compactSignal.getOrNull(i - firstValidIdx) ?: Double.NaN
+                signalAligned.add(sig)
+                val m = rawMacd[i]
+                histAligned.add(if (!m.isNaN() && !sig.isNaN()) m - sig else Double.NaN)
+            }
+        }
+        return MacdSeries(rawMacd, signalAligned, histAligned)
+    }
+
+    fun calculateVwapSeries(bars: List<OhlcvBar>): List<Double> {
+        if (bars.isEmpty()) return emptyList()
+        val result = ArrayList<Double>(bars.size)
+        var cumPv = 0.0
+        var cumVol = 0.0
+        for (bar in bars) {
+            val typical = (bar.high + bar.low + bar.close) / 3.0
+            if (bar.volume > 0L) {
+                cumPv += typical * bar.volume
+                cumVol += bar.volume
+            }
+            result.add(if (cumVol > 0.0) cumPv / cumVol else typical)
+        }
+        return result
+    }
 }
+

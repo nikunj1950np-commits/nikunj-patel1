@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -32,28 +34,35 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.engine.MarketSessionEngine
 import com.example.domain.model.AppLanguage
+import com.example.domain.model.ChartIndicatorConfig
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.StockDeepAnalysis
 import com.example.domain.model.StockRecommendation
+import com.example.domain.model.WatchlistCategory
 import com.example.ui.components.DataStatusBadge
+import com.example.ui.components.InteractiveCandlestickChart
 import com.example.ui.components.formatCompactVolume
 import com.example.ui.components.formatInrPrice
 import com.example.ui.components.formatIstTimestamp
@@ -74,13 +83,18 @@ import com.example.ui.theme.TelemetryCyan
 import com.example.ui.theme.TelemetryCyanBg
 import com.example.ui.viewmodel.AsyncPanelState
 import com.example.ui.viewmodel.TerminalUiState
+import kotlinx.coroutines.delay
 import java.util.Locale
 
 /**
- * Module 4 Dedicated Screen: Advanced 15-Point AI Stock Analysis
- * Supports 5m, 15m, 1h, and Daily timeframes with real Canvas price + EMA 9/21 + VWAP chart,
- * numbered BUY/SELL/WAIT confirmation reasons, Entry/SL/T1/T2/R:R, Support/Resistance,
- * Breakout/Breakdown, Price Action, Volume Analysis, Delivery & FII/DII honesty notes, and company news.
+ * Complete Stock Detail & Interactive TradingView-style Candlestick Terminal:
+ * - Tab 0: Chart & Technicals (11 timeframes 1m..1M, touch crosshair candlestick chart,
+ *          12 toggleable overlays/panels, horizontal drawing line, 52W H/L, Open, Market Cap,
+ *          15-point AI setup & multi-confirmation levels)
+ * - Tab 1: Dedicated NSE Options Chain (Expiry selector, Lot Size, PCR, Max Pain, Bid/Ask modal)
+ * - Tab 2: Market Intelligence & Relative Strength (Sector perf, RS vs Sector & Benchmark,
+ *          Global impact, Options positioning, Delivery/FII note, Verified News)
+ * Auto-polling strictly pauses when the underlying exchange (NSE/BSE or US) is CLOSED.
  */
 @Composable
 fun StockDeepAnalysisScreen(
@@ -90,19 +104,47 @@ fun StockDeepAnalysisScreen(
     onSelectTimeframe: (ChartTimeframe) -> Unit,
     onRefresh: () -> Unit,
     onAddToWatchlist: (String, String, String) -> Unit,
-    onOpenUrl: (String) -> Unit
+    onOpenUrl: (String) -> Unit,
+    onSelectOptionsExpiry: (String) -> Unit = {},
+    onRefreshOptionsChain: () -> Unit = {},
+    onSaveToCategoryWatchlist: (String, String, WatchlistCategory, String, String) -> Unit = { _, _, _, _, _ -> }
 ) {
     BackHandler(onBack = onBack)
 
     val isHindi = state.language == AppLanguage.HI
     val analysisState = state.stockAnalysisState
     val loaded = (analysisState as? AsyncPanelState.Success)?.data
+    var selectedTab by remember(symbol) { mutableIntStateOf(0) } // 0 = Chart, 1 = Options Chain, 2 = Intel & RS
+    var chartConfig by remember { mutableStateOf(ChartIndicatorConfig()) }
+    var showCategorySaveDialog by remember { mutableStateOf(false) }
+
+    val isIndian = remember(symbol) { MarketSessionEngine.isIndianSymbol(symbol) }
+    val isRelevantExchangeOpen = if (isIndian) {
+        state.marketSession.isIndianExchangeOpen
+    } else {
+        state.marketSession.isUsExchangeOpen
+    }
+
+    // Session-aware live chart auto-polling: runs ONLY when exchange is open; automatically stops when closed
+    LaunchedEffect(symbol, state.selectedStockTimeframe, isRelevantExchangeOpen) {
+        if (!isRelevantExchangeOpen) return@LaunchedEffect
+        val pollMs = when (state.selectedStockTimeframe) {
+            ChartTimeframe.M1, ChartTimeframe.M3, ChartTimeframe.M5 -> 30_000L
+            ChartTimeframe.M10, ChartTimeframe.M15, ChartTimeframe.M30 -> 60_000L
+            else -> 120_000L
+        }
+        while (true) {
+            delay(pollMs)
+            onRefresh()
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianCanvas)
     ) {
+        // Top Header Bar
         Surface(
             color = CarbonSurface,
             border = BorderStroke(1.dp, HairlineBorder),
@@ -126,13 +168,14 @@ fun StockDeepAnalysisScreen(
                     }
                     Column {
                         Text(
-                            text = loaded?.shortSymbol ?: symbol.removeSuffix(".NS"),
+                            text = loaded?.shortSymbol ?: symbol.removeSuffix(".NS").removeSuffix(".BO"),
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onBackground,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = loaded?.let { "${it.name} • ${it.sectorName}" } ?: "Loading AI Stock Analysis...",
+                            text = loaded?.let { "${it.name} • ${it.exchangeName} • ${it.sectorName}" }
+                                ?: "Loading Stock Intelligence...",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -143,91 +186,229 @@ fun StockDeepAnalysisScreen(
                 Row {
                     if (loaded != null) {
                         IconButton(
-                            onClick = { onAddToWatchlist(loaded.symbol, loaded.name, loaded.sectorName) },
-                            modifier = Modifier.size(48.dp)
+                            onClick = { showCategorySaveDialog = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("stock_save_watchlist_btn")
                         ) {
-                            Icon(Icons.Default.BookmarkAdd, contentDescription = "Add to watchlist", tint = SaffronAmber)
+                            Icon(Icons.Default.BookmarkAdd, contentDescription = "Save to Watchlist", tint = SaffronAmber)
                         }
                     }
                     IconButton(
-                        onClick = onRefresh,
+                        onClick = {
+                            if (selectedTab == 1) onRefreshOptionsChain() else onRefresh()
+                        },
                         modifier = Modifier
                             .size(48.dp)
                             .testTag("stock_analysis_refresh_btn")
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh stock analysis", tint = TelemetryCyan)
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh stock data", tint = TelemetryCyan)
                     }
                 }
             }
         }
 
-        // Timeframe selector: 5m, 15m, 1h, Daily
+        // 3-Tab Selector: Chart & Technicals | Options Chain | Intel & RS
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            ChartTimeframe.entries.forEach { tf ->
+            val tabs = listOf(
+                if (isHindi) "चार्ट और तकनीकी" else "Chart & Tech",
+                if (isHindi) "ऑप्शन चेन" else "Options Chain",
+                if (isHindi) "इंटेल और RS" else "Intel & RS"
+            )
+            tabs.forEachIndexed { idx, label ->
                 FilterChip(
-                    selected = state.selectedStockTimeframe == tf,
-                    onClick = { onSelectTimeframe(tf) },
-                    label = { Text(tf.label, style = MaterialTheme.typography.labelSmall) },
+                    selected = selectedTab == idx,
+                    onClick = { selectedTab = idx },
+                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
                     colors = FilterChipDefaults.filterChipColors(
                         selectedContainerColor = TelemetryCyanBg,
                         selectedLabelColor = TelemetryCyan,
                         containerColor = CarbonSurface
                     ),
-                    modifier = Modifier.testTag("tf_chip_${tf.id}")
+                    modifier = Modifier.testTag("stock_detail_tab_$idx")
                 )
             }
         }
 
-        when (analysisState) {
-            is AsyncPanelState.Loading, is AsyncPanelState.Idle -> {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = TelemetryCyan)
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = "Fetching ${state.selectedStockTimeframe.label} real NSE candles & computing 15-point analysis...",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+        when (selectedTab) {
+            1 -> {
+                StockOptionsChainSection(
+                    chainState = state.activeStockOptionsChain,
+                    isHindi = isHindi,
+                    onSelectExpiry = onSelectOptionsExpiry,
+                    onRefresh = onRefreshOptionsChain,
+                    onOpenUrl = onOpenUrl
+                )
+            }
+
+            else -> {
+                when (analysisState) {
+                    is AsyncPanelState.Loading, is AsyncPanelState.Idle -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = TelemetryCyan)
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = "Fetching ${state.selectedStockTimeframe.label} real OHLCV candles & computing technicals...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    is AsyncPanelState.Error -> {
+                        Box(modifier = Modifier.padding(16.dp)) {
+                            EmptyTerminalHint(analysisState.message)
+                        }
+                    }
+
+                    is AsyncPanelState.Success -> {
+                        val a = analysisState.data
+                        if (selectedTab == 0) {
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                // Hero Card (Price, Open, Prev Close, High/Low, 52W H/L, Market Cap, Volume, Session status)
+                                item {
+                                    StockPriceHeroCard(
+                                        a = a,
+                                        isHindi = isHindi,
+                                        isExchangeOpen = isRelevantExchangeOpen
+                                    )
+                                }
+
+                                // All 11 Timeframe Chips (1m..1M)
+                                item {
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.testTag("timeframe_selector_row")
+                                    ) {
+                                        items(ChartTimeframe.entries, key = { it.id }) { tf ->
+                                            FilterChip(
+                                                selected = state.selectedStockTimeframe == tf,
+                                                onClick = { onSelectTimeframe(tf) },
+                                                label = { Text(tf.label, style = MaterialTheme.typography.labelSmall) },
+                                                colors = FilterChipDefaults.filterChipColors(
+                                                    selectedContainerColor = TelemetryCyanBg,
+                                                    selectedLabelColor = TelemetryCyan,
+                                                    containerColor = CarbonSurface
+                                                ),
+                                                modifier = Modifier.testTag("tf_chip_${tf.id}")
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // Indicator & Drawing Toggle Strip (ON/OFF)
+                                item {
+                                    ChartIndicatorToggleBar(
+                                        config = chartConfig,
+                                        onUpdate = { chartConfig = it }
+                                    )
+                                }
+
+                                // Interactive OHLCV Candlestick Chart + Touch Crosshair + Volume/RSI/MACD
+                                item {
+                                    InteractiveCandlestickChart(
+                                        analysis = a,
+                                        config = chartConfig
+                                    )
+                                }
+
+                                item { StockRecommendationCard(a, isHindi) }
+                                item { StockIndicatorsGridCard(a) }
+                                item { StockLevelsAndPriceActionCard(a) }
+                                item { StockDeliveryAndInstitutionalCard(a) }
+                            }
+                        } else {
+                            // Tab 2: Market Intelligence, Relative Strength & Verified News
+                            LazyColumn(
+                                modifier = Modifier.fillMaxSize(),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                item { StockIntelligenceAndRelativeStrengthCard(a, state, isHindi) }
+                                item { StockDeliveryAndInstitutionalCard(a) }
+                                item { StockRelatedNewsCard(a, onOpenUrl) }
+                            }
+                        }
                     }
                 }
             }
+        }
+    }
 
-            is AsyncPanelState.Error -> {
-                Box(modifier = Modifier.padding(16.dp)) {
-                    EmptyTerminalHint(analysisState.message)
-                }
+    if (showCategorySaveDialog && loaded != null) {
+        SaveToWatchlistCategoryDialog(
+            analysis = loaded,
+            onDismiss = { showCategorySaveDialog = false },
+            onSaveCloud = {
+                onAddToWatchlist(loaded.symbol, loaded.name, loaded.sectorName)
+                showCategorySaveDialog = false
+            },
+            onSaveCategory = { cat ->
+                onSaveToCategoryWatchlist(loaded.symbol, loaded.name, cat, loaded.sectorName, loaded.currencySymbol)
+                showCategorySaveDialog = false
             }
+        )
+    }
+}
 
-            is AsyncPanelState.Success -> {
-                val a = analysisState.data
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    item { StockPriceHeroCard(a, isHindi) }
-                    item { StockPriceChartCard(a) }
-                    item { StockRecommendationCard(a, isHindi) }
-                    item { StockIndicatorsGridCard(a) }
-                    item { StockLevelsAndPriceActionCard(a) }
-                    item { StockDeliveryAndInstitutionalCard(a) }
-                    item { StockRelatedNewsCard(a, onOpenUrl) }
-                }
-            }
+@Composable
+private fun ChartIndicatorToggleBar(
+    config: ChartIndicatorConfig,
+    onUpdate: (ChartIndicatorConfig) -> Unit
+) {
+    val itemsList = listOf(
+        Triple("EMA 9", config.showEma9) { onUpdate(config.copy(showEma9 = !config.showEma9)) },
+        Triple("EMA 21", config.showEma21) { onUpdate(config.copy(showEma21 = !config.showEma21)) },
+        Triple("EMA 50", config.showEma50) { onUpdate(config.copy(showEma50 = !config.showEma50)) },
+        Triple("EMA 200", config.showEma200) { onUpdate(config.copy(showEma200 = !config.showEma200)) },
+        Triple("VWAP", config.showVwap) { onUpdate(config.copy(showVwap = !config.showVwap)) },
+        Triple("Bollinger", config.showBollingerBands) { onUpdate(config.copy(showBollingerBands = !config.showBollingerBands)) },
+        Triple("Supertrend", config.showSupertrend) { onUpdate(config.copy(showSupertrend = !config.showSupertrend)) },
+        Triple("S/R", config.showSupportResistance) { onUpdate(config.copy(showSupportResistance = !config.showSupportResistance)) },
+        Triple("Volume", config.showVolume) { onUpdate(config.copy(showVolume = !config.showVolume)) },
+        Triple("RSI 14", config.showRsiPanel) { onUpdate(config.copy(showRsiPanel = !config.showRsiPanel)) },
+        Triple("MACD", config.showMacdPanel) { onUpdate(config.copy(showMacdPanel = !config.showMacdPanel)) },
+        Triple("Draw Line", config.drawHorizontalLevelMode) { onUpdate(config.copy(drawHorizontalLevelMode = !config.drawHorizontalLevelMode)) }
+    )
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        modifier = Modifier.testTag("chart_indicator_toggles_row")
+    ) {
+        items(itemsList) { (label, active, onClick) ->
+            FilterChip(
+                selected = active,
+                onClick = onClick,
+                label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = if (label == "Draw Line") SaffronAmberBg else TelemetryCyanBg,
+                    selectedLabelColor = if (label == "Draw Line") SaffronAmber else TelemetryCyan,
+                    containerColor = CarbonSurface
+                )
+            )
         }
     }
 }
 
 @Composable
-private fun StockPriceHeroCard(a: StockDeepAnalysis, isHindi: Boolean) {
+private fun StockPriceHeroCard(
+    a: StockDeepAnalysis,
+    isHindi: Boolean,
+    isExchangeOpen: Boolean
+) {
     val isUp = a.changePercent >= 0
     val moveColor = if (isUp) BullishEmerald else BearishCrimson
+    val cur = a.currencySymbol
 
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateCard),
@@ -241,9 +422,9 @@ private fun StockPriceHeroCard(a: StockDeepAnalysis, isHindi: Boolean) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "₹${formatInrPrice(a.currentPrice)}",
+                        text = "$cur${formatInrPrice(a.currentPrice)}",
                         style = MaterialTheme.typography.headlineMedium,
                         color = MaterialTheme.colorScheme.onBackground,
                         fontWeight = FontWeight.Bold
@@ -262,10 +443,70 @@ private fun StockPriceHeroCard(a: StockDeepAnalysis, isHindi: Boolean) {
                     Text(formatIstTimestamp(a.dataTimestampEpochMs), style = MaterialTheme.typography.labelSmall, color = NeutralSlate)
                 }
             }
+
+            // Live polling / closed session honesty note
+            Surface(
+                color = if (isExchangeOpen) BullishEmeraldBg.copy(alpha = 0.45f) else CarbonSurface,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, if (isExchangeOpen) BullishEmerald.copy(alpha = 0.4f) else HairlineBorder)
+            ) {
+                Text(
+                    text = if (isExchangeOpen) {
+                        "Exchange Open — Auto-refreshing ${a.timeframe.label} candles"
+                    } else {
+                        "Exchange Closed — Live auto-polling paused (Showing last verified session)"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isExchangeOpen) BullishEmerald else SaffronAmber,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                )
+            }
+
+            // Day OHLC + Volume row
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                StockMiniMetric("Prev Close", "₹${formatInrPrice(a.previousClose)}")
-                StockMiniMetric("Day High", "₹${formatInrPrice(a.dayHigh)}")
-                StockMiniMetric("Day Low", "₹${formatInrPrice(a.dayLow)}")
+                StockMiniMetric("Open", if (a.openPrice > 0.0) "$cur${formatInrPrice(a.openPrice)}" else "—")
+                StockMiniMetric("Prev Close", "$cur${formatInrPrice(a.previousClose)}")
+                StockMiniMetric("Day High", "$cur${formatInrPrice(a.dayHigh)}", BullishEmerald)
+                StockMiniMetric("Day Low", "$cur${formatInrPrice(a.dayLow)}", BearishCrimson)
+            }
+
+            // Day Range Position Bar
+            if (a.dayHigh > a.dayLow && a.dayLow > 0.0) {
+                val progress = ((a.currentPrice - a.dayLow) / (a.dayHigh - a.dayLow)).toFloat().coerceIn(0f, 1f)
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Day Range", style = MaterialTheme.typography.labelSmall, color = NeutralSlate)
+                        Text("${(progress * 100).toInt()}% of range", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
+                    }
+                    LinearProgressIndicator(
+                        progress = { progress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp),
+                        color = moveColor,
+                        trackColor = CarbonSurface
+                    )
+                }
+            }
+
+            HorizontalDivider(color = HairlineBorder)
+
+            // 52W High/Low, Market Cap, Volume
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                StockMiniMetric(
+                    "52W High",
+                    a.fiftyTwoWeekHigh?.let { "$cur${formatInrPrice(it)}" } ?: "—",
+                    BullishEmerald
+                )
+                StockMiniMetric(
+                    "52W Low",
+                    a.fiftyTwoWeekLow?.let { "$cur${formatInrPrice(it)}" } ?: "—",
+                    BearishCrimson
+                )
+                StockMiniMetric(
+                    "Market Cap",
+                    a.marketCap?.let { formatMarketCap(it, cur) } ?: "Unavailable"
+                )
                 StockMiniMetric("Volume", formatCompactVolume(a.volume))
             }
         }
@@ -273,115 +514,140 @@ private fun StockPriceHeroCard(a: StockDeepAnalysis, isHindi: Boolean) {
 }
 
 @Composable
-private fun StockPriceChartCard(a: StockDeepAnalysis) {
+private fun StockIntelligenceAndRelativeStrengthCard(
+    a: StockDeepAnalysis,
+    state: TerminalUiState,
+    isHindi: Boolean
+) {
+    val isIndian = MarketSessionEngine.isIndianSymbol(a.symbol)
+    val benchmarkLabel = if (isIndian) "NIFTY 50" else "S&P 500"
+    val optionsLoaded = (state.activeStockOptionsChain as? AsyncPanelState.Success)?.data
+
     Card(
-        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
-        border = BorderStroke(1.dp, HairlineBorder),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.5f)),
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("stock_market_intel_card")
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "Price Movement (${a.timeframe.label} • ${a.bars.size} bars)",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = if (isHindi) "मार्केट इंटेलिजेंस और सापेक्ष शक्ति (RS)" else "Market Intelligence & Relative Strength",
+                style = MaterialTheme.typography.titleSmall,
+                color = TelemetryCyan,
+                fontWeight = FontWeight.Bold
+            )
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                StockMiniMetric(
+                    "Sector (${a.sectorName.take(12)})",
+                    a.sectorPerfPct?.let { formatSignedPct(it) } ?: "—",
+                    if ((a.sectorPerfPct ?: 0.0) >= 0) BullishEmerald else BearishCrimson
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Price", style = MaterialTheme.typography.labelSmall, color = BullishEmerald)
-                    Text("EMA9", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
-                    Text("EMA21", style = MaterialTheme.typography.labelSmall, color = SaffronAmber)
-                }
+                StockMiniMetric(
+                    "RS vs Sector",
+                    a.relativeStrengthVsSector?.let { formatSignedPct(it) } ?: "—",
+                    if ((a.relativeStrengthVsSector ?: 0.0) >= 0) BullishEmerald else BearishCrimson
+                )
+                StockMiniMetric(
+                    "RS vs $benchmarkLabel",
+                    a.relativeStrengthVsBenchmark?.let { formatSignedPct(it) } ?: "—",
+                    if ((a.relativeStrengthVsBenchmark ?: 0.0) >= 0) BullishEmerald else BearishCrimson
+                )
             }
 
-            if (a.bars.size < 3) {
-                EmptyTerminalHint("Insufficient candles for ${a.timeframe.label} chart rendering.")
-            } else {
-                val visibleBars = a.bars.takeLast(60)
-                val offsetIdx = (a.bars.size - visibleBars.size).coerceAtLeast(0)
-                val ema9Slice = a.ema9Series.drop(offsetIdx)
-                val ema21Slice = a.ema21Series.drop(offsetIdx)
+            HorizontalDivider(color = HairlineBorder)
 
-                val minPrice = visibleBars.minOf { it.low }
-                val maxPrice = visibleBars.maxOf { it.high }
-                val span = (maxPrice - minPrice).coerceAtLeast(0.01)
+            Text(
+                text = "Global Macro Context",
+                style = MaterialTheme.typography.labelMedium,
+                color = SaffronAmber,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = a.globalImpactSummary.ifBlank { "Macro telemetry syncing..." },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
 
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(175.dp)
-                ) {
-                    val padH = 8.dp.toPx()
-                    val padV = 10.dp.toPx()
-                    val w = (size.width - padH * 2).coerceAtLeast(1f)
-                    val h = (size.height - padV * 2).coerceAtLeast(1f)
-
-                    fun yFor(price: Double): Float = padV + h * (1f - ((price - minPrice) / span).toFloat())
-
-                    // Grid lines
-                    for (step in 0..3) {
-                        val y = padV + h * step / 3f
-                        drawLine(HairlineBorder.copy(alpha = 0.45f), Offset(padH, y), Offset(size.width - padH, y), 1.dp.toPx())
-                    }
-
-                    // VWAP dashed line
-                    a.vwap?.takeIf { it in minPrice..maxPrice }?.let { vw ->
-                        val vy = yFor(vw)
-                        drawLine(
-                            color = Color(0xFFC084FC),
-                            start = Offset(padH, vy),
-                            end = Offset(size.width - padH, vy),
-                            strokeWidth = 1.5.dp.toPx(),
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-                        )
-                    }
-
-                    val pricePath = Path()
-                    val ema9Path = Path()
-                    val ema21Path = Path()
-                    var e9Started = false
-                    var e21Started = false
-
-                    val n = (visibleBars.size - 1).coerceAtLeast(1)
-                    visibleBars.forEachIndexed { i, bar ->
-                        val x = padH + (i.toFloat() / n.toFloat()) * w
-                        val py = yFor(bar.close)
-                        if (i == 0) pricePath.moveTo(x, py) else pricePath.lineTo(x, py)
-
-                        val e9 = ema9Slice.getOrNull(i)
-                        if (e9 != null && !e9.isNaN()) {
-                            val y9 = yFor(e9)
-                            if (!e9Started) { ema9Path.moveTo(x, y9); e9Started = true } else ema9Path.lineTo(x, y9)
-                        }
-                        val e21 = ema21Slice.getOrNull(i)
-                        if (e21 != null && !e21.isNaN()) {
-                            val y21 = yFor(e21)
-                            if (!e21Started) { ema21Path.moveTo(x, y21); e21Started = true } else ema21Path.lineTo(x, y21)
-                        }
-                    }
-
-                    val lineColor = if (visibleBars.last().close >= visibleBars.first().close) BullishEmerald else BearishCrimson
-                    drawPath(pricePath, lineColor, style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round))
-                    if (e9Started) drawPath(ema9Path, TelemetryCyan, style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round))
-                    if (e21Started) drawPath(ema21Path, SaffronAmber, style = Stroke(width = 1.5.dp.toPx(), cap = StrokeCap.Round))
-                }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Range Low: ₹${formatInrPrice(minPrice)}", style = MaterialTheme.typography.labelSmall, color = BearishCrimson)
-                    a.vwap?.let { Text("VWAP: ₹${formatInrPrice(it)}", style = MaterialTheme.typography.labelSmall, color = Color(0xFFC084FC)) }
-                    Text("Range High: ₹${formatInrPrice(maxPrice)}", style = MaterialTheme.typography.labelSmall, color = BullishEmerald)
-                }
+            if (optionsLoaded != null && optionsLoaded.isFnOSupported) {
+                HorizontalDivider(color = HairlineBorder)
+                Text(
+                    text = "NSE Derivatives Positioning (${optionsLoaded.nseSymbol})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = TelemetryCyan,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = if (optionsLoaded.pcr != null) {
+                        "PCR: ${String.format(Locale.US, "%.2f", optionsLoaded.pcr)} • Max Pain: ${optionsLoaded.maxPainStrike?.toInt() ?: "—"} • ${optionsLoaded.buildupSummary}"
+                    } else {
+                        optionsLoaded.statusNote
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
     }
 }
 
 @Composable
+private fun SaveToWatchlistCategoryDialog(
+    analysis: StockDeepAnalysis,
+    onDismiss: () -> Unit,
+    onSaveCloud: () -> Unit,
+    onSaveCategory: (WatchlistCategory) -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = CarbonSurface,
+        title = {
+            Text(
+                text = "Save ${analysis.shortSymbol} to Watchlist",
+                style = MaterialTheme.typography.titleMedium,
+                color = TelemetryCyan,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Choose a category watchlist (works offline & signed-in) or sync to your Cloud Watchlist:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                WatchlistCategory.entries.forEach { cat ->
+                    OutlinedButton(
+                        onClick = { onSaveCategory(cat) },
+                        border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("save_watchlist_cat_${cat.id}")
+                    ) {
+                        Text(cat.labelEn, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+                HorizontalDivider(color = HairlineBorder)
+                OutlinedButton(
+                    onClick = onSaveCloud,
+                    border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Cloud Firestore Watchlist (Google Account)", color = SaffronAmber)
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
 private fun StockRecommendationCard(a: StockDeepAnalysis, isHindi: Boolean) {
+    val cur = a.currencySymbol
     val (bg, accent) = when (a.recommendation) {
         StockRecommendation.BUY_BULLISH -> BullishEmeraldBg to BullishEmerald
         StockRecommendation.SELL_BEARISH -> BearishCrimsonBg to BearishCrimson
@@ -411,10 +677,10 @@ private fun StockRecommendationCard(a: StockDeepAnalysis, isHindi: Boolean) {
                 Surface(color = SlateCard, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            StockMiniMetric("Entry Zone", "₹${formatInrPrice(a.entryZoneLow)}", TelemetryCyan)
-                            StockMiniMetric("Stop Loss", "₹${formatInrPrice(a.stopLoss)}", BearishCrimson)
-                            StockMiniMetric("Target 1", "₹${formatInrPrice(a.target1)}", BullishEmerald)
-                            StockMiniMetric("Target 2", "₹${formatInrPrice(a.target2)}", BullishEmerald)
+                            StockMiniMetric("Entry Zone", "$cur${formatInrPrice(a.entryZoneLow)}", TelemetryCyan)
+                            StockMiniMetric("Stop Loss", "$cur${formatInrPrice(a.stopLoss)}", BearishCrimson)
+                            StockMiniMetric("Target 1", "$cur${formatInrPrice(a.target1)}", BullishEmerald)
+                            StockMiniMetric("Target 2", "$cur${formatInrPrice(a.target2)}", BullishEmerald)
                         }
                         Text(
                             text = "Risk/Reward: ${a.riskRewardRatio} • Holding Period: ${a.suggestedHoldingPeriod}",
@@ -461,6 +727,7 @@ private fun StockRecommendationCard(a: StockDeepAnalysis, isHindi: Boolean) {
 
 @Composable
 private fun StockIndicatorsGridCard(a: StockDeepAnalysis) {
+    val cur = a.currencySymbol
     Card(
         colors = CardDefaults.cardColors(containerColor = CarbonSurface),
         border = BorderStroke(1.dp, HairlineBorder),
@@ -470,10 +737,10 @@ private fun StockIndicatorsGridCard(a: StockDeepAnalysis) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Technical Indicators & Volume Breakout", style = MaterialTheme.typography.titleSmall, color = TelemetryCyan, fontWeight = FontWeight.Bold)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                StockMiniMetric("EMA 9", "₹${formatInrPrice(a.ema9)}", TelemetryCyan)
-                StockMiniMetric("EMA 21", "₹${formatInrPrice(a.ema21)}", SaffronAmber)
+                StockMiniMetric("EMA 9", "$cur${formatInrPrice(a.ema9)}", TelemetryCyan)
+                StockMiniMetric("EMA 21", "$cur${formatInrPrice(a.ema21)}", SaffronAmber)
                 StockMiniMetric("RSI 14", a.rsi14?.let { String.format(Locale.US, "%.1f", it) } ?: "—")
-                StockMiniMetric("VWAP", "₹${formatInrPrice(a.vwap)}")
+                StockMiniMetric("VWAP", "$cur${formatInrPrice(a.vwap)}")
             }
             HorizontalDivider(color = HairlineBorder)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -483,6 +750,19 @@ private fun StockIndicatorsGridCard(a: StockDeepAnalysis) {
                     "Histogram",
                     a.macdHistogram?.let { formatSignedNum(it) } ?: "—",
                     if ((a.macdHistogram ?: 0.0) >= 0) BullishEmerald else BearishCrimson
+                )
+                StockMiniMetric(
+                    "Supertrend",
+                    when (a.supertrendIsBullish) {
+                        true -> "BULLISH"
+                        false -> "BEARISH"
+                        null -> "—"
+                    },
+                    when (a.supertrendIsBullish) {
+                        true -> BullishEmerald
+                        false -> BearishCrimson
+                        null -> NeutralSlate
+                    }
                 )
             }
             HorizontalDivider(color = HairlineBorder)
@@ -502,6 +782,7 @@ private fun StockIndicatorsGridCard(a: StockDeepAnalysis) {
 
 @Composable
 private fun StockLevelsAndPriceActionCard(a: StockDeepAnalysis) {
+    val cur = a.currencySymbol
     Card(
         colors = CardDefaults.cardColors(containerColor = CarbonSurface),
         border = BorderStroke(1.dp, HairlineBorder),
@@ -511,12 +792,12 @@ private fun StockLevelsAndPriceActionCard(a: StockDeepAnalysis) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Support, Resistance, Breakout & Price Action", style = MaterialTheme.typography.titleSmall, color = TelemetryCyan, fontWeight = FontWeight.Bold)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                StockMiniMetric("Supports", a.supports.joinToString(" / ") { "₹${formatInrPrice(it)}" }.ifBlank { "—" }, BullishEmerald)
-                StockMiniMetric("Resistances", a.resistances.joinToString(" / ") { "₹${formatInrPrice(it)}" }.ifBlank { "—" }, BearishCrimson)
+                StockMiniMetric("Supports", a.supports.joinToString(" / ") { "$cur${formatInrPrice(it)}" }.ifBlank { "—" }, BullishEmerald)
+                StockMiniMetric("Resistances", a.resistances.joinToString(" / ") { "$cur${formatInrPrice(it)}" }.ifBlank { "—" }, BearishCrimson)
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                StockMiniMetric("Breakout Level", "₹${formatInrPrice(a.breakoutLevel)}", BullishEmerald)
-                StockMiniMetric("Breakdown Level", "₹${formatInrPrice(a.breakdownLevel)}", BearishCrimson)
+                StockMiniMetric("Breakout Level", "$cur${formatInrPrice(a.breakoutLevel)}", BullishEmerald)
+                StockMiniMetric("Breakdown Level", "$cur${formatInrPrice(a.breakdownLevel)}", BearishCrimson)
             }
             Text("Price Action: ${a.priceActionSummary}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
         }
@@ -580,5 +861,16 @@ private fun StockMiniMetric(label: String, value: String, valueColor: Color = Ma
     Column {
         Text(text = label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Text(text = value, style = MaterialTheme.typography.labelMedium, color = valueColor, fontWeight = FontWeight.Bold)
+    }
+}
+
+private fun formatMarketCap(cap: Double, currencySymbol: String): String {
+    return when {
+        currencySymbol == "₹" && cap >= 1e12 -> String.format(Locale.US, "₹%.2fL Cr", cap / 1e12)
+        currencySymbol == "₹" && cap >= 1e7 -> String.format(Locale.US, "₹%.0f Cr", cap / 1e7)
+        cap >= 1e12 -> String.format(Locale.US, "%s%.2fT", currencySymbol, cap / 1e12)
+        cap >= 1e9 -> String.format(Locale.US, "%s%.1fB", currencySymbol, cap / 1e9)
+        cap >= 1e6 -> String.format(Locale.US, "%s%.0fM", currencySymbol, cap / 1e6)
+        else -> "$currencySymbol${formatInrPrice(cap)}"
     }
 }
