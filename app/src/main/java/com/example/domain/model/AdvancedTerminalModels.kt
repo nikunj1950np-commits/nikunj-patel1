@@ -12,6 +12,17 @@ enum class MarketSessionPhase(val labelEn: String, val labelHi: String) {
     EXCHANGE_HOLIDAY("NSE HOLIDAY — MARKET CLOSED", "NSE अवकाश — बाजार बंद")
 }
 
+data class UsMarketSessionStatus(
+    val phase: MarketSessionPhase,
+    val badgeLabel: String,
+    val currentEtFormatted: String,
+    val lastTradingDayLabel: String,
+    val nextTradingSessionLabel: String,
+    val holidayName: String? = null,
+    val isEarlyCloseDay: Boolean = false,
+    val isUsExchangeOpen: Boolean
+)
+
 data class MarketSessionStatus(
     val phase: MarketSessionPhase,
     val badgeLabelEn: String,       // LIVE / PRE-OPEN / CLOSED / HOLIDAY
@@ -27,7 +38,8 @@ data class MarketSessionStatus(
     val isIndianExchangeOpen: Boolean,
     val isUsExchangeOpen: Boolean,
     val shouldAutoRefreshLive: Boolean,
-    val recommendedReportType: DailyReportType
+    val recommendedReportType: DailyReportType,
+    val usSession: UsMarketSessionStatus? = null
 )
 
 // =========================================================================
@@ -207,6 +219,14 @@ data class ChartIndicatorConfig(
     val showRsiPanel: Boolean = true,
     val showMacdPanel: Boolean = false,
     val drawHorizontalLevelMode: Boolean = false
+)
+
+data class ChartPriceLevel(
+    val id: Long,
+    val symbol: String,
+    val price: Double,
+    val label: String,
+    val createdAtEpochMs: Long
 )
 
 // =========================================================================

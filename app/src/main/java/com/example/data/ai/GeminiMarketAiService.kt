@@ -100,7 +100,7 @@ class GeminiMarketAiService {
 
     private val newsImpactModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = PRIMARY_MODEL_NAME,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = newsImpactSchema
@@ -111,7 +111,7 @@ class GeminiMarketAiService {
 
     private val dailyReportModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = PRIMARY_MODEL_NAME,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = dailyReportSchema
@@ -122,10 +122,19 @@ class GeminiMarketAiService {
 
     private val fiiDiiModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.8-flash",
+            modelName = PRIMARY_MODEL_NAME,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = fiiDiiSchema
+                temperature = 0.25f
+            }
+        )
+    }
+
+    private val stockSetupModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = PRIMARY_MODEL_NAME,
+            generationConfig = generationConfig {
                 temperature = 0.25f
             }
         )
@@ -480,25 +489,25 @@ class GeminiMarketAiService {
     suspend fun explainStockSetup(analysis: StockDeepAnalysis, language: AppLanguage): String {
         val fallback = analysis.setupExplanation
         return try {
-            val model = Firebase.ai.generativeModel(
-                modelName = "gemini-3.8-flash",
-                generationConfig = generationConfig { temperature = 0.25f }
-            )
             val langNote = if (language == AppLanguage.HI) "Write 3 concise sentences in Hindi." else "Write 3 concise institutional sentences in English."
             val prompt = """
-                Explain this NSE stock technical setup objectively. $langNote Never invent prices or promise profits.
+                Explain this stock technical setup objectively. $langNote Never invent prices or promise profits.
                 Stock: ${analysis.shortSymbol} (${analysis.name}) | Timeframe: ${analysis.timeframe.label}
-                Price: ₹${fmt2(analysis.currentPrice)} (${fmtSigned(analysis.changePercent)}%) | Recommendation: ${analysis.recommendation.labelEn}
+                Price: ${analysis.currencySymbol}${fmt2(analysis.currentPrice)} (${fmtSigned(analysis.changePercent)}%) | Recommendation: ${analysis.recommendation.labelEn}
                 EMA9: ${analysis.ema9?.let { fmt2(it) } ?: "N/A"} | EMA21: ${analysis.ema21?.let { fmt2(it) } ?: "N/A"} | RSI14: ${analysis.rsi14?.let { fmt2(it) } ?: "N/A"} | VWAP: ${analysis.vwap?.let { fmt2(it) } ?: "N/A"}
                 Price Action: ${analysis.priceActionSummary}
                 Reasons: ${analysis.reasons.joinToString("; ")}
                 Conflicts: ${analysis.conflictingSignals.joinToString("; ")}
             """.trimIndent()
-            val response = withTimeout(25_000L) { model.generateContent(prompt) }
+            val response = withTimeout(45_000L) { stockSetupModel.generateContent(prompt) }
             response.text?.trim()?.takeIf { it.isNotBlank() } ?: fallback
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Stock setup Gemini timed out after 45s", e)
+            fallback
         } catch (e: CancellationException) {
-            if (e is TimeoutCancellationException) fallback else throw e
-        } catch (_: Exception) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Stock setup Gemini call failed", e)
             fallback
         }
     }
@@ -731,5 +740,12 @@ class GeminiMarketAiService {
 
     companion object {
         private const val TAG = "GeminiMarketAi"
+
+        /**
+         * Verified default Firebase AI Logic Gemini model (zero billing, structured JSON + text).
+         * Deprecated 1.5/2.0/2.5 models are strictly avoided.
+         */
+        const val PRIMARY_MODEL_NAME = "gemini-3.8-flash"
+        const val SUPPORTED_FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
     }
 }

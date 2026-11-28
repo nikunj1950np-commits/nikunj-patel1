@@ -262,25 +262,32 @@ fun StockOptionsChainSection(
                         }
                     }
 
-                    // Unusual OI alerts if present
+                    // Unusual OI & Volume Spike alerts if present (computed strictly from real chain data)
                     if (chain.unusualOiAlerts.isNotEmpty()) {
                         item {
                             Card(
                                 colors = CardDefaults.cardColors(containerColor = SaffronAmberBg),
                                 border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.55f)),
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("unusual_oi_alerts_card")
                             ) {
                                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Text(
-                                        text = "Unusual OI Activity Detected (${chain.unusualOiAlerts.size})",
+                                        text = "Unusual OI & Volume Spikes (${chain.unusualOiAlerts.size})",
                                         style = MaterialTheme.typography.labelLarge,
                                         color = SaffronAmber,
                                         fontWeight = FontWeight.Bold
                                     )
-                                    chain.unusualOiAlerts.take(3).forEach { alert ->
+                                    chain.unusualOiAlerts.take(5).forEach { alert ->
+                                        val tag = when (alert.alertType) {
+                                            "OI_AND_VOLUME_SPIKE" -> "[OI+VOL]"
+                                            "VOLUME_SPIKE" -> "[VOL]"
+                                            else -> "[OI]"
+                                        }
                                         Text(
-                                            text = "• ${alert.strikePrice.toInt()} ${alert.side}: ${alert.explanation}",
+                                            text = "• $tag ${alert.strikePrice.toInt()} ${alert.side}: ${alert.explanation}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
@@ -510,6 +517,27 @@ private fun StrikeDetailModalDialog(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                        if (row.ceGreeks != null) {
+                            val g = row.ceGreeks
+                            Text(
+                                text = "Δ ${String.format(Locale.US, "%+.3f", g.delta)}  |  Γ ${String.format(Locale.US, "%.4f", g.gamma)}  |  Θ ${String.format(Locale.US, "%+.2f", g.thetaPerDay)}/d  |  ν ${String.format(Locale.US, "%.2f", g.vegaPer1PctIv)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SaffronAmber,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.testTag("ce_greeks_text")
+                            )
+                            Text(
+                                text = "${g.sourceLabel} (not exchange-provided)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeutralSlate
+                            )
+                        } else {
+                            Text(
+                                text = "Greeks: Unavailable (requires valid Spot, Expiry & IV)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeutralSlate
+                            )
+                        }
                     }
                 }
 
@@ -550,11 +578,32 @@ private fun StrikeDetailModalDialog(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                        if (row.peGreeks != null) {
+                            val g = row.peGreeks
+                            Text(
+                                text = "Δ ${String.format(Locale.US, "%+.3f", g.delta)}  |  Γ ${String.format(Locale.US, "%.4f", g.gamma)}  |  Θ ${String.format(Locale.US, "%+.2f", g.thetaPerDay)}/d  |  ν ${String.format(Locale.US, "%.2f", g.vegaPer1PctIv)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SaffronAmber,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.testTag("pe_greeks_text")
+                            )
+                            Text(
+                                text = "${g.sourceLabel} (not exchange-provided)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeutralSlate
+                            )
+                        } else {
+                            Text(
+                                text = "Greeks: Unavailable (requires valid Spot, Expiry & IV)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeutralSlate
+                            )
+                        }
                     }
                 }
 
                 Text(
-                    text = "Note: Per-strike historical option candlestick charts require a licensed broker tick/F&O historical feed (optional BROKER_API_KEY in AI Studio Secrets). No simulated strike charts are fabricated.",
+                    text = "Note: Greeks shown above are mathematically computed via Black-Scholes from real Spot, Strike, Expiry & IV (not exchange-provided). Per-strike historical candlestick charts require a licensed broker tick feed.",
                     style = MaterialTheme.typography.labelSmall,
                     color = NeutralSlate
                 )

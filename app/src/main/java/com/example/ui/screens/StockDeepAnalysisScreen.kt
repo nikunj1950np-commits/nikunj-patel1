@@ -57,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.engine.MarketSessionEngine
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.ChartIndicatorConfig
+import com.example.domain.model.ChartPriceLevel
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.StockDeepAnalysis
 import com.example.domain.model.StockRecommendation
@@ -107,7 +108,11 @@ fun StockDeepAnalysisScreen(
     onOpenUrl: (String) -> Unit,
     onSelectOptionsExpiry: (String) -> Unit = {},
     onRefreshOptionsChain: () -> Unit = {},
-    onSaveToCategoryWatchlist: (String, String, WatchlistCategory, String, String) -> Unit = { _, _, _, _, _ -> }
+    onSaveToCategoryWatchlist: (String, String, WatchlistCategory, String, String) -> Unit = { _, _, _, _, _ -> },
+    savedPriceLevels: List<ChartPriceLevel> = emptyList(),
+    onAddChartPriceLevel: (Double) -> Unit = {},
+    onDeleteChartPriceLevel: (Long) -> Unit = {},
+    onClearChartPriceLevels: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
 
@@ -315,11 +320,15 @@ fun StockDeepAnalysisScreen(
                                     )
                                 }
 
-                                // Interactive OHLCV Candlestick Chart + Touch Crosshair + Volume/RSI/MACD
+                                // Interactive OHLCV Candlestick Chart + Pinch/Zoom + Historical Pan + Persisted Multi-Level Drawings
                                 item {
                                     InteractiveCandlestickChart(
                                         analysis = a,
-                                        config = chartConfig
+                                        config = chartConfig,
+                                        savedPriceLevels = savedPriceLevels,
+                                        onAddPriceLevel = onAddChartPriceLevel,
+                                        onDeletePriceLevel = onDeleteChartPriceLevel,
+                                        onClearPriceLevels = onClearChartPriceLevels
                                     )
                                 }
 

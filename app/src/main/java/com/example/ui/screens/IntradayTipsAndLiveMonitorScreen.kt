@@ -92,7 +92,8 @@ fun IntradayTipsAndLiveMonitorScreen(
     onOpenStockAnalysis: (String) -> Unit,
     onTrackTipLive: (IntradayTipSignal) -> Unit,
     onCloseLiveTrade: (LiveMonitoredTrade) -> Unit,
-    onDeleteLiveTrade: (Long) -> Unit
+    onDeleteLiveTrade: (Long) -> Unit,
+    onRefreshActiveTrades: () -> Unit = {}
 ) {
     BackHandler(onBack = onBack)
     val isHindi = state.language == AppLanguage.HI
@@ -286,6 +287,63 @@ fun IntradayTipsAndLiveMonitorScreen(
                             color = SaffronAmber,
                             modifier = Modifier.padding(10.dp)
                         )
+                    }
+                }
+
+                // Phase 2: Dedicated 20s Active Trade Fast-Refresh Telemetry Strip (Never labels delayed/closed as LIVE)
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SlateCard),
+                        border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.45f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("active_trade_poll_status_card")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "Active Trade Fast Poll (20s during market hours)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = TelemetryCyan,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    DataStatusBadge(state.activeTradeFeedStatus, isHindi)
+                                }
+                                val syncText = if (state.lastActiveTradeSyncEpochMs > 0L) {
+                                    "Last trade check: ${MarketSessionEngine.formatIstDateTime(state.lastActiveTradeSyncEpochMs)}"
+                                } else {
+                                    "Awaiting active trades • Full-market sync stays separate (5m)"
+                                }
+                                Text(
+                                    text = "$syncText${if (state.activeTradeFeedSource.isNotBlank()) " • ${state.activeTradeFeedSource}" else ""}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = onRefreshActiveTrades,
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .testTag("active_trade_fast_refresh_btn")
+                            ) {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = "Refresh active trades now",
+                                    tint = TelemetryCyan
+                                )
+                            }
+                        }
                     }
                 }
 

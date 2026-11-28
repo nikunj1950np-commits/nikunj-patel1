@@ -355,7 +355,8 @@ fun DashboardScreen(
                         onClick = { onNavigateToTab(1) },
                         modifier = Modifier.testTag("view_all_universes_btn")
                     ) {
-                        Text(if (isHindi) "सभी 9 इंडेक्स" else "All 9 Universes", color = TelemetryCyan)
+                        val totalUniv = MarketUniverse.entries.size
+                        Text(if (isHindi) "सभी $totalUniv इंडेक्स" else "All $totalUniv Universes", color = TelemetryCyan)
                     }
                 }
             )

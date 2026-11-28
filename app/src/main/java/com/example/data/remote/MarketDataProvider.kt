@@ -7,6 +7,7 @@ import com.example.domain.engine.IntradaySuiteEngine
 import com.example.domain.engine.MarketSessionEngine
 import com.example.domain.engine.NseUniverseRegistry
 import com.example.domain.engine.OhlcvBar
+import com.example.domain.engine.OptionsAnalyticsEngine
 import com.example.domain.engine.StockMeta
 import com.example.domain.engine.TechnicalIndicatorEngine
 import com.example.domain.model.ApiConnectionStatus
@@ -20,6 +21,7 @@ import com.example.domain.model.GlobalSearchSuggestion
 import com.example.domain.model.IndexListCategory
 import com.example.domain.model.IndexQuote
 import com.example.domain.model.MacroQuote
+import com.example.domain.model.MarketUniverse
 import com.example.domain.model.OptionChainStrikeRow
 import com.example.domain.model.StockOptionsChainData
 import com.example.domain.model.StockQuote
@@ -78,6 +80,32 @@ data class ParsedStockTimeframe(
     val displayName: String? = null
 )
 
+data class CoreMarketStageBundle(
+    val indices: Map<String, IndexQuote>,
+    val indexDailyBars: Map<String, List<OhlcvBar>>,
+    val macroQuotes: List<MacroQuote>,
+    val lastSyncEpochMs: Long
+)
+
+data class NseDirectPublicBundle(
+    val fiiDiiFlow: FiiDiiFlowData,
+    val niftyDerivatives: DerivativesChainSnapshot,
+    val bankNiftyDerivatives: DerivativesChainSnapshot,
+    val fiiDiiDerivatives: FiiDiiDerivativesData
+)
+
+data class QuickLiveQuote(
+    val symbol: String,
+    val price: Double,
+    val previousClose: Double,
+    val dayHigh: Double,
+    val dayLow: Double,
+    val volume: Long,
+    val marketTimeMs: Long,
+    val dataStatus: DataStatus,
+    val source: String
+)
+
 /**
  * Configurable Market Data Provider interface so free public adapters or
  * broker APIs (Upstox, Zerodha Kite, Angel One, Dhan) can be swapped seamlessly.
@@ -87,6 +115,11 @@ interface MarketDataProvider {
     val requiresCredentials: Boolean
     fun isConfigured(): Boolean
     suspend fun fetchFullMarketSnapshot(): MarketFeedBundle
+    suspend fun fetchCoreIndicesAndMacros(): CoreMarketStageBundle? = null
+    suspend fun fetchCoreBreadthStocks(): Map<String, StockQuote> = emptyMap()
+    suspend fun fetchRemainingStocks(excludeSymbols: Set<String>): Map<String, StockQuote> = emptyMap()
+    suspend fun fetchNseDirectBundlePublic(): NseDirectPublicBundle? = null
+    suspend fun fetchQuickQuotes(symbols: List<String>): Map<String, QuickLiveQuote> = emptyMap()
     suspend fun fetchStockTimeframeBars(symbol: String, timeframe: ChartTimeframe): ParsedStockTimeframe? = null
     suspend fun searchGlobalSymbols(query: String): List<GlobalSearchSuggestion> = emptyList()
     suspend fun fetchOptionsChainForSymbol(symbol: String, selectedExpiry: String? = null): StockOptionsChainData? = null
@@ -108,54 +141,18 @@ class FreePublicMarketDataProvider(
 
     private val semaphore = Semaphore(10)
 
-    override suspend fun fetchFullMarketSnapshot(): MarketFeedBundle = withContext(Dispatchers.IO) {
+    override suspend fun fetchCoreIndicesAndMacros(): CoreMarketStageBundle = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-
-        val indexSpecs = listOf(
-            Triple("^NSEI", "Nifty 50", "निफ्टी 50"),
-            Triple("^BSESN", "Sensex 30", "सेंसेक्स 30"),
-            Triple("^NSEBANK", "Bank Nifty", "बैंक निफ्टी"),
-            Triple("^CNXFIN", "FINNIFTY", "फिननिफ्टी"),
-            Triple("^NSEMDCP50", "MIDCAP NIFTY", "मिडकैप निफ्टी"),
-            Triple("^CRSLDX", "Nifty 500", "निफ्टी 500"),
-            Triple("^CNX100", "Nifty 100", "निफ्टी 100"),
-            Triple("^CNX200", "Nifty 200", "निफ्टी 200"),
-            Triple("^NSMIDCP", "Nifty Next 50", "निफ्टी नेक्स्ट 50"),
-            Triple("^CNXMID", "Nifty Midcap 100", "निफ्टी मिडकैप 100"),
-            Triple("^CNXSMALLCAP", "Nifty Smallcap 100", "निफ्टी स्मॉलकैप 100"),
-            Triple("^CNXIT", "Nifty IT", "निफ्टी आईटी")
-        )
-
-        val macroSpecs = listOf(
-            MacroSpec("DXY", "DX-Y.NYB", "US Dollar Index (DXY)", "डॉलर इंडेक्स (DXY)", ""),
-            MacroSpec("USDINR", "USDINR=X", "USD / INR", "डॉलर / रुपया", "₹"),
-            MacroSpec("BRENT", "BZ=F", "Brent Crude Oil", "ब्रेंट कच्चा तेल", "$"),
-            MacroSpec("GOLD", "GC=F", "Gold Futures", "सोना (Gold)", "$"),
-            MacroSpec("SILVER", "SI=F", "Silver Futures", "चांदी (Silver)", "$"),
-            MacroSpec("INDIAVIX", "^INDIAVIX", "India VIX", "इंडिया VIX", ""),
-            MacroSpec("NASDAQ", "^IXIC", "Nasdaq Composite", "नैस्डैक (US)", ""),
-            MacroSpec("SP500", "^GSPC", "S&P 500 (US)", "एस एंड पी 500 (US)", ""),
-            MacroSpec("DOW", "^DJI", "Dow Jones (US)", "डाओ जोन्स (US)", ""),
-            MacroSpec("NIKKEI", "^N225", "Nikkei 225 (Japan)", "निक्केई 225 (जापान)", ""),
-            MacroSpec("HANGSENG", "^HSI", "Hang Seng (HK)", "हैंग सेंग (HK)", "")
-        )
-
-        val resultBundle = coroutineScope {
-            val idxDeferred = indexSpecs.map { (sym, en, hi) ->
+        coroutineScope {
+            val idxDeferred = INDEX_SPECS.map { (sym, en, hi) ->
                 async {
-                    // Fetch 1-year daily bars for major F&O indices to power Technicals, Supertrend, Intraday Tips & Backtesting
                     val useOneYear = sym in setOf("^NSEI", "^BSESN", "^NSEBANK", "^CNXFIN", "^NSEMDCP50")
                     sym to fetchIndexQuoteAndBars(sym, en, hi, oneYear = useOneYear)
                 }
             }
-            val macroDeferred = macroSpecs.map { spec ->
+            val macroDeferred = MACRO_SPECS.map { spec ->
                 async { fetchMacroQuote(spec) }
             }
-            val stockDeferred = NseUniverseRegistry.allStocks.map { meta ->
-                async { fetchStockWithTechnicals(meta) }
-            }
-            val nseSessionDeferred = async { fetchNseDirectBundle(now) }
-
             val idxPairs = idxDeferred.awaitAll()
             val idxMap = idxPairs.associate { (sym, pair) -> sym to pair.first }
             val indexBarsMap = idxPairs.mapNotNull { (sym, pair) ->
@@ -175,13 +172,102 @@ class FreePublicMarketDataProvider(
                 lastUpdatedEpochMs = now
             )
 
+            CoreMarketStageBundle(
+                indices = idxMap,
+                indexDailyBars = indexBarsMap,
+                macroQuotes = macroList,
+                lastSyncEpochMs = now
+            )
+        }
+    }
+
+    override suspend fun fetchCoreBreadthStocks(): Map<String, StockQuote> = withContext(Dispatchers.IO) {
+        val coreSymbols = (
+            NseUniverseRegistry.symbolsForUniverse(MarketUniverse.NIFTY_50) +
+                NseUniverseRegistry.symbolsForUniverse(MarketUniverse.BANK_NIFTY) +
+                NseUniverseRegistry.symbolsForUniverse(MarketUniverse.SENSEX_30)
+            ).toSet()
+        val metas = NseUniverseRegistry.allStocks.filter { it.symbol in coreSymbols }
+        coroutineScope {
+            metas.map { meta -> async { fetchStockWithTechnicals(meta) } }
+                .awaitAll()
+                .filterNotNull()
+                .associateBy { it.symbol }
+        }
+    }
+
+    override suspend fun fetchRemainingStocks(excludeSymbols: Set<String>): Map<String, StockQuote> = withContext(Dispatchers.IO) {
+        val metas = NseUniverseRegistry.allStocks.filter { it.symbol !in excludeSymbols }
+        coroutineScope {
+            metas.map { meta -> async { fetchStockWithTechnicals(meta) } }
+                .awaitAll()
+                .filterNotNull()
+                .associateBy { it.symbol }
+        }
+    }
+
+    override suspend fun fetchNseDirectBundlePublic(): NseDirectPublicBundle = withContext(Dispatchers.IO) {
+        val nseDirect = fetchNseDirectBundle(System.currentTimeMillis())
+        NseDirectPublicBundle(
+            fiiDiiFlow = nseDirect.fiiDiiFlow,
+            niftyDerivatives = nseDirect.niftyDerivatives,
+            bankNiftyDerivatives = nseDirect.bankNiftyDerivatives,
+            fiiDiiDerivatives = nseDirect.fiiDiiDerivatives
+        )
+    }
+
+    /**
+     * Lightweight quote poller strictly for active monitored trades (capped to 12 symbols per tick).
+     * Sanitizes DataStatus via MarketSessionEngine so delayed/closed feeds are NEVER labeled LIVE.
+     */
+    override suspend fun fetchQuickQuotes(symbols: List<String>): Map<String, QuickLiveQuote> = withContext(Dispatchers.IO) {
+        val unique = symbols.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(12)
+        if (unique.isEmpty()) return@withContext emptyMap()
+        val now = System.currentTimeMillis()
+        coroutineScope {
+            unique.map { sym ->
+                async {
+                    val chart = fetchYahooChart(sym, range = "1d", interval = "5m")
+                        ?: fetchYahooChart(sym, range = "5d", interval = "1d")
+                        ?: return@async null
+                    if (chart.regularMarketPrice <= 0.0) return@async null
+                    // Yahoo public chart feeds are delayed/EOD — never mark as LIVE
+                    val rawStatus = if (chart.dataStatus == DataStatus.LIVE) DataStatus.DELAYED else chart.dataStatus
+                    val safeStatus = MarketSessionEngine.sanitizeStatusForSymbol(sym, rawStatus, now)
+                    sym to QuickLiveQuote(
+                        symbol = sym,
+                        price = chart.regularMarketPrice,
+                        previousClose = chart.previousClose,
+                        dayHigh = chart.dayHigh,
+                        dayLow = chart.dayLow,
+                        volume = chart.regularMarketVolume,
+                        marketTimeMs = chart.marketTimeMs,
+                        dataStatus = safeStatus,
+                        source = "Yahoo Finance (${chart.exchangeName})"
+                    )
+                }
+            }.awaitAll().filterNotNull().toMap()
+        }
+    }
+
+    override suspend fun fetchFullMarketSnapshot(): MarketFeedBundle = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+
+        val resultBundle = coroutineScope {
+            val coreDeferred = async { fetchCoreIndicesAndMacros() }
+            val stockDeferred = NseUniverseRegistry.allStocks.map { meta ->
+                async { fetchStockWithTechnicals(meta) }
+            }
+            val nseSessionDeferred = async { fetchNseDirectBundle(now) }
+
+            val core = coreDeferred.await()
             val stockResult = stockDeferred.awaitAll().filterNotNull().associateBy { it.symbol }
             val nseDirect = nseSessionDeferred.await()
 
             NseSyncResult(
-                indices = idxMap,
-                indexBars = indexBarsMap,
-                macroQuotes = macroList,
+                indices = core.indices,
+                indexBars = core.indexDailyBars,
+                macroQuotes = core.macroQuotes,
                 stocks = stockResult,
                 nseDirect = nseDirect
             )
@@ -199,7 +285,7 @@ class FreePublicMarketDataProvider(
 
         val statusDetail = when (connectionStatus) {
             ApiConnectionStatus.CONNECTED ->
-                "Connected: $liveIdxCount/${indexSpecs.size} indices & $fetchedStocks/$totalRequestedStocks unique NSE equities synced."
+                "Connected: $liveIdxCount/${INDEX_SPECS.size} indices & $fetchedStocks/$totalRequestedStocks unique NSE equities synced."
             ApiConnectionStatus.PARTIAL ->
                 "Partial feed: $liveIdxCount indices & $fetchedStocks/$totalRequestedStocks equities loaded. Some symbols temporarily throttled."
             ApiConnectionStatus.OFFLINE ->
@@ -914,41 +1000,18 @@ class FreePublicMarketDataProvider(
                     parsedRows.take(17)
                 }
 
-                // Identify unusual OI activity (>= 2.5x average absolute strike OI change)
-                val avgAbsChg = parsedRows.flatMap { listOf(abs(it.ceChangeInOi ?: 0L), abs(it.peChangeInOi ?: 0L)) }
-                    .filter { it > 0L }
-                    .takeIf { it.isNotEmpty() }?.average() ?: 0.0
-                val unusualAlerts = mutableListOf<UnusualOiAlert>()
-                if (avgAbsChg > 0.0) {
-                    for (r in focusedRows) {
-                        val cChg = r.ceChangeInOi ?: 0L
-                        if (abs(cChg) >= avgAbsChg * 2.5) {
-                            unusualAlerts += UnusualOiAlert(
-                                indexName = indexName,
-                                strikePrice = r.strikePrice,
-                                side = "CE",
-                                changeInOi = cChg,
-                                totalOi = r.ceOi ?: 0L,
-                                buildup = r.ceBuildup,
-                                explanation = if (cChg > 0) "Heavy Call OI addition (${r.ceBuildup.labelEn}) creating active resistance zone."
-                                else "Sharp Call OI unwinding (${r.ceBuildup.labelEn}) easing upside resistance."
-                            )
-                        }
-                        val pChg = r.peChangeInOi ?: 0L
-                        if (abs(pChg) >= avgAbsChg * 2.5) {
-                            unusualAlerts += UnusualOiAlert(
-                                indexName = indexName,
-                                strikePrice = r.strikePrice,
-                                side = "PE",
-                                changeInOi = pChg,
-                                totalOi = r.peOi ?: 0L,
-                                buildup = r.peBuildup,
-                                explanation = if (pChg > 0) "Heavy Put OI addition (${r.peBuildup.labelEn}) strengthening downside floor."
-                                else "Sharp Put OI unwinding (${r.peBuildup.labelEn}) weakening support."
-                            )
-                        }
-                    }
-                }
+                val enrichedFocusedRows = OptionsAnalyticsEngine.attachCalculatedGreeks(
+                    rows = focusedRows,
+                    spotPrice = underlyingValue,
+                    expiryDateStr = expiryDate,
+                    nowEpochMs = nowMs
+                )
+
+                val unusualAlerts = OptionsAnalyticsEngine.detectUnusualOiAndVolumeSpikes(
+                    indexOrSymbolName = indexName,
+                    allRows = parsedRows,
+                    candidateRows = enrichedFocusedRows
+                )
 
                 // Real Max Pain calculation across listed expiry strikes
                 val maxPain = strikeOiPairs.takeIf { it.isNotEmpty() }?.minByOrNull { (expiryStrike, _, _) ->
@@ -975,8 +1038,8 @@ class FreePublicMarketDataProvider(
                     statusNote = "Computed from NSE nearest-expiry option chain (3–5 min exchange delay).",
                     expiryDate = expiryDate,
                     underlyingPrice = underlyingValue,
-                    strikeRows = focusedRows,
-                    unusualOiAlerts = unusualAlerts.sortedByDescending { abs(it.changeInOi) }.take(6)
+                    strikeRows = enrichedFocusedRows,
+                    unusualOiAlerts = unusualAlerts.take(6)
                 )
             }
         } catch (e: Exception) {
@@ -1194,6 +1257,35 @@ class FreePublicMarketDataProvider(
         private const val NSE_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"
 
+        private val INDEX_SPECS = listOf(
+            Triple("^NSEI", "Nifty 50", "निफ्टी 50"),
+            Triple("^BSESN", "Sensex 30", "सेंसेक्स 30"),
+            Triple("^NSEBANK", "Bank Nifty", "बैंक निफ्टी"),
+            Triple("^CNXFIN", "FINNIFTY", "फिननिफ्टी"),
+            Triple("^NSEMDCP50", "MIDCAP NIFTY", "मिडकैप निफ्टी"),
+            Triple("^CRSLDX", "Nifty 500", "निफ्टी 500"),
+            Triple("^CNX100", "Nifty 100", "निफ्टी 100"),
+            Triple("^CNX200", "Nifty 200", "निफ्टी 200"),
+            Triple("^NSMIDCP", "Nifty Next 50", "निफ्टी नेक्स्ट 50"),
+            Triple("^CNXMID", "Nifty Midcap 100", "निफ्टी मिडकैप 100"),
+            Triple("^CNXSMALLCAP", "Nifty Smallcap 100", "निफ्टी स्मॉलकैप 100"),
+            Triple("^CNXIT", "Nifty IT", "निफ्टी आईटी")
+        )
+
+        private val MACRO_SPECS = listOf(
+            MacroSpec("DXY", "DX-Y.NYB", "US Dollar Index (DXY)", "डॉलर इंडेक्स (DXY)", ""),
+            MacroSpec("USDINR", "USDINR=X", "USD / INR", "डॉलर / रुपया", "₹"),
+            MacroSpec("BRENT", "BZ=F", "Brent Crude Oil", "ब्रेंट कच्चा तेल", "$"),
+            MacroSpec("GOLD", "GC=F", "Gold Futures", "सोना (Gold)", "$"),
+            MacroSpec("SILVER", "SI=F", "Silver Futures", "चांदी (Silver)", "$"),
+            MacroSpec("INDIAVIX", "^INDIAVIX", "India VIX", "इंडिया VIX", ""),
+            MacroSpec("NASDAQ", "^IXIC", "Nasdaq Composite", "नैस्डैक (US)", ""),
+            MacroSpec("SP500", "^GSPC", "S&P 500 (US)", "एस एंड पी 500 (US)", ""),
+            MacroSpec("DOW", "^DJI", "Dow Jones (US)", "डाओ जोन्स (US)", ""),
+            MacroSpec("NIKKEI", "^N225", "Nikkei 225 (Japan)", "निक्केई 225 (जापान)", ""),
+            MacroSpec("HANGSENG", "^HSI", "Hang Seng (HK)", "हैंग सेंग (HK)", "")
+        )
+
         private val HIGH_PRIORITY_INTRADAY_SET = setOf(
             "RELIANCE", "TCS", "HDFCBANK", "ICICIBANK", "INFY", "SBIN", "BHARTIARTL", "ITC",
             "LT", "KOTAKBANK", "AXISBANK", "BAJFINANCE", "MARUTI", "M&M", "SUNPHARMA",
@@ -1359,9 +1451,22 @@ class FreePublicMarketDataProvider(
                 else -> "Balanced Positioning — Watch Max Pain ${maxPain?.let { String.format(Locale.US, "%,.0f", it) } ?: "—"} & ATM OI shifts."
             }
 
+            val enrichedFocusedRows = OptionsAnalyticsEngine.attachCalculatedGreeks(
+                rows = focusedRows,
+                spotPrice = underlying,
+                expiryDateStr = activeExpiry,
+                nowEpochMs = nowMs
+            )
+
+            val detectedAlerts = OptionsAnalyticsEngine.detectUnusualOiAndVolumeSpikes(
+                indexOrSymbolName = nseSym,
+                allRows = taggedRows,
+                candidateRows = enrichedFocusedRows
+            )
+
             val status = MarketSessionEngine.sanitizeStatusForSymbol(
                 symbol = symbol,
-                rawStatus = if (focusedRows.isNotEmpty()) DataStatus.DELAYED else DataStatus.UNAVAILABLE,
+                rawStatus = if (enrichedFocusedRows.isNotEmpty()) DataStatus.DELAYED else DataStatus.UNAVAILABLE,
                 nowEpochMs = nowMs
             )
 
@@ -1382,8 +1487,8 @@ class FreePublicMarketDataProvider(
                 callWritingChange = totalCeChgOi,
                 putWritingChange = totalPeChgOi,
                 buildupSummary = buildupSummary,
-                strikeRows = focusedRows,
-                unusualOiAlerts = emptyList(),
+                strikeRows = enrichedFocusedRows,
+                unusualOiAlerts = detectedAlerts,
                 dataStatus = status,
                 source = "NSE India Official Option Chain",
                 lastUpdatedEpochMs = nowMs,
@@ -1417,6 +1522,18 @@ class ConfigurableBrokerAdapter : MarketDataProvider {
             }
         )
     }
+
+    override suspend fun fetchCoreIndicesAndMacros(): CoreMarketStageBundle = freeProvider.fetchCoreIndicesAndMacros()
+
+    override suspend fun fetchCoreBreadthStocks(): Map<String, StockQuote> = freeProvider.fetchCoreBreadthStocks()
+
+    override suspend fun fetchRemainingStocks(excludeSymbols: Set<String>): Map<String, StockQuote> =
+        freeProvider.fetchRemainingStocks(excludeSymbols)
+
+    override suspend fun fetchNseDirectBundlePublic(): NseDirectPublicBundle = freeProvider.fetchNseDirectBundlePublic()
+
+    override suspend fun fetchQuickQuotes(symbols: List<String>): Map<String, QuickLiveQuote> =
+        freeProvider.fetchQuickQuotes(symbols)
 
     override suspend fun fetchStockTimeframeBars(symbol: String, timeframe: ChartTimeframe): ParsedStockTimeframe? {
         return freeProvider.fetchStockTimeframeBars(symbol, timeframe)

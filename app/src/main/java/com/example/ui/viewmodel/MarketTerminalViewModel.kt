@@ -11,6 +11,7 @@ import com.example.data.firebase.WatchlistStockDoc
 import com.example.data.firebase.toSafeLanguage
 import com.example.data.local.BreadthSnapshotEntity
 import com.example.data.local.CategorizedWatchlistEntity
+import com.example.data.local.ChartPriceLevelEntity
 import com.example.data.local.DailyReportHistoryEntity
 import com.example.data.local.FiiDiiHistoryEntity
 import com.example.data.local.LiveMonitoredTradeEntity
@@ -22,6 +23,7 @@ import com.example.data.local.TradingJournalEntity
 import com.example.data.remote.ConfigurableBrokerAdapter
 import com.example.data.remote.FreePublicMarketDataProvider
 import com.example.data.remote.MarketDataProvider
+import com.example.data.remote.MarketFeedBundle
 import com.example.data.remote.OfficialNewsRssService
 import com.example.domain.engine.AdvancedTradingEngine
 import com.example.domain.engine.BacktestValidationEngine
@@ -36,6 +38,7 @@ import com.example.domain.model.AppLanguage
 import com.example.domain.model.BacktestValidationResult
 import com.example.domain.model.BreakoutScannerItem
 import com.example.domain.model.CategorizedWatchlistItem
+import com.example.domain.model.ChartPriceLevel
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.CommandCenterSnapshot
 import com.example.domain.model.DailyMarketReport
@@ -90,6 +93,8 @@ import java.util.Calendar
 import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -204,6 +209,13 @@ data class TerminalUiState(
     val isSearchingGlobal: Boolean = false,
     val activeStockOptionsChain: AsyncPanelState<StockOptionsChainData> = AsyncPanelState.Idle,
     val liveTradeAlerts: List<LiveTradeAlertEvent> = emptyList(),
+
+    // Phase 1 & 2 Reliability & Active Trade Fast-Monitoring Telemetry
+    val isBreadthUsingCachedData: Boolean = false,
+    val isRefreshingActiveTrades: Boolean = false,
+    val lastActiveTradeSyncEpochMs: Long = 0L,
+    val activeTradeFeedStatus: DataStatus = DataStatus.UNAVAILABLE,
+    val activeTradeFeedSource: String = "",
 
     // Alert Preferences
     val breakingAlertsEnabled: Boolean = true,
@@ -417,20 +429,107 @@ class MarketTerminalViewModel(
             }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    private val _activeChartSymbol = MutableStateFlow("")
+    val activeChartPriceLevels: StateFlow<List<ChartPriceLevel>> =
+        _activeChartSymbol
+            .flatMapLatest { sym ->
+                if (sym.isBlank()) {
+                    flowOf(emptyList())
+                } else {
+                    historyDao.observeChartPriceLevels(sym).map { rows ->
+                        rows.map { r ->
+                            ChartPriceLevel(
+                                id = r.id,
+                                symbol = r.symbol,
+                                price = r.price,
+                                label = r.label,
+                                createdAtEpochMs = r.createdAtEpochMs
+                            )
+                        }
+                    }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     private var openingLeaderSector: NseSector? = null
     private var previousSectorPctMap: Map<NseSector, Double> = emptyMap()
     private var lastBreadthSnapshotSavedMs: Long = 0L
     private var lastSectorSnapshotSavedMs: Long = 0L
     private var lastAlertedDivergenceState: MarketCondition? = null
     private var lastAutoIntradayReportMs: Long = 0L
+    private var lastCoreBreadthRetryMs: Long = 0L
+    private var lastActiveTradePollMs: Long = 0L
     private var globalSearchJob: kotlinx.coroutines.Job? = null
 
     init {
         observeUserPreferences()
+        hydrateCachedRoomBreadth()
         searchGlobalStocks("")
         refreshAllData()
         startAutoRefreshLoop()
+        startActiveTradeMonitorLoop()
         startIntradayReportScheduler()
+    }
+
+    /**
+     * Phase 1: Immediately hydrates cached Breadth snapshots from Room on launch so the
+     * Dashboard and Breadth screens never appear empty while fresh API feeds are syncing.
+     * Strictly labeled HISTORICAL (never LIVE).
+     */
+    private fun hydrateCachedRoomBreadth() {
+        viewModelScope.launch {
+            try {
+                val cachedSnaps = historyDao.getRecentBreadthSnapshots()
+                if (cachedSnaps.isEmpty()) return@launch
+                val latestByUniverse = cachedSnaps
+                    .groupBy { it.universeId }
+                    .mapNotNull { (univId, list) ->
+                        val univ = MarketUniverse.entries.firstOrNull { it.id == univId } ?: return@mapNotNull null
+                        val snap = list.maxByOrNull { it.timestampEpochMs } ?: return@mapNotNull null
+                        val total = snap.trackedCount.coerceAtLeast(1)
+                        val advPct = (snap.advancing.toDouble() / total) * 100.0
+                        val decPct = (snap.declining.toDouble() / total) * 100.0
+                        val (strEn, strHi) = when {
+                            advPct >= 65.0 -> "Broad Bullish (Cached)" to "व्यापक तेजी (कैश्ड)"
+                            decPct >= 65.0 -> "Broad Bearish (Cached)" to "व्यापक मंदी (कैश्ड)"
+                            else -> "Mixed / Balanced (Cached)" to "मिश्रित / संतुलित (कैश्ड)"
+                        }
+                        univ to MarketBreadthSummary(
+                            universe = univ,
+                            trackedCount = snap.trackedCount,
+                            officialCount = univ.officialConstituentCount,
+                            advancing = snap.advancing,
+                            declining = snap.declining,
+                            unchanged = snap.unchanged,
+                            advancingPct = advPct,
+                            decliningPct = decPct,
+                            adRatio = snap.adRatio,
+                            indexChangePercent = snap.indexChangePct,
+                            overallStrengthEn = strEn,
+                            overallStrengthHi = strHi,
+                            coverageNote = "Cached snapshot from ${snap.dateStr} ${snap.timeLabel} — updating with fresh market data",
+                            dataStatus = DataStatus.HISTORICAL,
+                            source = "Local Room Cache (${snap.source})",
+                            lastUpdatedEpochMs = snap.timestampEpochMs
+                        )
+                    }.toMap()
+
+                if (latestByUniverse.isNotEmpty()) {
+                    _uiState.update { current ->
+                        if (current.breadthByUniverse.isEmpty()) {
+                            current.copy(
+                                breadthByUniverse = latestByUniverse,
+                                isBreadthUsingCachedData = true
+                            )
+                        } else current
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Cached breadth hydration skipped: ${e.message}")
+            }
+        }
     }
 
     private fun observeUserPreferences() {
@@ -462,7 +561,7 @@ class MarketTerminalViewModel(
     private fun startAutoRefreshLoop() {
         viewModelScope.launch {
             while (isActive) {
-                delay(5L * 60L * 1000L) // Refresh every 5 minutes ONLY when exchange session is active
+                delay(FULL_MARKET_REFRESH_INTERVAL_MS) // Refresh full market every 5 minutes ONLY when exchange session is active
                 val session = MarketSessionEngine.evaluateSession()
                 _uiState.update {
                     it.copy(
@@ -495,6 +594,223 @@ class MarketTerminalViewModel(
         }
     }
 
+    /**
+     * Phase 2: Separate 20-second active trade monitoring loop (15–30s range with rate-limit guard).
+     * Runs independently from the 5-minute full-market refresh loop and ONLY polls symbols with
+     * active monitored trades while their respective exchange (India or US) is open.
+     */
+    private fun startActiveTradeMonitorLoop() {
+        viewModelScope.launch {
+            while (isActive) {
+                delay(ACTIVE_TRADE_POLL_INTERVAL_MS)
+                val activeTrades = liveMonitoredTrades.value.filter { it.isActive }
+                if (activeTrades.isEmpty()) continue
+                val now = System.currentTimeMillis()
+                val session = MarketSessionEngine.evaluateSession(now)
+                val anyRelevantExchangeOpen = activeTrades.any { t ->
+                    if (MarketSessionEngine.isIndianSymbol(t.symbol)) session.isIndianExchangeOpen
+                    else session.isUsExchangeOpen
+                }
+                if (anyRelevantExchangeOpen) {
+                    refreshActiveMonitoredTrades(context = null, force = false)
+                }
+            }
+        }
+    }
+
+    /**
+     * Lightweight rate-limit-safe active trade refresh that fetches ONLY active trade symbols
+     * and updates price, unrealized P/L, Stop Loss, Target progress, and invalidation status.
+     * Never marks delayed, closed, or unavailable data as LIVE.
+     */
+    fun refreshActiveMonitoredTrades(context: Context? = null, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastActiveTradePollMs) < MIN_ACTIVE_TRADE_POLL_GAP_MS) return
+        val activeTrades = liveMonitoredTrades.value.filter { it.isActive }
+        if (activeTrades.isEmpty()) {
+            _uiState.update { it.copy(isRefreshingActiveTrades = false) }
+            return
+        }
+        lastActiveTradePollMs = now
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingActiveTrades = true) }
+            try {
+                val symbols = activeTrades.map { it.symbol }.distinct()
+                val quickQuotes = marketProvider.fetchQuickQuotes(symbols)
+                val state = _uiState.value
+                val newTradeAlerts = mutableListOf<LiveTradeAlertEvent>()
+                var bestFeedStatus = DataStatus.UNAVAILABLE
+                var bestFeedSource = ""
+
+                activeTrades.forEachIndexed { idx, activeTrade ->
+                    val q = quickQuotes[activeTrade.symbol]
+                    val freshPrice = q?.price
+                    val safeStatus = q?.let {
+                        MarketSessionEngine.sanitizeStatusForSymbol(activeTrade.symbol, it.dataStatus, now)
+                    } ?: DataStatus.UNAVAILABLE
+                    if (q != null && bestFeedStatus == DataStatus.UNAVAILABLE) {
+                        bestFeedStatus = safeStatus
+                        bestFeedSource = q.source
+                    }
+                    val deriv = when (activeTrade.symbol) {
+                        "^NSEI" -> state.niftyDerivatives
+                        "^NSEBANK" -> state.bankNiftyDerivatives
+                        else -> null
+                    }
+                    val eval = AdvancedTradingEngine.evaluateActiveTrade(
+                        trade = activeTrade,
+                        livePrice = freshPrice,
+                        stockQuote = state.allStockQuotes[activeTrade.symbol],
+                        derivatives = deriv,
+                        nowEpochMs = q?.marketTimeMs ?: now
+                    )
+                    if (eval.updatedTrade != activeTrade) {
+                        historyDao.updateLiveMonitoredTrade(eval.updatedTrade.toEntity())
+                    }
+                    eval.alertEvent?.let { ev ->
+                        newTradeAlerts += ev
+                        if (context != null) {
+                            BreakingNewsNotifier.sendAlert(
+                                context = context,
+                                title = ev.title,
+                                body = ev.message,
+                                notificationId = 5500 + (activeTrade.id.toInt() % 300) + idx
+                            )
+                        }
+                    }
+                }
+
+                _uiState.update { st ->
+                    val updatedIndices = st.indices.toMutableMap()
+                    val updatedStocks = st.allStockQuotes.toMutableMap()
+                    quickQuotes.forEach { (sym, q) ->
+                        val safeStatus = MarketSessionEngine.sanitizeStatusForSymbol(sym, q.dataStatus, now)
+                        updatedIndices[sym]?.let { existing ->
+                            val chg = q.price - q.previousClose
+                            val chgPct = if (q.previousClose > 0.0) (chg / q.previousClose) * 100.0 else existing.changePercent
+                            updatedIndices[sym] = existing.copy(
+                                price = q.price,
+                                change = chg,
+                                changePercent = chgPct,
+                                dayHigh = q.dayHigh,
+                                dayLow = q.dayLow,
+                                dataStatus = safeStatus,
+                                lastUpdatedEpochMs = q.marketTimeMs
+                            )
+                        }
+                        updatedStocks[sym]?.let { existing ->
+                            val chg = q.price - q.previousClose
+                            val chgPct = if (q.previousClose > 0.0) (chg / q.previousClose) * 100.0 else existing.changePercent
+                            updatedStocks[sym] = existing.copy(
+                                price = q.price,
+                                change = chg,
+                                changePercent = chgPct,
+                                dayHigh = q.dayHigh,
+                                dayLow = q.dayLow,
+                                volume = q.volume.coerceAtLeast(existing.volume),
+                                dataStatus = safeStatus,
+                                lastUpdatedEpochMs = q.marketTimeMs
+                            )
+                        }
+                    }
+                    st.copy(
+                        isRefreshingActiveTrades = false,
+                        lastActiveTradeSyncEpochMs = now,
+                        activeTradeFeedStatus = bestFeedStatus,
+                        activeTradeFeedSource = bestFeedSource,
+                        indices = updatedIndices,
+                        allStockQuotes = updatedStocks,
+                        liveTradeAlerts = (newTradeAlerts + st.liveTradeAlerts).take(25)
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Active trade fast poll failed: ${e.message}")
+                _uiState.update {
+                    it.copy(
+                        isRefreshingActiveTrades = false,
+                        activeTradeFeedStatus = DataStatus.UNAVAILABLE
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Phase 1: Auto-retries core Breadth data when the user opens the Breadth tab and
+     * breadth data is missing, empty, or still showing a cached snapshot after a failed sync.
+     */
+    fun refreshCoreBreadthIfNeeded(context: Context? = null) {
+        val st = _uiState.value
+        val needsRetry = st.breadthByUniverse.isEmpty() ||
+            st.breadthByUniverse.values.all { it.trackedCount == 0 } ||
+            (st.isBreadthUsingCachedData && !st.isRefreshingMarket)
+        if (!needsRetry || st.isRefreshingMarket) return
+        val now = System.currentTimeMillis()
+        if ((now - lastCoreBreadthRetryMs) < 15_000L) return
+        lastCoreBreadthRetryMs = now
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isRefreshingMarket = true,
+                    connectionStatus = ApiConnectionStatus.SYNCING,
+                    statusDetail = "Retrying core NSE Breadth & constituent feeds..."
+                )
+            }
+            try {
+                val coreStage = marketProvider.fetchCoreIndicesAndMacros()
+                if (coreStage == null) {
+                    val bundle = marketProvider.fetchFullMarketSnapshot()
+                    processCompletedMarketBundle(bundle, context)
+                    return@launch
+                }
+                val coreStocks = marketProvider.fetchCoreBreadthStocks()
+                if (coreStocks.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            isRefreshingMarket = false,
+                            connectionStatus = if (coreStage.indices.values.any { idx -> idx.price != null }) {
+                                ApiConnectionStatus.PARTIAL
+                            } else ApiConnectionStatus.OFFLINE,
+                            statusDetail = "Core NSE Breadth retry could not reach quote feed. Cached data preserved if available."
+                        )
+                    }
+                    return@launch
+                }
+                emitIntermediateBreadthStage(
+                    indices = coreStage.indices,
+                    indexDailyBars = coreStage.indexDailyBars,
+                    macroQuotes = coreStage.macroQuotes,
+                    stocks = coreStocks,
+                    nowMs = System.currentTimeMillis()
+                )
+                // Continue Stage 3 in background to enrich remaining stocks & NSE derivatives
+                val (remainingStocks, nseDirect) = coroutineScope {
+                    val remDef = async { marketProvider.fetchRemainingStocks(coreStocks.keys) }
+                    val nseDef = async { marketProvider.fetchNseDirectBundlePublic() }
+                    remDef.await() to nseDef.await()
+                }
+                val mergedStocks = coreStocks + remainingStocks
+                val bundle = buildMergedFeedBundle(coreStage, mergedStocks, nseDirect)
+                processCompletedMarketBundle(bundle, context)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Core breadth auto-retry failed: ${e.message}")
+                _uiState.update {
+                    it.copy(
+                        isRefreshingMarket = false,
+                        connectionStatus = ApiConnectionStatus.OFFLINE,
+                        statusDetail = "Breadth retry failed: ${e.localizedMessage ?: "Network unavailable"}"
+                    )
+                }
+            }
+        }
+    }
+
     fun refreshAllData(context: Context? = null) {
         refreshMarketData(context)
         refreshOfficialNews(context)
@@ -520,15 +836,196 @@ class MarketTerminalViewModel(
                         }.toMap()
                 }
 
-                val bundle = marketProvider.fetchFullMarketSnapshot()
+                // Phase 1 Progressive Loading: Stage 1 (Indices & Macros) -> Stage 2 (Core Breadth Stocks) -> Stage 3 (Remaining + NSE Direct)
+                val coreStage = marketProvider.fetchCoreIndicesAndMacros()
+                if (coreStage == null) {
+                    val bundle = marketProvider.fetchFullMarketSnapshot()
+                    processCompletedMarketBundle(bundle, context)
+                    return@launch
+                }
 
-                val breadthMap = MarketUniverse.entries.associateWith { universe ->
-                    MarketAnalyticsEngine.computeUniverseBreadth(
-                        universe = universe,
-                        deduplicatedQuotes = bundle.stockQuotes,
-                        indexQuotes = bundle.indices
+                // STAGE 1 EMISSION: Dashboard Indices, Macros & Session render immediately!
+                val stage1Session = MarketSessionEngine.evaluateSession(coreStage.lastSyncEpochMs)
+                _uiState.update { st ->
+                    st.copy(
+                        indices = coreStage.indices,
+                        indexDailyBars = coreStage.indexDailyBars,
+                        macroQuotes = coreStage.macroQuotes,
+                        marketSession = stage1Session,
+                        providerName = marketProvider.providerName,
+                        statusDetail = "Indices & Macros loaded — syncing NSE Breadth & Sectors..."
                     )
                 }
+
+                // STAGE 2 EMISSION: Core Breadth & Sector stocks render immediately!
+                val coreStocks = marketProvider.fetchCoreBreadthStocks()
+                if (coreStocks.isNotEmpty()) {
+                    emitIntermediateBreadthStage(
+                        indices = coreStage.indices,
+                        indexDailyBars = coreStage.indexDailyBars,
+                        macroQuotes = coreStage.macroQuotes,
+                        stocks = coreStocks,
+                        nowMs = System.currentTimeMillis()
+                    )
+                }
+
+                // STAGE 3: Remaining universe stocks + NSE FII/DII & Options Chain in parallel
+                val (remainingStocks, nseDirect) = coroutineScope {
+                    val remDef = async { marketProvider.fetchRemainingStocks(coreStocks.keys) }
+                    val nseDef = async { marketProvider.fetchNseDirectBundlePublic() }
+                    remDef.await() to nseDef.await()
+                }
+                val mergedStocks = coreStocks + remainingStocks
+                val bundle = buildMergedFeedBundle(coreStage, mergedStocks, nseDirect)
+                processCompletedMarketBundle(bundle, context)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Market refresh failed", e)
+                _uiState.update {
+                    it.copy(
+                        isRefreshingMarket = false,
+                        connectionStatus = ApiConnectionStatus.OFFLINE,
+                        statusDetail = "Market sync error: ${e.localizedMessage ?: "Network unavailable"}. No fake values shown."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun emitIntermediateBreadthStage(
+        indices: Map<String, IndexQuote>,
+        indexDailyBars: Map<String, List<OhlcvBar>>,
+        macroQuotes: List<MacroQuote>,
+        stocks: Map<String, StockQuote>,
+        nowMs: Long
+    ) {
+        val breadthMap = MarketUniverse.entries.associateWith { universe ->
+            MarketAnalyticsEngine.computeUniverseBreadth(
+                universe = universe,
+                deduplicatedQuotes = stocks,
+                indexQuotes = indices
+            )
+        }
+        val detailedBreadth = MarketUniverse.entries.associateWith { univ ->
+            AdvancedTradingEngine.computeDetailedUniverseBreadth(univ, stocks)
+        }
+        val niftyQuote = indices["^NSEI"]
+        val niftyBreadth = breadthMap[MarketUniverse.NIFTY_50]!!
+        val assessment = MarketAnalyticsEngine.assessMarketStrengthAndDivergence(
+            niftyChangePct = niftyQuote?.changePercent,
+            breadth = niftyBreadth
+        )
+        val sectors = MarketAnalyticsEngine.computeSectorScanner(
+            deduplicatedQuotes = stocks,
+            previousSectorPctMap = previousSectorPctMap
+        )
+        val rotation = MarketAnalyticsEngine.computeSectorRotation(
+            sortedSectors = sectors,
+            openingLeaderSector = openingLeaderSector ?: sectors.firstOrNull()?.sector
+        )
+        val sectorRotationIntel = IntradaySuiteEngine.computeSectorRotationIntelligence(
+            sectorMetrics = sectors,
+            niftyQuote = niftyQuote
+        )
+
+        _uiState.update { st ->
+            st.copy(
+                indices = indices,
+                indexDailyBars = indexDailyBars,
+                macroQuotes = macroQuotes,
+                allStockQuotes = stocks,
+                breadthByUniverse = breadthMap,
+                detailedBreadthByUniverse = detailedBreadth,
+                isBreadthUsingCachedData = false,
+                marketAssessment = assessment,
+                sectorMetrics = sectors,
+                sectorRotation = rotation,
+                sectorRotationIntel = sectorRotationIntel,
+                statusDetail = "Core Breadth (${stocks.size} stocks) synced — loading remaining universe & F&O..."
+            )
+        }
+    }
+
+    private fun buildMergedFeedBundle(
+        coreStage: com.example.data.remote.CoreMarketStageBundle,
+        mergedStocks: Map<String, StockQuote>,
+        nseDirect: com.example.data.remote.NseDirectPublicBundle?
+    ): MarketFeedBundle {
+        val now = System.currentTimeMillis()
+        val loadedIndices = coreStage.indices.values.count { it.price != null }
+        val status = when {
+            loadedIndices >= 2 && mergedStocks.size >= 30 -> ApiConnectionStatus.CONNECTED
+            loadedIndices > 0 || mergedStocks.isNotEmpty() -> ApiConnectionStatus.PARTIAL
+            else -> ApiConnectionStatus.OFFLINE
+        }
+        val fallbackFii = FiiDiiFlowData(
+            dateStr = SimpleDateFormat("dd-MMM-yyyy", Locale.US).format(Date(now)),
+            fiiBuyCrore = null,
+            fiiSellCrore = null,
+            fiiNetCrore = null,
+            diiBuyCrore = null,
+            diiSellCrore = null,
+            diiNetCrore = null,
+            dataStatus = DataStatus.UNAVAILABLE,
+            source = "NSE India Official (Unavailable on mobile network)",
+            statusNote = "NSE FII/DII public endpoint unavailable. Tap Verify on NSE."
+        )
+        fun fallbackDeriv(name: String) = DerivativesChainSnapshot(
+            indexName = name,
+            futuresOi = null,
+            futuresOiChangePct = null,
+            pcr = null,
+            maxPainStrike = null,
+            highestCallOiStrike = null,
+            highestPutOiStrike = null,
+            callWritingChange = null,
+            putWritingChange = null,
+            dataStatus = DataStatus.UNAVAILABLE,
+            source = "NSE India Official Option Chain",
+            lastUpdatedEpochMs = now,
+            statusNote = "NSE Option Chain unavailable on current network."
+        )
+        val fallbackFiiDeriv = FiiDiiDerivativesData(
+            indexFuturesLong = null,
+            indexFuturesShort = null,
+            fiiOptionsSummary = "Unavailable",
+            dataStatus = DataStatus.UNAVAILABLE,
+            source = "NSE India Official F&O Participant Flow",
+            statusNote = "NSE F&O participant flow unavailable on mobile network."
+        )
+        val detailMsg = when (status) {
+            ApiConnectionStatus.CONNECTED ->
+                "Synced $loadedIndices indices & ${mergedStocks.size} verified NSE constituents. Public feeds carry standard exchange delay."
+            ApiConnectionStatus.PARTIAL ->
+                "Partial feed: $loadedIndices indices & ${mergedStocks.size} stocks loaded. Unavailable fields stay blank."
+            else ->
+                "Network unreachable or rate-limited. Zero fabricated prices shown."
+        }
+        return MarketFeedBundle(
+            indices = coreStage.indices,
+            indexDailyBars = coreStage.indexDailyBars,
+            macroQuotes = coreStage.macroQuotes,
+            stockQuotes = mergedStocks,
+            fiiDiiFlow = nseDirect?.fiiDiiFlow ?: fallbackFii,
+            niftyDerivatives = nseDirect?.niftyDerivatives ?: fallbackDeriv("NIFTY 50"),
+            bankNiftyDerivatives = nseDirect?.bankNiftyDerivatives ?: fallbackDeriv("BANK NIFTY"),
+            fiiDiiDerivatives = nseDirect?.fiiDiiDerivatives ?: fallbackFiiDeriv,
+            connectionStatus = status,
+            activeProviderName = marketProvider.providerName,
+            statusDetail = detailMsg,
+            lastSyncEpochMs = now
+        )
+    }
+
+    private suspend fun processCompletedMarketBundle(bundle: MarketFeedBundle, context: Context?) {
+        val breadthMap = MarketUniverse.entries.associateWith { universe ->
+            MarketAnalyticsEngine.computeUniverseBreadth(
+                universe = universe,
+                deduplicatedQuotes = bundle.stockQuotes,
+                indexQuotes = bundle.indices
+            )
+        }
 
                 val niftyQuote = bundle.indices["^NSEI"]
                 val niftyBreadth = breadthMap[MarketUniverse.NIFTY_50]!!
@@ -690,13 +1187,9 @@ class MarketTerminalViewModel(
                     }
                 }
 
-                // Advanced Terminal Upgrade: IST Session Detection, Intraday Tips, Detailed Breadth & Live Trade Monitor
+                // Advanced Terminal Upgrade: IST Session Detection, Intraday Tips, Detailed Breadth (ALL 10 Universes) & Live Trade Monitor
                 val sessionStatus = MarketSessionEngine.evaluateSession(bundle.lastSyncEpochMs)
-                val detailedBreadth = listOf(
-                    MarketUniverse.NIFTY_50,
-                    MarketUniverse.BANK_NIFTY,
-                    MarketUniverse.SENSEX_30
-                ).associateWith { univ ->
+                val detailedBreadth = MarketUniverse.entries.associateWith { univ ->
                     AdvancedTradingEngine.computeDetailedUniverseBreadth(univ, bundle.stockQuotes)
                 }
                 val intradayTips = AdvancedTradingEngine.generateIntradayTips(
@@ -752,7 +1245,8 @@ class MarketTerminalViewModel(
                         indices = bundle.indices,
                         macroQuotes = bundle.macroQuotes,
                         allStockQuotes = bundle.stockQuotes,
-                        breadthByUniverse = breadthMap,
+                        breadthByUniverse = if (bundle.stockQuotes.isNotEmpty() || it.breadthByUniverse.isEmpty()) breadthMap else it.breadthByUniverse,
+                        isBreadthUsingCachedData = bundle.stockQuotes.isEmpty() && it.isBreadthUsingCachedData,
                         marketAssessment = assessment,
                         sectorMetrics = sectors,
                         sectorRotation = rotation,
@@ -780,19 +1274,6 @@ class MarketTerminalViewModel(
                         liveTradeAlerts = (newTradeAlerts + it.liveTradeAlerts).take(25)
                     )
                 }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "Market refresh failed", e)
-                _uiState.update {
-                    it.copy(
-                        isRefreshingMarket = false,
-                        connectionStatus = ApiConnectionStatus.OFFLINE,
-                        statusDetail = "Market sync error: ${e.localizedMessage ?: "Network unavailable"}. No fake values shown."
-                    )
-                }
-            }
-        }
     }
 
     private suspend fun persistHistoricalSnapshots(
@@ -1154,6 +1635,7 @@ class MarketTerminalViewModel(
         symbol: String,
         timeframe: ChartTimeframe = _uiState.value.selectedStockTimeframe
     ) {
+        _activeChartSymbol.value = symbol
         val prevSymbol = _uiState.value.activeStockSymbol
         if (prevSymbol != symbol) {
             loadStockOptionsChain(symbol, selectedExpiry = null)
@@ -1292,6 +1774,39 @@ class MarketTerminalViewModel(
                     it.copy(activeStockOptionsChain = AsyncPanelState.Error(e.localizedMessage ?: "Options chain fetch failed."))
                 }
             }
+        }
+    }
+
+    // =========================================================================
+    // PERSISTED CHART PRICE LEVELS PER SYMBOL (Phase 3)
+    // =========================================================================
+
+    fun addChartPriceLevel(symbol: String, price: Double, label: String = "") {
+        val sym = symbol.trim()
+        if (sym.isEmpty() || !price.isFinite() || price <= 0.0) return
+        viewModelScope.launch {
+            historyDao.insertChartPriceLevel(
+                ChartPriceLevelEntity(
+                    symbol = sym,
+                    price = price,
+                    label = label.trim(),
+                    createdAtEpochMs = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    fun deleteChartPriceLevel(id: Long) {
+        viewModelScope.launch {
+            historyDao.deleteChartPriceLevel(id)
+        }
+    }
+
+    fun clearChartPriceLevels(symbol: String) {
+        val sym = symbol.trim()
+        if (sym.isEmpty()) return
+        viewModelScope.launch {
+            historyDao.clearChartPriceLevelsForSymbol(sym)
         }
     }
 
@@ -1714,6 +2229,9 @@ class MarketTerminalViewModel(
     companion object {
         private const val TAG = "MarketTerminalVM"
         private const val LIST_SEP = "|||"
+        const val FULL_MARKET_REFRESH_INTERVAL_MS = 5L * 60L * 1000L
+        const val ACTIVE_TRADE_POLL_INTERVAL_MS = 20_000L
+        const val MIN_ACTIVE_TRADE_POLL_GAP_MS = 15_000L
         private fun todayDateStr(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
         fun defaultReportTypeForIstClock(): DailyReportType {

@@ -3,8 +3,10 @@ package com.example.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,17 +16,23 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -40,7 +48,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.domain.engine.ChartViewportState
 import com.example.domain.model.ChartIndicatorConfig
+import com.example.domain.model.ChartPriceLevel
 import com.example.domain.model.StockDeepAnalysis
 import com.example.ui.theme.BearishCrimson
 import com.example.ui.theme.BullishEmerald
@@ -71,33 +81,49 @@ private val BollingerBlue = Color(0xFF4CC9F0)
 fun InteractiveCandlestickChart(
     analysis: StockDeepAnalysis,
     config: ChartIndicatorConfig,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    savedPriceLevels: List<ChartPriceLevel> = emptyList(),
+    onAddPriceLevel: (Double) -> Unit = {},
+    onDeletePriceLevel: (Long) -> Unit = {},
+    onClearPriceLevels: () -> Unit = {}
 ) {
     val totalBars = analysis.bars.size
-    var visibleCount by remember(analysis.symbol, analysis.timeframe) { mutableIntStateOf(55) }
-    var inspectedIndex by remember(analysis.symbol, analysis.timeframe, visibleCount) { mutableStateOf<Int?>(null) }
-    var drawnLevelPrice by remember(analysis.symbol) { mutableStateOf<Double?>(null) }
+    var viewport by remember(analysis.symbol, analysis.timeframe) {
+        mutableStateOf(ChartViewportState(visibleCount = 55, panOffsetFromRight = 0))
+    }
+    var crosshairScrubMode by remember(analysis.symbol) { mutableStateOf(false) }
+    var inspectedIndex by remember(analysis.symbol, analysis.timeframe, viewport) { mutableStateOf<Int?>(null) }
+    var panRemainderPx by remember(analysis.symbol, analysis.timeframe) { mutableFloatStateOf(0f) }
 
-    val startOffset = (totalBars - visibleCount).coerceAtLeast(0)
-    val bars = analysis.bars.drop(startOffset)
+    val clampedViewport = viewport.clamp(totalBars)
+    val visibleRange = clampedViewport.visibleRange(totalBars)
+    val bars = if (totalBars > 0 && !visibleRange.isEmpty()) {
+        analysis.bars.subList(visibleRange.first, visibleRange.last + 1)
+    } else {
+        emptyList()
+    }
 
-    fun sliceSeries(full: List<Double>): List<Double> =
-        if (full.size > startOffset) full.drop(startOffset) else emptyList()
+    fun <T> sliceRange(full: List<T>): List<T> {
+        if (full.isEmpty() || visibleRange.isEmpty()) return emptyList()
+        val start = visibleRange.first.coerceIn(0, full.lastIndex)
+        val endExclusive = (visibleRange.last + 1).coerceIn(start, full.size)
+        return full.subList(start, endExclusive)
+    }
 
-    val ema9 = sliceSeries(analysis.ema9Series)
-    val ema21 = sliceSeries(analysis.ema21Series)
-    val ema50 = sliceSeries(analysis.ema50Series)
-    val ema200 = sliceSeries(analysis.ema200Series)
-    val vwap = sliceSeries(analysis.vwapSeries)
-    val bbUpper = sliceSeries(analysis.bbUpperSeries)
-    val bbMid = sliceSeries(analysis.bbMidSeries)
-    val bbLower = sliceSeries(analysis.bbLowerSeries)
-    val stValues = sliceSeries(analysis.supertrendSeries)
-    val stBull = if (analysis.supertrendBullishSeries.size > startOffset) analysis.supertrendBullishSeries.drop(startOffset) else emptyList()
-    val rsiSeries = sliceSeries(analysis.rsiSeries)
-    val macdLine = sliceSeries(analysis.macdLineSeries)
-    val macdSignal = sliceSeries(analysis.macdSignalSeries)
-    val macdHist = sliceSeries(analysis.macdHistSeries)
+    val ema9 = sliceRange(analysis.ema9Series)
+    val ema21 = sliceRange(analysis.ema21Series)
+    val ema50 = sliceRange(analysis.ema50Series)
+    val ema200 = sliceRange(analysis.ema200Series)
+    val vwap = sliceRange(analysis.vwapSeries)
+    val bbUpper = sliceRange(analysis.bbUpperSeries)
+    val bbMid = sliceRange(analysis.bbMidSeries)
+    val bbLower = sliceRange(analysis.bbLowerSeries)
+    val stValues = sliceRange(analysis.supertrendSeries)
+    val stBull = sliceRange(analysis.supertrendBullishSeries)
+    val rsiSeries = sliceRange(analysis.rsiSeries)
+    val macdLine = sliceRange(analysis.macdLineSeries)
+    val macdSignal = sliceRange(analysis.macdSignalSeries)
+    val macdHist = sliceRange(analysis.macdHistSeries)
 
     Card(
         colors = CardDefaults.cardColors(containerColor = CarbonSurface),
@@ -108,38 +134,127 @@ fun InteractiveCandlestickChart(
             .testTag("interactive_candlestick_chart")
     ) {
         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            // Top bar: Zoom window + Crosshair inspection readout
-            Row(
+            // Top bar: Zoom presets + Pan/Crosshair mode + Return-to-Latest historical indicator
+            LazyRow(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    listOf(30 to "30B", 55 to "55B", 95 to "95B").forEach { (cnt, lbl) ->
-                        FilterChip(
-                            selected = visibleCount == cnt,
-                            onClick = { visibleCount = cnt },
-                            label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = TelemetryCyanBg,
-                                selectedLabelColor = TelemetryCyan
-                            ),
-                            modifier = Modifier.height(28.dp)
-                        )
+                items(listOf(25 to "25B", 55 to "55B", 95 to "95B", 150 to "150B")) { (cnt, lbl) ->
+                    FilterChip(
+                        selected = clampedViewport.visibleCount == cnt,
+                        onClick = {
+                            viewport = viewport.copy(visibleCount = cnt).clamp(totalBars)
+                        },
+                        label = { Text(lbl, style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TelemetryCyanBg,
+                            selectedLabelColor = TelemetryCyan
+                        ),
+                        modifier = Modifier
+                            .height(28.dp)
+                            .testTag("chart_zoom_$cnt")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = crosshairScrubMode,
+                        onClick = { crosshairScrubMode = !crosshairScrubMode },
+                        label = {
+                            Text(
+                                if (crosshairScrubMode) "Crosshair" else "Pan/Zoom",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TelemetryCyanBg,
+                            selectedLabelColor = TelemetryCyan,
+                            containerColor = SlateCard
+                        ),
+                        modifier = Modifier
+                            .height(28.dp)
+                            .testTag("chart_gesture_mode_chip")
+                    )
+                }
+                if (!clampedViewport.isViewingLatest()) {
+                    item {
+                        Surface(
+                            color = TelemetryCyanBg,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .clickable {
+                                    viewport = clampedViewport.copy(panOffsetFromRight = 0)
+                                    inspectedIndex = null
+                                }
+                                .testTag("chart_jump_latest_btn")
+                        ) {
+                            Text(
+                                text = "History -${clampedViewport.panOffsetFromRight}B • Latest →",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TelemetryCyan,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                            )
+                        }
                     }
                 }
-                if (drawnLevelPrice != null) {
-                    Surface(
-                        color = SlateCard,
-                        shape = RoundedCornerShape(6.dp),
-                        border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.6f))
-                    ) {
-                        Text(
-                            text = "Line ${analysis.currencySymbol}${fmtPrice(drawnLevelPrice!!)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SaffronAmber,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                        )
+            }
+
+            // Saved multi-level horizontal price lines chips (persisted per symbol in Room)
+            if (savedPriceLevels.isNotEmpty()) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chart_saved_levels_row")
+                ) {
+                    items(savedPriceLevels, key = { it.id }) { level ->
+                        Surface(
+                            color = SlateCard,
+                            shape = RoundedCornerShape(7.dp),
+                            border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.65f)),
+                            modifier = Modifier
+                                .clickable { onDeletePriceLevel(level.id) }
+                                .testTag("chart_level_chip_${level.id}")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "${analysis.currencySymbol}${fmtPrice(level.price)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SaffronAmber,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "Remove price level ${fmtPrice(level.price)}",
+                                    tint = SaffronAmber,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        Surface(
+                            color = CarbonSurface,
+                            shape = RoundedCornerShape(7.dp),
+                            border = BorderStroke(1.dp, BearishCrimson.copy(alpha = 0.55f)),
+                            modifier = Modifier
+                                .clickable(onClick = onClearPriceLevels)
+                                .testTag("chart_clear_levels_btn")
+                        ) {
+                            Text(
+                                text = "Clear (${savedPriceLevels.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BearishCrimson,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -219,30 +334,63 @@ fun InteractiveCandlestickChart(
             val minPrice = (rawMin - pricePad).coerceAtLeast(0.0)
             val priceRange = (maxPrice - minPrice).coerceAtLeast(0.01)
 
-            // Main Candlestick Canvas
+            // Main Candlestick Canvas with Pinch-to-Zoom, Horizontal Historical Pan & Tap/Crosshair Inspection
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(220.dp)
+                    .height(225.dp)
                     .background(ObsidianCanvas, RoundedCornerShape(10.dp))
-                    .pointerInput(bars.size, config.drawHorizontalLevelMode, minPrice, maxPrice) {
+                    .pointerInput(bars.size, config.drawHorizontalLevelMode, minPrice, maxPrice, savedPriceLevels.size) {
                         detectTapGestures { offset ->
-                            val idx = ((offset.x / size.width.coerceAtLeast(1)) * bars.size)
-                                .toInt()
-                                .coerceIn(0, bars.lastIndex)
+                            val idx = ChartViewportState.barIndexForX(
+                                xPx = offset.x,
+                                canvasWidthPx = size.width.toFloat(),
+                                visibleBarCount = bars.size
+                            )
                             inspectedIndex = idx
                             if (config.drawHorizontalLevelMode) {
                                 val ratio = 1f - (offset.y / size.height.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
-                                drawnLevelPrice = minPrice + ratio * priceRange
+                                val levelPrice = minPrice + ratio * priceRange
+                                onAddPriceLevel(levelPrice)
                             }
                         }
                     }
-                    .pointerInput(bars.size) {
-                        detectHorizontalDragGestures { change, _ ->
-                            val idx = ((change.position.x / size.width.coerceAtLeast(1)) * bars.size)
-                                .toInt()
-                                .coerceIn(0, bars.lastIndex)
-                            inspectedIndex = idx
+                    .pointerInput(totalBars, crosshairScrubMode, clampedViewport.visibleCount, bars.size) {
+                        if (crosshairScrubMode) {
+                            detectHorizontalDragGestures { change, _ ->
+                                val idx = ChartViewportState.barIndexForX(
+                                    xPx = change.position.x,
+                                    canvasWidthPx = size.width.toFloat(),
+                                    visibleBarCount = bars.size
+                                )
+                                inspectedIndex = idx
+                            }
+                        } else {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                if (zoom != 1f && abs(zoom - 1f) > 0.01f) {
+                                    viewport = ChartViewportState.applyPinchZoom(
+                                        current = viewport,
+                                        zoomFactor = zoom,
+                                        totalBars = totalBars
+                                    )
+                                }
+                                if (pan.x != 0f) {
+                                    val wPx = size.width.coerceAtLeast(1).toFloat()
+                                    val combined = panRemainderPx + pan.x
+                                    val barWidthPx = wPx / clampedViewport.visibleCount.coerceAtLeast(1).toFloat()
+                                    if (abs(combined) >= barWidthPx * 0.5f) {
+                                        viewport = ChartViewportState.applyHorizontalPan(
+                                            current = viewport,
+                                            panDeltaPx = combined,
+                                            canvasWidthPx = wPx,
+                                            totalBars = totalBars
+                                        )
+                                        panRemainderPx = 0f
+                                    } else {
+                                        panRemainderPx = combined
+                                    }
+                                }
+                            }
                         }
                     }
             ) {
@@ -287,11 +435,20 @@ fun InteractiveCandlestickChart(
                         }
                     }
 
-                    // User-drawn horizontal price level
-                    drawnLevelPrice?.let { lvl ->
-                        if (lvl in minPrice..maxPrice) {
-                            val ly = yForPrice(lvl)
-                            drawLine(SaffronAmber, Offset(0f, ly), Offset(w, ly), 2f)
+                    // Persisted user-drawn horizontal price levels (multiple levels per symbol)
+                    if (savedPriceLevels.isNotEmpty()) {
+                        val levelDash = PathEffect.dashPathEffect(floatArrayOf(10f, 5f), 0f)
+                        savedPriceLevels.forEach { lvl ->
+                            if (lvl.price in minPrice..maxPrice) {
+                                val ly = yForPrice(lvl.price)
+                                drawLine(
+                                    color = SaffronAmber,
+                                    start = Offset(0f, ly),
+                                    end = Offset(w, ly),
+                                    strokeWidth = 2f,
+                                    pathEffect = levelDash
+                                )
+                            }
                         }
                     }
 
@@ -482,10 +639,13 @@ fun InteractiveCandlestickChart(
             }
 
             Text(
-                text = if (config.drawHorizontalLevelMode) {
-                    "Draw Mode ON: Tap anywhere on chart to place horizontal price level • Drag to inspect candles."
-                } else {
-                    "Tap or drag across candlesticks to inspect exact OHLCV values."
+                text = when {
+                    config.drawHorizontalLevelMode ->
+                        "Draw Mode ON: Tap chart to save persistent horizontal level (${savedPriceLevels.size} saved) • Pinch to zoom, drag to pan history."
+                    crosshairScrubMode ->
+                        "Crosshair Mode: Drag across visible candles to inspect OHLCV • Switch to Pan/Zoom to scroll history."
+                    else ->
+                        "Pinch to zoom • Drag left/right to pan historical candles (${visibleRange.first + 1}–${visibleRange.last + 1} of $totalBars) • Tap any candle for OHLCV."
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant

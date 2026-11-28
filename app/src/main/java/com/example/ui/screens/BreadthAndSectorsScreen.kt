@@ -3,6 +3,7 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,6 +17,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
@@ -36,16 +39,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.HistoricalBreadthPoint
 import com.example.domain.model.MarketBreadthSummary
@@ -84,23 +90,50 @@ fun BreadthAndSectorsScreen(
     onSelectUniverse: (MarketUniverse) -> Unit,
     onSelectHistoryDate: (String) -> Unit,
     onOpenStockAnalysis: (String) -> Unit = {},
-    onRefresh: () -> Unit = {}
+    onRefresh: () -> Unit = {},
+    onEnsureBreadthLoaded: () -> Unit = {}
 ) {
     val isHindi = state.language == AppLanguage.HI
-    var subTab by remember { mutableIntStateOf(0) } // 0 = Breadth Explorer & 9 Universes, 1 = 15 Sectors, 2 = Rotation & History
-    var selectedDetailUniverse by remember { mutableStateOf(MarketUniverse.NIFTY_50) }
+    val universeCount = MarketUniverse.entries.size
+    var subTab by remember { mutableIntStateOf(0) } // 0 = Breadth Explorer & 10 Universes, 1 = 15 Sectors, 2 = Rotation & History
+    var selectedDetailUniverse by remember { mutableStateOf(state.selectedUniverse) }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    // Keep constituent explorer synced whenever selectedUniverse changes from Dashboard or card click
+    LaunchedEffect(state.selectedUniverse) {
+        selectedDetailUniverse = state.selectedUniverse
+    }
+
+    // Phase 1: Automatically retry core Breadth data when opening the Breadth tab if unavailable/empty
+    LaunchedEffect(Unit) {
+        if (state.breadthByUniverse.isEmpty() ||
+            state.breadthByUniverse.values.all { it.trackedCount == 0 } ||
+            state.isBreadthUsingCachedData
+        ) {
+            onEnsureBreadthLoaded()
+        }
+    }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianCanvas),
+            .background(ObsidianCanvas)
+            .testTag("breadth_and_sectors_screen"),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .testTag("breadth_subtabs_row"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 val tabs = listOf(
-                    if (isHindi) "ब्रेड्थ डैशबोर्ड" else "Breadth & 9 Indices",
+                    if (isHindi) "ब्रेड्थ ($universeCount इंडेक्स)" else "Breadth & $universeCount Indices",
                     if (isHindi) "15 सेक्टर स्कैनर" else "15 Sectors",
                     if (isHindi) "रोटेशन और इतिहास" else "Rotation & History"
                 )
@@ -108,7 +141,13 @@ fun BreadthAndSectorsScreen(
                     FilterChip(
                         selected = subTab == idx,
                         onClick = { subTab = idx },
-                        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                        label = {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1
+                            )
+                        },
                         colors = FilterChipDefaults.filterChipColors(
                             selectedContainerColor = TelemetryCyanBg,
                             selectedLabelColor = TelemetryCyan
@@ -119,20 +158,62 @@ fun BreadthAndSectorsScreen(
             }
         }
 
+        if (state.isBreadthUsingCachedData) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = SaffronAmberBg),
+                    border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.55f)),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("breadth_cached_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isHindi) {
+                                "स्थानीय कैश्ड स्नैपशॉट दिखाया जा रहा है • ताज़ा NSE डेटा सिंक हो रहा है..."
+                            } else {
+                                "Showing Cached Local Snapshot (Historical) • Syncing fresh NSE feed..."
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SaffronAmber,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (state.isRefreshingMarket) {
+                            CircularProgressIndicator(
+                                color = SaffronAmber,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             DivergenceAlertBanner(state.marketAssessment, isHindi)
         }
 
         when (subTab) {
             0 -> {
-                // Detailed Live Breadth Explorer for NIFTY 50, BANK NIFTY, SENSEX 30
+                // Detailed Live Breadth Constituent Explorer across ALL 10 Universes
                 item {
                     DetailedIndexBreadthExplorerCard(
                         selectedUniverse = selectedDetailUniverse,
                         detailedMap = state.detailedBreadthByUniverse,
                         isRefreshing = state.isRefreshingMarket,
                         isHindi = isHindi,
-                        onSelectDetailUniverse = { selectedDetailUniverse = it },
+                        onSelectDetailUniverse = { univ ->
+                            selectedDetailUniverse = univ
+                            onSelectUniverse(univ)
+                        },
                         onOpenStockAnalysis = onOpenStockAnalysis,
                         onRefresh = onRefresh
                     )
@@ -140,8 +221,8 @@ fun BreadthAndSectorsScreen(
 
                 item {
                     SectionHeader(
-                        title = if (isHindi) "संपूर्ण भारतीय मार्केट ब्रेड्थ डैशबोर्ड" else "Complete Indian Market Breadth (9 Universes)",
-                        subtitle = if (isHindi) "बिना डबल-काउंटिंग के प्रत्येक इंडेक्स की स्वतंत्र ब्रेड्थ" else "Independent breadth calculated per universe without double-counting"
+                        title = if (isHindi) "संपूर्ण भारतीय मार्केट ब्रेड्थ डैशबोर्ड ($universeCount इंडेक्स)" else "Complete Indian Market Breadth ($universeCount Universes)",
+                        subtitle = if (isHindi) "किसी भी इंडेक्स कार्ड पर टैप करके उसके सभी शेयर देखें" else "Independent breadth per universe • Tap any universe card to inspect its constituents"
                     )
                 }
 
@@ -165,13 +246,13 @@ fun BreadthAndSectorsScreen(
                                 if (state.isRefreshingMarket) {
                                     CircularProgressIndicator(color = TelemetryCyan, modifier = Modifier.size(28.dp))
                                     Text(
-                                        text = if (isHindi) "लाइव NSE ब्रेड्थ डेटा सिंक हो रहा है..." else "Syncing live NSE market breadth across all 9 indices...",
+                                        text = if (isHindi) "लाइव NSE ब्रेड्थ डेटा सिंक हो रहा है..." else "Syncing verified NSE market breadth across all $universeCount indices...",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 } else {
                                     Text(
-                                        text = if (isHindi) "ब्रेड्थ डेटा अभी लोड नहीं हुआ है। पुनः प्रयास करें।" else "Market breadth data is currently unavailable. Tap Refresh to sync live NSE feeds.",
+                                        text = if (isHindi) "ब्रेड्थ डेटा अभी लोड नहीं हुआ है। पुनः प्रयास करें।" else "Market breadth data is currently unavailable. Tap Refresh to sync NSE feeds.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = SaffronAmber
                                     )
@@ -194,9 +275,13 @@ fun BreadthAndSectorsScreen(
                         if (summary != null) {
                             UniverseBreadthCard(
                                 summary = summary,
-                                isSelected = universe == state.selectedUniverse,
+                                isSelected = universe == selectedDetailUniverse,
                                 isHindi = isHindi,
-                                onSelect = { onSelectUniverse(universe) }
+                                onSelect = {
+                                    selectedDetailUniverse = universe
+                                    onSelectUniverse(universe)
+                                    scope.launch { listState.animateScrollToItem(1) }
+                                }
                             )
                         }
                     }
@@ -411,7 +496,9 @@ private fun UniverseBreadthCard(
         colors = CardDefaults.cardColors(containerColor = if (isSelected) SlateCard else CarbonSurface),
         border = BorderStroke(1.dp, if (isSelected) TelemetryCyan else HairlineBorder),
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("universe_breadth_card_${summary.universe.id}")
     ) {
         Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
@@ -631,7 +718,7 @@ private fun DetailedIndexBreadthExplorerCard(
     onOpenStockAnalysis: (String) -> Unit,
     onRefresh: () -> Unit
 ) {
-    val coreUniverses = listOf(MarketUniverse.NIFTY_50, MarketUniverse.BANK_NIFTY, MarketUniverse.SENSEX_30)
+    val allUniverses = MarketUniverse.entries
     val detail = detailedMap[selectedUniverse]
     var showAllConstituents by remember(selectedUniverse) { mutableStateOf(false) }
 
@@ -651,10 +738,15 @@ private fun DetailedIndexBreadthExplorerCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (isHindi) "इंडेक्स ब्रेड्थ और तकनीकी स्थिति" else "Index Breadth & Technical Internals",
+                        text = if (isHindi) {
+                            "इंडेक्स ब्रेड्थ: ${selectedUniverse.titleHi}"
+                        } else {
+                            "Constituent Explorer: ${selectedUniverse.titleEn}"
+                        },
                         style = MaterialTheme.typography.titleSmall,
                         color = TelemetryCyan,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.testTag("detailed_explorer_title")
                     )
                     Text(
                         text = "VWAP / EMA 9 / EMA 21 • 52W High/Low • Tap any stock for Chart",
@@ -667,9 +759,12 @@ private fun DetailedIndexBreadthExplorerCard(
                 }
             }
 
-            // Selector Chips: NIFTY 50 | BANK NIFTY | SENSEX 30
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                coreUniverses.forEach { univ ->
+            // Horizontally scrollable selector chips for ALL 10 Universes
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.testTag("detail_breadth_universes_row")
+            ) {
+                items(allUniverses, key = { it.id }) { univ ->
                     FilterChip(
                         selected = selectedUniverse == univ,
                         onClick = { onSelectDetailUniverse(univ) },

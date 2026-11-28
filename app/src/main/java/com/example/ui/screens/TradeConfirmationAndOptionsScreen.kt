@@ -205,11 +205,16 @@ fun TradeConfirmationAndOptionsScreen(
             if (unusual.isNotEmpty()) {
                 item {
                     SectionHeader(
-                        title = "Unusual OI Activity Alerts",
-                        subtitle = "Strikes with >=2.5x average open interest change"
+                        title = "Unusual OI & Volume Spike Alerts",
+                        subtitle = "Strikes with >=2.5x average OI change or >=3.0x volume surge"
                     )
                 }
                 items(unusual) { alert ->
+                    val tag = when (alert.alertType) {
+                        "OI_AND_VOLUME_SPIKE" -> "[OI+VOL]"
+                        "VOLUME_SPIKE" -> "[VOL]"
+                        else -> "[OI]"
+                    }
                     Card(
                         colors = CardDefaults.cardColors(containerColor = SaffronAmberBg),
                         border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.6f)),
@@ -218,7 +223,7 @@ fun TradeConfirmationAndOptionsScreen(
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(
-                                text = "${alert.indexName} ${fmt0(alert.strikePrice)} ${alert.side} • ${alert.buildup.labelEn}",
+                                text = "$tag ${alert.indexName} ${fmt0(alert.strikePrice)} ${alert.side} • ${alert.buildup.labelEn}",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = SaffronAmber,
                                 fontWeight = FontWeight.Bold
@@ -256,6 +261,14 @@ fun TradeConfirmationAndOptionsScreen(
                 }
                 items(rows, key = { it.strikePrice }) { r ->
                     OptionStrikeRowCard(r)
+                }
+                item {
+                    Text(
+                        text = "Note: Calc Δ / Θ values are Black-Scholes calculated from real Spot, Strike, Expiry & IV (not exchange-provided).",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                    )
                 }
             }
         }
@@ -482,6 +495,24 @@ private fun OptionStrikeRowCard(row: OptionChainStrikeRow) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("CE: ${row.ceBuildup.labelEn}", style = MaterialTheme.typography.labelSmall, color = BearishCrimson)
                     Text("PE: ${row.peBuildup.labelEn}", style = MaterialTheme.typography.labelSmall, color = BullishEmerald)
+                }
+            }
+            if (row.ceGreeks != null || row.peGreeks != null) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(
+                        text = row.ceGreeks?.let { g ->
+                            "CE Calc Δ ${String.format(Locale.US, "%+.2f", g.delta)} Θ ${String.format(Locale.US, "%+.1f", g.thetaPerDay)}"
+                        } ?: "CE Greeks: —",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SaffronAmber
+                    )
+                    Text(
+                        text = row.peGreeks?.let { g ->
+                            "PE Calc Δ ${String.format(Locale.US, "%+.2f", g.delta)} Θ ${String.format(Locale.US, "%+.1f", g.thetaPerDay)}"
+                        } ?: "PE Greeks: —",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SaffronAmber
+                    )
                 }
             }
         }

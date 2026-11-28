@@ -10,6 +10,8 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
 
 @Entity(tableName = "breadth_snapshots")
@@ -175,6 +177,15 @@ data class CategorizedWatchlistEntity(
     val addedAtEpochMs: Long
 )
 
+@Entity(tableName = "chart_price_levels")
+data class ChartPriceLevelEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val symbol: String,
+    val price: Double,
+    val label: String,
+    val createdAtEpochMs: Long
+)
+
 @Dao
 interface MarketHistoryDao {
 
@@ -222,6 +233,9 @@ interface MarketHistoryDao {
 
     @Query("SELECT * FROM breadth_snapshots WHERE universeId = :universeId ORDER BY timestampEpochMs DESC LIMIT 60")
     fun observeRecentBreadth(universeId: String): Flow<List<BreadthSnapshotEntity>>
+
+    @Query("SELECT * FROM breadth_snapshots ORDER BY timestampEpochMs DESC LIMIT 80")
+    suspend fun getRecentBreadthSnapshots(): List<BreadthSnapshotEntity>
 
     @Query("SELECT DISTINCT dateStr FROM breadth_snapshots ORDER BY dateStr DESC LIMIT 14")
     fun observeAvailableBreadthDates(): Flow<List<String>>
@@ -272,6 +286,19 @@ interface MarketHistoryDao {
 
     @Query("SELECT * FROM categorized_watchlist ORDER BY addedAtEpochMs DESC")
     fun observeCategorizedWatchlist(): Flow<List<CategorizedWatchlistEntity>>
+
+    // Persisted Chart Horizontal Price Levels per Symbol (Phase 3)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertChartPriceLevel(level: ChartPriceLevelEntity): Long
+
+    @Query("DELETE FROM chart_price_levels WHERE id = :id")
+    suspend fun deleteChartPriceLevel(id: Long)
+
+    @Query("DELETE FROM chart_price_levels WHERE symbol = :symbol")
+    suspend fun clearChartPriceLevelsForSymbol(symbol: String)
+
+    @Query("SELECT * FROM chart_price_levels WHERE symbol = :symbol ORDER BY price DESC")
+    fun observeChartPriceLevels(symbol: String): Flow<List<ChartPriceLevelEntity>>
 }
 
 @Database(
@@ -284,9 +311,10 @@ interface MarketHistoryDao {
         TradingJournalEntity::class,
         SmartAlertEntity::class,
         LiveMonitoredTradeEntity::class,
-        CategorizedWatchlistEntity::class
+        CategorizedWatchlistEntity::class,
+        ChartPriceLevelEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class MarketHistoryDatabase : RoomDatabase() {
@@ -296,13 +324,183 @@ abstract class MarketHistoryDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: MarketHistoryDatabase? = null
 
+        /**
+         * Explicit non-destructive migrations across all schema revisions (v1 -> v5).
+         * Preserves existing user data (Trading Journal, Smart Alerts, Live Monitored Trades,
+         * Categorized Watchlist, Breadth/Sector/FII-DII/Daily Report history).
+         */
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `fii_dii_history` (
+                        `dateStr` TEXT NOT NULL,
+                        `fiiBuyCrore` REAL,
+                        `fiiSellCrore` REAL,
+                        `fiiNetCrore` REAL,
+                        `diiBuyCrore` REAL,
+                        `diiSellCrore` REAL,
+                        `diiNetCrore` REAL,
+                        `dataStatus` TEXT NOT NULL,
+                        `source` TEXT NOT NULL,
+                        `recordedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`dateStr`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `daily_report_history` (
+                        `id` TEXT NOT NULL,
+                        `reportDate` TEXT NOT NULL,
+                        `reportType` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `overallSentiment` TEXT NOT NULL,
+                        `confidenceScore` INTEGER NOT NULL,
+                        `executiveSummary` TEXT NOT NULL,
+                        `policyHighlightsJoined` TEXT NOT NULL,
+                        `affectedSectorsJoined` TEXT NOT NULL,
+                        `watchStocksJoined` TEXT NOT NULL,
+                        `intradayPlaybook` TEXT NOT NULL,
+                        `swingPlaybook` TEXT NOT NULL,
+                        `riskWarningsJoined` TEXT NOT NULL,
+                        `generatedAtIst` TEXT NOT NULL,
+                        `dataSourcesJoined` TEXT NOT NULL,
+                        `missingDataWarningsJoined` TEXT NOT NULL,
+                        `bullishProb` INTEGER,
+                        `bearishProb` INTEGER,
+                        `sidewaysProb` INTEGER,
+                        `supportResistanceSummary` TEXT NOT NULL,
+                        `generatedByLabel` TEXT NOT NULL,
+                        `languageCode` TEXT NOT NULL,
+                        `savedAtEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `trading_journal_entries` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `instrument` TEXT NOT NULL,
+                        `side` TEXT NOT NULL,
+                        `entryPrice` REAL NOT NULL,
+                        `exitPrice` REAL NOT NULL,
+                        `stopLoss` REAL NOT NULL,
+                        `targetPrice` REAL NOT NULL,
+                        `quantity` INTEGER NOT NULL,
+                        `profitLossInr` REAL NOT NULL,
+                        `tradeDate` TEXT NOT NULL,
+                        `strategy` TEXT NOT NULL,
+                        `tradeReason` TEXT NOT NULL,
+                        `createdAtEpochMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `smart_market_alerts` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `instrument` TEXT NOT NULL,
+                        `displayLabel` TEXT NOT NULL,
+                        `ruleType` TEXT NOT NULL,
+                        `thresholdValue` REAL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `lastTriggeredEpochMs` INTEGER NOT NULL,
+                        `lastTriggeredSummary` TEXT NOT NULL,
+                        `createdAtEpochMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `live_monitored_trades` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `symbol` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `action` TEXT NOT NULL,
+                        `entryPrice` REAL NOT NULL,
+                        `currentPrice` REAL NOT NULL,
+                        `initialStopLoss` REAL NOT NULL,
+                        `trailingStopLoss` REAL NOT NULL,
+                        `target1` REAL NOT NULL,
+                        `target2` REAL NOT NULL,
+                        `target3` REAL NOT NULL,
+                        `unrealizedPnlPoints` REAL NOT NULL,
+                        `unrealizedPnlPct` REAL NOT NULL,
+                        `entryStrengthScore` INTEGER NOT NULL,
+                        `currentStrengthScore` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `statusReason` TEXT NOT NULL,
+                        `exitPrice` REAL,
+                        `lastAlertMessage` TEXT NOT NULL,
+                        `createdAtEpochMs` INTEGER NOT NULL,
+                        `updatedAtEpochMs` INTEGER NOT NULL,
+                        `closedAtEpochMs` INTEGER
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `categorized_watchlist` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `symbol` TEXT NOT NULL,
+                        `shortSymbol` TEXT NOT NULL,
+                        `displayName` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `sector` TEXT NOT NULL,
+                        `currencySymbol` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `addedAtEpochMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `chart_price_levels` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `symbol` TEXT NOT NULL,
+                        `price` REAL NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `createdAtEpochMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = arrayOf(
+            MIGRATION_1_2,
+            MIGRATION_2_3,
+            MIGRATION_3_4,
+            MIGRATION_4_5
+        )
+
         fun getInstance(context: Context): MarketHistoryDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     MarketHistoryDatabase::class.java,
                     "india_us_watch_history.db"
-                ).fallbackToDestructiveMigration().build().also { INSTANCE = it }
+                )
+                    .addMigrations(*ALL_MIGRATIONS)
+                    .build()
+                    .also { INSTANCE = it }
             }
         }
     }

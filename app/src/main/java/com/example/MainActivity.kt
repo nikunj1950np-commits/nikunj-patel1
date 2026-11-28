@@ -317,6 +317,7 @@ private fun IndiaUsWatchTerminalHost(
     val liveMonitoredTrades by viewModel.liveMonitoredTrades.collectAsStateWithLifecycle()
     val liveTradeHistoryAnalytics by viewModel.liveTradeHistoryAnalytics.collectAsStateWithLifecycle()
     val categorizedWatchlist by viewModel.categorizedWatchlist.collectAsStateWithLifecycle()
+    val activeChartPriceLevels by viewModel.activeChartPriceLevels.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var overlayStack by remember { mutableStateOf<List<TerminalOverlay>>(emptyList()) }
@@ -565,6 +566,14 @@ private fun IndiaUsWatchTerminalHost(
                                             sector = sec,
                                             currencySymbol = cur
                                         )
+                                    },
+                                    savedPriceLevels = activeChartPriceLevels,
+                                    onAddChartPriceLevel = { price ->
+                                        viewModel.addChartPriceLevel(activeOverlay.symbol, price)
+                                    },
+                                    onDeleteChartPriceLevel = viewModel::deleteChartPriceLevel,
+                                    onClearChartPriceLevels = {
+                                        viewModel.clearChartPriceLevels(activeOverlay.symbol)
                                     }
                                 )
 
@@ -666,7 +675,8 @@ private fun IndiaUsWatchTerminalHost(
                                     onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
                                     onTrackTipLive = viewModel::trackTipInLiveMonitor,
                                     onCloseLiveTrade = { trade -> viewModel.closeLiveMonitoredTrade(trade) },
-                                    onDeleteLiveTrade = viewModel::deleteLiveMonitoredTrade
+                                    onDeleteLiveTrade = viewModel::deleteLiveMonitoredTrade,
+                                    onRefreshActiveTrades = { viewModel.refreshActiveMonitoredTrades(context, force = true) }
                                 )
                             }
                         } else when (selectedTab) {
@@ -677,8 +687,12 @@ private fun IndiaUsWatchTerminalHost(
                                 onRefresh = { viewModel.refreshAllData(context) },
                                 onSelectUniverse = viewModel::selectUniverse,
                                 onSelectHistoryDate = viewModel::selectHistoryDate,
-                                onNavigateToTab = { selectedTab = it },
+                                onNavigateToTab = { tab ->
+                                    overlayStack = emptyList()
+                                    selectedTab = tab
+                                },
                                 onAnalyzeNews = { news ->
+                                    overlayStack = emptyList()
                                     selectedTab = 3
                                     viewModel.analyzeNewsWithGemini(news)
                                 },
@@ -717,7 +731,8 @@ private fun IndiaUsWatchTerminalHost(
                                 onSelectUniverse = viewModel::selectUniverse,
                                 onSelectHistoryDate = viewModel::selectHistoryDate,
                                 onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
-                                onRefresh = { viewModel.refreshMarketData(context) }
+                                onRefresh = { viewModel.refreshMarketData(context) },
+                                onEnsureBreadthLoaded = { viewModel.refreshCoreBreadthIfNeeded(context) }
                             )
 
                             2 -> StockScannerScreen(
@@ -731,7 +746,12 @@ private fun IndiaUsWatchTerminalHost(
                                         sector = stock.primarySector.titleEn
                                     )
                                 },
-                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) }
+                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
+                                onTriggerGlobalSearch = viewModel::searchGlobalStocks,
+                                onOpenGlobalSearchOverlay = {
+                                    viewModel.searchGlobalStocks(uiState.stockSearchQuery)
+                                    pushOverlay(TerminalOverlay.GlobalSearch)
+                                }
                             )
 
                             3 -> GlobalIntelScreen(

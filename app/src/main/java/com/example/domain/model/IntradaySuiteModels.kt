@@ -51,6 +51,16 @@ enum class OptionBuildupType(val labelEn: String, val labelHi: String) {
     NEUTRAL("Neutral", "तटस्थ")
 }
 
+data class OptionGreeks(
+    val delta: Double,
+    val gamma: Double,
+    val thetaPerDay: Double,
+    val vegaPer1PctIv: Double,
+    val isCalculated: Boolean = true,
+    val sourceLabel: String = "Calculated (Black-Scholes, not exchange-provided)",
+    val riskFreeRatePct: Double = 6.8
+)
+
 data class OptionChainStrikeRow(
     val strikePrice: Double,
     val ceLtp: Double?,
@@ -77,7 +87,9 @@ data class OptionChainStrikeRow(
     val peBidQty: Long? = null,
     val peAskQty: Long? = null,
     val ceMoneyness: String = "",
-    val peMoneyness: String = ""
+    val peMoneyness: String = "",
+    val ceGreeks: OptionGreeks? = null,
+    val peGreeks: OptionGreeks? = null
 )
 
 data class UnusualOiAlert(
@@ -87,7 +99,9 @@ data class UnusualOiAlert(
     val changeInOi: Long,
     val totalOi: Long,
     val buildup: OptionBuildupType,
-    val explanation: String
+    val explanation: String,
+    val volume: Long? = null,
+    val alertType: String = "OI_SPIKE"
 )
 
 // =====================================================================

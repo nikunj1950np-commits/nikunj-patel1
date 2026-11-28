@@ -21,19 +21,23 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -74,7 +78,9 @@ fun StockScannerScreen(
     onSelectFilter: (StockFilterType) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onAddToWatchlist: (StockQuote) -> Unit,
-    onOpenStockAnalysis: (String) -> Unit = {}
+    onOpenStockAnalysis: (String) -> Unit = {},
+    onTriggerGlobalSearch: (String) -> Unit = {},
+    onOpenGlobalSearchOverlay: () -> Unit = {}
 ) {
     val isHindi = state.language == AppLanguage.HI
     var modeTab by remember { mutableIntStateOf(0) } // 0 = Stock Technicals Scanner, 1 = Intraday Signals Desk
@@ -95,6 +101,17 @@ fun StockScannerScreen(
                 sig.shortSymbol.contains(state.stockSearchQuery, ignoreCase = true) ||
                 sig.stockName.contains(state.stockSearchQuery, ignoreCase = true)
             matchesAction && matchesSearch
+        }
+    }
+
+    // Phase 2: Automatically trigger Global Search (India NSE/BSE + US NASDAQ/NYSE) when local search has 0 matches
+    val queryTrimmed = state.stockSearchQuery.trim()
+    val shouldShowGlobalFallback = queryTrimmed.length >= 2 &&
+        ((modeTab == 0 && filteredStocks.isEmpty()) || (modeTab == 1 && filteredSignals.isEmpty()))
+
+    LaunchedEffect(queryTrimmed, shouldShowGlobalFallback) {
+        if (shouldShowGlobalFallback) {
+            onTriggerGlobalSearch(queryTrimmed)
         }
     }
 
@@ -136,7 +153,7 @@ fun StockScannerScreen(
                 onValueChange = onSearchQueryChange,
                 placeholder = {
                     Text(
-                        text = if (isHindi) "NSE शेयर या सेक्टर खोजें (जैसे RELIANCE, HAL, IT)..." else "Search NSE symbol, company or sector (RELIANCE, HAL, IT)...",
+                        text = if (isHindi) "भारत (NSE/BSE) या US शेयर खोजें (RELIANCE, AAPL, NVDA)..." else "Search India (NSE/BSE) or US stocks (RELIANCE, AAPL, NVDA)...",
                         style = MaterialTheme.typography.bodySmall
                     )
                 },
@@ -189,10 +206,20 @@ fun StockScannerScreen(
 
             if (filteredStocks.isEmpty()) {
                 item {
-                    EmptyTerminalHint(
-                        if (state.isRefreshingMarket) "Computing EMA 9/21, VWAP, RSI & MACD across tracked NSE stocks..."
-                        else "No tracked stocks matched this filter or search query."
-                    )
+                    if (shouldShowGlobalFallback) {
+                        ScannerGlobalFallbackSection(
+                            query = queryTrimmed,
+                            state = state,
+                            isHindi = isHindi,
+                            onOpenStockAnalysis = onOpenStockAnalysis,
+                            onOpenGlobalSearchOverlay = onOpenGlobalSearchOverlay
+                        )
+                    } else {
+                        EmptyTerminalHint(
+                            if (state.isRefreshingMarket) "Computing EMA 9/21, VWAP, RSI & MACD across tracked NSE stocks..."
+                            else "No tracked stocks matched this filter or search query."
+                        )
+                    }
                 }
             } else {
                 items(filteredStocks, key = { it.symbol }) { stock ->
@@ -229,7 +256,17 @@ fun StockScannerScreen(
 
             if (filteredSignals.isEmpty()) {
                 item {
-                    EmptyTerminalHint("No qualifying intraday signals for current filter. Incomplete or stale quotes are strictly filtered out.")
+                    if (shouldShowGlobalFallback) {
+                        ScannerGlobalFallbackSection(
+                            query = queryTrimmed,
+                            state = state,
+                            isHindi = isHindi,
+                            onOpenStockAnalysis = onOpenStockAnalysis,
+                            onOpenGlobalSearchOverlay = onOpenGlobalSearchOverlay
+                        )
+                    } else {
+                        EmptyTerminalHint("No qualifying intraday signals for current filter. Incomplete or stale quotes are strictly filtered out.")
+                    }
                 }
             } else {
                 items(filteredSignals, key = { it.symbol }) { sig ->
@@ -239,6 +276,111 @@ fun StockScannerScreen(
                         onClick = { onOpenStockAnalysis(sig.symbol) }
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScannerGlobalFallbackSection(
+    query: String,
+    state: TerminalUiState,
+    isHindi: Boolean,
+    onOpenStockAnalysis: (String) -> Unit,
+    onOpenGlobalSearchOverlay: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("scanner_global_fallback_card")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Default.Public, contentDescription = null, tint = TelemetryCyan, modifier = Modifier.size(18.dp))
+                    Text(
+                        text = if (isHindi) "ग्लोबल खोज परिणाम (भारत + US)" else "Global Search Results (India NSE/BSE + US)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = TelemetryCyan,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                if (state.isSearchingGlobal) {
+                    CircularProgressIndicator(color = TelemetryCyan, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                }
+            }
+
+            Text(
+                text = "Not in local scanner universe for \"$query\" — showing verified Global India & US symbols:",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            if (state.globalSearchResults.isEmpty() && !state.isSearchingGlobal) {
+                Text(
+                    text = "No matching India/US symbols found yet. Try full ticker (e.g., AAPL, NVDA, TSLA, ZOMATO, TCS).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SaffronAmber
+                )
+            } else {
+                state.globalSearchResults.take(8).forEach { item ->
+                    Surface(
+                        color = CarbonSurface,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onOpenStockAnalysis(item.symbol) }
+                            .testTag("scanner_global_result_${item.symbol}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${item.shortSymbol} • ${item.exchange}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = item.companyName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "Open Chart →",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TelemetryCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = onOpenGlobalSearchOverlay,
+                border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.5f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("scanner_open_global_search_btn")
+            ) {
+                Text("Open Full Global Search (India + US + ETFs)", color = TelemetryCyan, style = MaterialTheme.typography.labelMedium)
             }
         }
     }
