@@ -27,6 +27,53 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
+      - name: Prepare Firebase google-services.json for CI build
+        env:
+          GOOGLE_SERVICES_JSON_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON_SECRET" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_SECRET" > app/google-services.json
+            echo "Using app/google-services.json from GitHub Secret."
+          elif [ ! -f app/google-services.json ]; then
+            echo "app/google-services.json was excluded from GitHub sync; generating CI placeholder so APK compiles cleanly."
+            cat <<'EOF' > app/google-services.json
+          {
+            "project_info": {
+              "project_number": "100000000000",
+              "project_id": "india-us-watch-ci-placeholder",
+              "storage_bucket": "india-us-watch-ci-placeholder.appspot.com"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:100000000000:android:0000000000000000000000",
+                  "android_client_info": {
+                    "package_name": "com.aistudio.indiauswatch.k7m4px"
+                  }
+                },
+                "oauth_client": [
+                  {
+                    "client_id": "100000000000-ci-placeholder-client",
+                    "client_type": 3
+                  }
+                ],
+                "api_key": [
+                  {
+                    "current_key": "CI_PLACEHOLDER_KEY_NOT_REAL"
+                  }
+                ],
+                "services": {
+                  "appinvite_service": {
+                    "other_platform_oauth_client": []
+                  }
+                }
+              }
+            ],
+            "configuration_version": "1"
+          }
+          EOF
+          fi
+
       - name: Prepare debug keystore
         run: |
           if [ ! -f debug.keystore ] && [ -s debug.keystore.base64 ]; then
@@ -53,7 +100,7 @@ jobs:
           fi
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx4g -Djava.awt.headless=true -Dfile.encoding=UTF-8" --stacktrace
+        run: gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx4g -Djava.awt.headless=true -Dfile.encoding=UTF-8"
 
       - name: Upload India-US Watch APK
         uses: actions/upload-artifact@v4
