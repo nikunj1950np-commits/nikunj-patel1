@@ -1,0 +1,221 @@
+{
+  "entities": {
+    "WatchlistStock": {
+      "title": "WatchlistStock",
+      "description": "User's cloud-synced NSE stock watchlist entry with optional trading notes and alert targets.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "symbol": {
+          "type": "string",
+          "description": "NSE ticker symbol (e.g. RELIANCE.NS)."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Company display name."
+        },
+        "sector": {
+          "type": "string",
+          "description": "NSE sector name."
+        },
+        "notes": {
+          "type": "string",
+          "description": "Optional trader thesis or setup notes."
+        },
+        "targetPrice": {
+          "type": "number",
+          "description": "Optional price target."
+        },
+        "stopLoss": {
+          "type": "number",
+          "description": "Optional stop loss price."
+        },
+        "alertsEnabled": {
+          "type": "boolean",
+          "description": "Whether breaking alerts are enabled for this stock."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "symbol",
+        "displayName",
+        "sector",
+        "alertsEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedAiReport": {
+      "title": "SavedAiReport",
+      "description": "User-saved Gemini AI news impact analysis or daily market intelligence report.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "reportType": {
+          "type": "string",
+          "enum": ["NEWS_IMPACT", "DAILY_BRIEF"],
+          "description": "Type of AI intelligence report."
+        },
+        "title": {
+          "type": "string",
+          "description": "Headline or daily report title."
+        },
+        "sourceName": {
+          "type": "string",
+          "description": "Official news source name or terminal synthesis label."
+        },
+        "sourceUrl": {
+          "type": "string",
+          "description": "Clickable official reference URL."
+        },
+        "dimension": {
+          "type": "string",
+          "description": "Tracking dimension among the 20 India-US dimensions."
+        },
+        "sentiment": {
+          "type": "string",
+          "enum": ["POSITIVE", "NEGATIVE", "NEUTRAL", "UNCERTAIN"],
+          "description": "AI-assessed market sentiment."
+        },
+        "confidenceScore": {
+          "type": "integer",
+          "description": "Confidence percentage 0-100."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Executive impact analysis summary."
+        },
+        "affectedSectors": {
+          "type": "array",
+          "description": "Affected Indian NSE sectors."
+        },
+        "affectedStocks": {
+          "type": "array",
+          "description": "Affected Indian NSE stock tickers."
+        },
+        "intradayGuidance": {
+          "type": "string",
+          "description": "Intraday trading intelligence watchpoints."
+        },
+        "swingGuidance": {
+          "type": "string",
+          "description": "Swing trading intelligence watchpoints."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["EN", "HI"],
+          "description": "Language of the generated report."
+        },
+        "eventDate": {
+          "type": "string",
+          "description": "Event date (YYYY-MM-DD)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "reportType",
+        "title",
+        "sourceName",
+        "dimension",
+        "sentiment",
+        "confidenceScore",
+        "summary",
+        "affectedSectors",
+        "affectedStocks",
+        "intradayGuidance",
+        "swingGuidance",
+        "language",
+        "eventDate",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "UserAlertPreferences": {
+      "title": "UserAlertPreferences",
+      "description": "User-level language, breaking news, and divergence alert preferences.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "language": {
+          "type": "string",
+          "enum": ["EN", "HI"],
+          "description": "Preferred app and AI report language."
+        },
+        "breakingAlertsEnabled": {
+          "type": "boolean",
+          "description": "Enable breaking India-US government news alerts."
+        },
+        "divergenceAlertsEnabled": {
+          "type": "boolean",
+          "description": "Enable Nifty breadth divergence alerts."
+        },
+        "trackedDimensions": {
+          "type": "array",
+          "description": "Pinned dimension IDs from the 20 tracking dimensions."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "language",
+        "breakingAlertsEnabled",
+        "divergenceAlertsEnabled",
+        "trackedDimensions",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/watchlist/{stockId}": {
+      "schema": { "$ref": "#/entities/WatchlistStock" },
+      "description": "User-scoped NSE stock watchlist documents."
+    },
+    "/users/{userId}/saved_reports/{reportId}": {
+      "schema": { "$ref": "#/entities/SavedAiReport" },
+      "description": "User-scoped saved Gemini AI news impact analyses and daily intelligence reports."
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserAlertPreferences" },
+      "description": "User-scoped language and breaking alert preference documents."
+    }
+  }
+}

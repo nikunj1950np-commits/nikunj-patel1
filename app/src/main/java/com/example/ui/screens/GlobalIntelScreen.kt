@@ -1,0 +1,867 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.local.NewsImpactHistoryEntity
+import com.example.domain.model.AppLanguage
+import com.example.domain.model.DailyMarketReport
+import com.example.domain.model.FiiDiiFlowData
+import com.example.domain.model.NewsCountry
+import com.example.domain.model.NewsImpactAnalysis
+import com.example.domain.model.NseSector
+import com.example.domain.model.OfficialNewsItem
+import com.example.domain.model.TrackingDimension
+import com.example.ui.components.DataStatusBadge
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.SentimentPill
+import com.example.ui.components.formatSignedNum
+import com.example.ui.theme.BearishCrimson
+import com.example.ui.theme.BullishEmerald
+import com.example.ui.theme.CarbonSurface
+import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.ObsidianCanvas
+import com.example.ui.theme.SaffronAmber
+import com.example.ui.theme.SaffronAmberBg
+import com.example.ui.theme.SlateCard
+import com.example.ui.theme.TelemetryCyan
+import com.example.ui.theme.TelemetryCyanBg
+import com.example.ui.viewmodel.AsyncPanelState
+import com.example.ui.viewmodel.TerminalUiState
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun GlobalIntelScreen(
+    state: TerminalUiState,
+    historicalNewsImpact: List<NewsImpactHistoryEntity>,
+    onRefreshNews: () -> Unit,
+    onSelectCountry: (NewsCountry) -> Unit,
+    onSelectDimension: (TrackingDimension?) -> Unit,
+    onSelectSectorFilter: (NseSector?) -> Unit,
+    onSearchChange: (String) -> Unit,
+    onDateFilterChange: (String) -> Unit,
+    onAnalyzeNews: (OfficialNewsItem) -> Unit,
+    onClearNewsAnalysis: () -> Unit,
+    onSaveNewsAnalysis: (NewsImpactAnalysis) -> Unit,
+    onGenerateDailyReport: () -> Unit,
+    onSaveDailyReport: (DailyMarketReport) -> Unit,
+    onOpenUrl: (String) -> Unit
+) {
+    val isHindi = state.language == AppLanguage.HI
+    var showHistoryArchive by remember { mutableStateOf(false) }
+
+    val filteredNews = remember(
+        state.officialNews,
+        state.selectedCountryFilter,
+        state.selectedDimensionFilter,
+        state.selectedSectorNewsFilter,
+        state.newsDateFilter,
+        state.newsSearchQuery
+    ) {
+        state.officialNews.filter { item ->
+            val matchCountry = state.selectedCountryFilter == NewsCountry.ALL || item.country == state.selectedCountryFilter
+            val matchDim = state.selectedDimensionFilter == null || item.dimension == state.selectedDimensionFilter
+            val matchSector = state.selectedSectorNewsFilter == null ||
+                state.selectedSectorNewsFilter in item.dimension.impactedSectors
+            val matchDate = state.newsDateFilter.isBlank() || item.eventDate.contains(state.newsDateFilter.trim(), ignoreCase = true)
+            val matchSearch = state.newsSearchQuery.isBlank() ||
+                item.title.contains(state.newsSearchQuery, ignoreCase = true) ||
+                item.summary.contains(state.newsSearchQuery, ignoreCase = true) ||
+                item.sourceName.contains(state.newsSearchQuery, ignoreCase = true) ||
+                item.dimension.titleEn.contains(state.newsSearchQuery, ignoreCase = true)
+            matchCountry && matchDim && matchSector && matchDate && matchSearch
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianCanvas),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // Header + Daily AI Market Report CTA
+        item {
+            SectionHeader(
+                title = if (isHindi) "भारत-अमेरिका ग्लोबल मार्केट इंटेलिजेंस" else "India-US Global Market Intelligence",
+                subtitle = "20 Policy & Macro Dimensions • ${state.newsActiveSources}/${state.newsTotalSources} Official & Market Feeds",
+                trailing = {
+                    IconButton(
+                        onClick = onRefreshNews,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("refresh_news_button")
+                    ) {
+                        if (state.isRefreshingNews) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = SaffronAmber)
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh official news feeds", tint = SaffronAmber)
+                        }
+                    }
+                }
+            )
+        }
+
+        // Daily AI Market Intelligence Report Card
+        item {
+            DailyAiReportCard(
+                reportState = state.dailyReportState,
+                isHindi = isHindi,
+                onGenerate = onGenerateDailyReport,
+                onSave = onSaveDailyReport
+            )
+        }
+
+        // FII / DII Activity Monitoring Card
+        item {
+            FiiDiiActivityCard(
+                flow = state.fiiDiiFlow,
+                isHindi = isHindi,
+                onVerifyNse = { onOpenUrl("https://www.nseindia.com/reports/fii-dii") }
+            )
+        }
+
+        // 20 Tracking Dimensions Filter Strip
+        item {
+            SectionHeader(
+                title = if (isHindi) "20 प्रमुख ट्रैकिंग आयाम (Dimensions)" else "20 Global & India-US Tracking Dimensions",
+                subtitle = if (isHindi) "किसी भी नीति आयाम पर टैप करके फ़िल्टर करें" else "Tap any dimension to filter verified India & US news"
+            )
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                item {
+                    FilterChip(
+                        selected = state.selectedDimensionFilter == null,
+                        onClick = { onSelectDimension(null) },
+                        label = { Text(if (isHindi) "सभी 20 आयाम" else "All 20 Dimensions", style = MaterialTheme.typography.labelSmall) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SaffronAmberBg,
+                            selectedLabelColor = SaffronAmber
+                        )
+                    )
+                }
+                items(TrackingDimension.entries, key = { it.id }) { dim ->
+                    val selected = dim == state.selectedDimensionFilter
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectDimension(if (selected) null else dim) },
+                        label = {
+                            Text(
+                                text = "${dim.number}. ${if (isHindi) dim.titleHi else dim.titleEn}",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = SaffronAmberBg,
+                            selectedLabelColor = SaffronAmber,
+                            containerColor = CarbonSurface
+                        ),
+                        modifier = Modifier.testTag("dimension_chip_${dim.number}")
+                    )
+                }
+            }
+        }
+
+        // Search, Country, Sector, Date & Historical Archive Toggle
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = state.newsSearchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = {
+                        Text(
+                            if (isHindi) "खबरें, RBI, FOMC, टैरिफ या सेक्टर खोजें..." else "Search headlines, RBI, FOMC, tariffs, defence...",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = SaffronAmber) },
+                    trailingIcon = {
+                        if (state.newsSearchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchChange("") }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear news search")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = SaffronAmber,
+                        unfocusedBorderColor = HairlineBorder,
+                        focusedContainerColor = CarbonSurface,
+                        unfocusedContainerColor = CarbonSurface
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("news_search_input")
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    NewsCountry.entries.forEach { country ->
+                        FilterChip(
+                            selected = state.selectedCountryFilter == country,
+                            onClick = { onSelectCountry(country) },
+                            label = { Text(if (isHindi) country.labelHi else country.labelEn, style = MaterialTheme.typography.labelSmall) },
+                            modifier = Modifier.testTag("country_filter_${country.name}")
+                        )
+                    }
+                }
+
+                // Sector filter + Date input + Historical archive toggle
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item {
+                        FilterChip(
+                            selected = showHistoryArchive,
+                            onClick = { showHistoryArchive = !showHistoryArchive },
+                            leadingIcon = { Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                            label = {
+                                Text(
+                                    text = if (isHindi) "ऐतिहासिक प्रभाव (${historicalNewsImpact.size})" else "Impact History (${historicalNewsImpact.size})",
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = TelemetryCyanBg,
+                                selectedLabelColor = TelemetryCyan
+                            ),
+                            modifier = Modifier.testTag("toggle_news_history_btn")
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = state.selectedSectorNewsFilter == null,
+                            onClick = { onSelectSectorFilter(null) },
+                            label = { Text("All Sectors", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                    items(NseSector.entries) { sector ->
+                        val selected = state.selectedSectorNewsFilter == sector
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectSectorFilter(if (selected) null else sector) },
+                            label = { Text(sector.shortName, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = state.newsDateFilter,
+                    onValueChange = onDateFilterChange,
+                    placeholder = { Text("Filter by Event Date (YYYY-MM-DD)", style = MaterialTheme.typography.bodySmall) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = TelemetryCyan,
+                        unfocusedBorderColor = HairlineBorder,
+                        focusedContainerColor = CarbonSurface,
+                        unfocusedContainerColor = CarbonSurface
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        if (showHistoryArchive) {
+            item {
+                SectionHeader(
+                    title = if (isHindi) "ऐतिहासिक न्यूज़ और मार्केट प्रभाव रिकॉर्ड" else "Historical News & Market Impact Archive",
+                    subtitle = "Saved Gemini impact evaluations stored locally in Room DB"
+                )
+            }
+            if (historicalNewsImpact.isEmpty()) {
+                item {
+                    EmptyTerminalHint("Tap 'AI Impact Analysis' on any headline below to record historical market impact entries here.")
+                }
+            } else {
+                items(historicalNewsImpact, key = { it.id }) { rec ->
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "${rec.eventDate} • ${rec.sourceName} • ${rec.sentiment}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TelemetryCyan
+                            )
+                            Text(
+                                text = rec.headline,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = rec.summary,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (rec.affectedSectorsCsv.isNotBlank()) {
+                                Text(
+                                    text = "Sectors: ${rec.affectedSectorsCsv} | Stocks: ${rec.affectedStocksCsv}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SaffronAmber
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            if (filteredNews.isEmpty()) {
+                item {
+                    EmptyTerminalHint(
+                        state.newsError ?: if (state.isRefreshingNews) {
+                            "Fetching live official RSS feeds from PIB India, RBI, SEBI, Federal Reserve & White House..."
+                        } else {
+                            "No official news items match your active filters. Try clearing dimension, sector, or date filter."
+                        }
+                    )
+                }
+            } else {
+                items(filteredNews, key = { it.id }) { news ->
+                    FullOfficialNewsCard(
+                        news = news,
+                        isHindi = isHindi,
+                        onAnalyze = { onAnalyzeNews(news) },
+                        onOpenSource = { onOpenUrl(news.sourceUrl) }
+                    )
+                }
+            }
+        }
+    }
+
+    // Gemini AI News Impact Analysis Bottom Sheet
+    if (state.newsAnalysisState !is AsyncPanelState.Idle) {
+        ModalBottomSheet(
+            onDismissRequest = onClearNewsAnalysis,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = CarbonSurface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = TelemetryCyan)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isHindi) "Gemini AI बाजार प्रभाव विश्लेषण" else "Gemini AI News Impact Analysis",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    IconButton(onClick = onClearNewsAnalysis) {
+                        Icon(Icons.Default.Close, contentDescription = "Close AI analysis")
+                    }
+                }
+
+                when (val s = state.newsAnalysisState) {
+                    is AsyncPanelState.Loading -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 36.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                CircularProgressIndicator(color = TelemetryCyan)
+                                Spacer(Modifier.height(10.dp))
+                                Text(
+                                    text = if (isHindi) "भारतीय सेक्टर और शेयर प्रभाव का विश्लेषण हो रहा है..." else "Evaluating Indian sector, NSE stock & macro impact via Gemini 3.8 Flash...",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+
+                    is AsyncPanelState.Error -> {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = s.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+
+                    is AsyncPanelState.Success -> {
+                        val analysis = s.data
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SentimentPill(analysis.sentiment, isHindi)
+                            Text(
+                                text = "Confidence: ${analysis.confidenceScore}% • ${analysis.eventDate}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TelemetryCyan
+                            )
+                        }
+                        Text(
+                            text = analysis.headline,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = analysis.impactSummary,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        HorizontalDivider(color = HairlineBorder)
+                        Text(
+                            text = if (isHindi) "प्रभावित भारतीय सेक्टर" else "Affected Indian Sectors",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = SaffronAmber
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            analysis.affectedSectors.forEach { sec ->
+                                Surface(color = SaffronAmberBg, shape = RoundedCornerShape(8.dp)) {
+                                    Text(sec, style = MaterialTheme.typography.labelSmall, color = SaffronAmber, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                }
+                            }
+                        }
+                        Text(
+                            text = if (isHindi) "प्रभावित NSE शेयर" else "Affected Indian Stocks",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = TelemetryCyan
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            analysis.affectedStocks.forEach { st ->
+                                Surface(color = TelemetryCyanBg, shape = RoundedCornerShape(8.dp)) {
+                                    Text(st, style = MaterialTheme.typography.labelSmall, color = TelemetryCyan, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+                                }
+                            }
+                        }
+                        Surface(
+                            color = SlateCard,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Text(if (isHindi) "इंट्राडे ट्रेडिंग इंटेलिजेंस" else "Intraday Trading Intelligence", style = MaterialTheme.typography.labelLarge, color = BullishEmerald)
+                                Text(analysis.intradayGuidance, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                                Spacer(Modifier.height(4.dp))
+                                Text(if (isHindi) "स्विंग ट्रेडिंग इंटेलिजेंस" else "Swing Trading Intelligence", style = MaterialTheme.typography.labelLarge, color = TelemetryCyan)
+                                Text(analysis.swingGuidance, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                        Text(
+                            text = analysis.disclaimer,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = { onOpenUrl(analysis.sourceUrl) },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Official Source")
+                            }
+                            Button(
+                                onClick = { onSaveNewsAnalysis(analysis) },
+                                colors = ButtonDefaults.buttonColors(containerColor = TelemetryCyan, contentColor = ObsidianCanvas),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("save_ai_analysis_btn")
+                            ) {
+                                Icon(Icons.Default.BookmarkAdded, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isHindi) "क्लाउड में सहेजें" else "Save to Cloud")
+                            }
+                        }
+                        Spacer(Modifier.height(20.dp))
+                    }
+
+                    AsyncPanelState.Idle -> Unit
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DailyAiReportCard(
+    reportState: AsyncPanelState<DailyMarketReport>,
+    isHindi: Boolean,
+    onGenerate: () -> Unit,
+    onSave: (DailyMarketReport) -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = TelemetryCyan, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isHindi) "दैनिक AI मार्केट इंटेलिजेंस रिपोर्ट" else "Daily AI Market Intelligence Report",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Button(
+                    onClick = onGenerate,
+                    enabled = reportState !is AsyncPanelState.Loading,
+                    colors = ButtonDefaults.buttonColors(containerColor = TelemetryCyan, contentColor = ObsidianCanvas),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.testTag("generate_daily_ai_report_btn")
+                ) {
+                    Text(
+                        text = if (isHindi) "रिपोर्ट बनाएं" else "Generate",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+
+            when (reportState) {
+                is AsyncPanelState.Idle -> {
+                    Text(
+                        text = if (isHindi) {
+                            "निफ्टी ब्रेड्थ, सेक्टर रोटेशन, DXY/USDINR/क्रूड और ताज़ा भारत-अमेरिका नीतिगत खबरों का एकीकृत Gemini AI ब्रीफिंग प्राप्त करें।"
+                        } else {
+                            "Synthesize Nifty breadth, sector rotation, DXY/USDINR/Crude, and official India-US policy headlines into an institutional daily trader briefing."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                is AsyncPanelState.Loading -> {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = TelemetryCyan)
+                        Text(
+                            text = if (isHindi) "Gemini 3.8 Flash दैनिक रिपोर्ट तैयार कर रहा है..." else "Synthesizing live breadth & India-US policy briefing...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TelemetryCyan
+                        )
+                    }
+                }
+
+                is AsyncPanelState.Error -> {
+                    Text(
+                        text = reportState.message,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BearishCrimson
+                    )
+                }
+
+                is AsyncPanelState.Success -> {
+                    val r = reportState.data
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        SentimentPill(r.overallSentiment, isHindi)
+                        Text(
+                            text = "${r.reportDate} • Conf ${r.confidenceScore}%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TelemetryCyan
+                        )
+                    }
+                    Text(text = r.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
+                    Text(text = r.executiveSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                    if (r.indiaUsPolicyHighlights.isNotEmpty()) {
+                        Text(
+                            text = r.indiaUsPolicyHighlights.joinToString("\n") { "• $it" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = SaffronAmber
+                        )
+                    }
+                    Text(
+                        text = "Intraday: ${r.intradayPlaybook}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = BullishEmerald
+                    )
+                    Text(
+                        text = "Swing: ${r.swingPlaybook}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TelemetryCyan
+                    )
+                    OutlinedButton(
+                        onClick = { onSave(r) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("save_daily_report_btn")
+                    ) {
+                        Icon(Icons.Default.BookmarkAdded, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (isHindi) "दैनिक रिपोर्ट क्लाउड में सहेजें" else "Save Daily Report to Cloud")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FiiDiiActivityCard(
+    flow: FiiDiiFlowData?,
+    isHindi: Boolean,
+    onVerifyNse: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        border = BorderStroke(1.dp, HairlineBorder),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (isHindi) "FII / DII संस्थागत प्रवाह (₹ करोड़)" else "FII / DII Activity Monitor (₹ Cr)",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                if (flow != null) {
+                    DataStatusBadge(flow.dataStatus, isHindi)
+                }
+            }
+            if (flow?.fiiNetCrore != null || flow?.diiNetCrore != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text("FII / FPI Net", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = "₹${formatSignedNum(flow.fiiNetCrore)} Cr",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if ((flow.fiiNetCrore ?: 0.0) >= 0) BullishEmerald else BearishCrimson,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("DII Net", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            text = "₹${formatSignedNum(flow.diiNetCrore)} Cr",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = if ((flow.diiNetCrore ?: 0.0) >= 0) BullishEmerald else BearishCrimson,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            Text(
+                text = flow?.statusNote ?: "Checking official NSE institutional flow endpoint...",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            TextButton(
+                onClick = onVerifyNse,
+                contentPadding = PaddingValues(0.dp)
+            ) {
+                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp), tint = TelemetryCyan)
+                Spacer(Modifier.width(4.dp))
+                Text("Verify Official NSE FII/DII Report", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
+            }
+        }
+    }
+}
+
+@Composable
+private fun FullOfficialNewsCard(
+    news: OfficialNewsItem,
+    isHindi: Boolean,
+    onAnalyze: () -> Unit,
+    onOpenSource: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        border = BorderStroke(1.dp, HairlineBorder),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    if (news.isOfficialVerified) {
+                        Icon(
+                            Icons.Default.Verified,
+                            contentDescription = "Official verified government/central bank source",
+                            tint = BullishEmerald,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = news.sourceName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (news.isOfficialVerified) BullishEmerald else TelemetryCyan,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                SentimentPill(news.quickSentiment, isHindi)
+            }
+
+            Text(
+                text = news.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+
+            if (news.summary.isNotBlank() && news.summary != news.title) {
+                Text(
+                    text = news.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Published: ${news.publishedTimeDisplay} • Event: ${news.eventDate}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                DataStatusBadge(news.dataStatus, isHindi)
+            }
+
+            Surface(
+                color = SaffronAmberBg,
+                shape = RoundedCornerShape(6.dp)
+            ) {
+                Text(
+                    text = "Dimension #${news.dimension.number}: ${if (isHindi) news.dimension.titleHi else news.dimension.titleEn} • ${if (isHindi) news.country.labelHi else news.country.labelEn}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SaffronAmber,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onOpenSource,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isHindi) "आधिकारिक लिंक" else "Official Ref", style = MaterialTheme.typography.labelSmall)
+                }
+                Button(
+                    onClick = onAnalyze,
+                    colors = ButtonDefaults.buttonColors(containerColor = TelemetryCyan, contentColor = ObsidianCanvas),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("analyze_news_btn")
+                ) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(if (isHindi) "AI प्रभाव विश्लेषण" else "AI Impact Analysis", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}

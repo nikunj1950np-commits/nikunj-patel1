@@ -1,0 +1,830 @@
+package com.example.ui.viewmodel
+
+import android.content.Context
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.ai.GeminiMarketAiService
+import com.example.data.firebase.SavedAiReportDoc
+import com.example.data.firebase.UserCloudRepository
+import com.example.data.firebase.WatchlistStockDoc
+import com.example.data.firebase.toSafeLanguage
+import com.example.data.local.BreadthSnapshotEntity
+import com.example.data.local.MarketHistoryDao
+import com.example.data.local.NewsImpactHistoryEntity
+import com.example.data.local.SectorSnapshotEntity
+import com.example.data.remote.ConfigurableBrokerAdapter
+import com.example.data.remote.FreePublicMarketDataProvider
+import com.example.data.remote.MarketDataProvider
+import com.example.data.remote.OfficialNewsRssService
+import com.example.domain.engine.MarketAnalyticsEngine
+import com.example.domain.model.ApiConnectionStatus
+import com.example.domain.model.AppLanguage
+import com.example.domain.model.DailyMarketReport
+import com.example.domain.model.DataStatus
+import com.example.domain.model.FiiDiiFlowData
+import com.example.domain.model.HistoricalBreadthPoint
+import com.example.domain.model.IndexQuote
+import com.example.domain.model.IntradaySignal
+import com.example.domain.model.MacroQuote
+import com.example.domain.model.MarketBreadthSummary
+import com.example.domain.model.MarketCondition
+import com.example.domain.model.MarketStrengthAssessment
+import com.example.domain.model.MarketUniverse
+import com.example.domain.model.NewsCountry
+import com.example.domain.model.NewsImpactAnalysis
+import com.example.domain.model.NseSector
+import com.example.domain.model.OfficialNewsItem
+import com.example.domain.model.SectorMetrics
+import com.example.domain.model.SectorRotationSummary
+import com.example.domain.model.StockFilterType
+import com.example.domain.model.StockQuote
+import com.example.domain.model.TrackingDimension
+import com.example.util.BreakingNewsNotifier
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+sealed interface AsyncPanelState<out T> {
+    data object Idle : AsyncPanelState<Nothing>
+    data object Loading : AsyncPanelState<Nothing>
+    data class Success<T>(val data: T) : AsyncPanelState<T>
+    data class Error(val message: String) : AsyncPanelState<Nothing>
+}
+
+data class TerminalUiState(
+    val language: AppLanguage = AppLanguage.EN,
+    val isRefreshingMarket: Boolean = true,
+    val isRefreshingNews: Boolean = true,
+    val connectionStatus: ApiConnectionStatus = ApiConnectionStatus.SYNCING,
+    val providerName: String = "Yahoo Finance Public NSE/BSE",
+    val brokerAdapterConfigured: Boolean = false,
+    val statusDetail: String = "Connecting to free NSE/BSE & official RSS feeds...",
+    val lastSyncEpochMs: Long = 0L,
+
+    // Module 2: Market Breadth & Sector Scanner
+    val indices: Map<String, IndexQuote> = emptyMap(),
+    val macroQuotes: List<MacroQuote> = emptyList(),
+    val allStockQuotes: Map<String, StockQuote> = emptyMap(),
+    val selectedUniverse: MarketUniverse = MarketUniverse.NIFTY_50,
+    val breadthByUniverse: Map<MarketUniverse, MarketBreadthSummary> = emptyMap(),
+    val marketAssessment: MarketStrengthAssessment = MarketStrengthAssessment(
+        condition = MarketCondition.NEUTRAL,
+        headlineEn = "Syncing Verified Market Breadth...",
+        headlineHi = "सत्यापित मार्केट ब्रेड्थ सिंक हो रहा है...",
+        explanationEn = "Loading real NSE index & constituent quotes.",
+        explanationHi = "वास्तविक NSE इंडेक्स और शेयर डेटा लोड हो रहा है।",
+        niftyChangePct = null,
+        advancingPct = 0.0,
+        decliningPct = 0.0,
+        trackedStocksCount = 0
+    ),
+    val sectorMetrics: List<SectorMetrics> = emptyList(),
+    val sectorRotation: SectorRotationSummary? = null,
+    val intradaySignals: List<IntradaySignal> = emptyList(),
+    val selectedStockFilter: StockFilterType = StockFilterType.TOP_20_GAINERS,
+    val stockSearchQuery: String = "",
+    val fiiDiiFlow: FiiDiiFlowData? = null,
+
+    // Historical breadth comparison
+    val selectedHistoryDate: String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
+    val openingBreadthToday: BreadthSnapshotEntity? = null,
+    val previousDayBreadth: BreadthSnapshotEntity? = null,
+
+    // Module 1: India-US Global Intelligence & Official News
+    val officialNews: List<OfficialNewsItem> = emptyList(),
+    val newsActiveSources: Int = 0,
+    val newsTotalSources: Int = 8,
+    val newsError: String? = null,
+    val selectedCountryFilter: NewsCountry = NewsCountry.ALL,
+    val selectedDimensionFilter: TrackingDimension? = null,
+    val selectedSectorNewsFilter: NseSector? = null,
+    val newsDateFilter: String = "",
+    val newsSearchQuery: String = "",
+
+    // AI States
+    val newsAnalysisState: AsyncPanelState<NewsImpactAnalysis> = AsyncPanelState.Idle,
+    val dailyReportState: AsyncPanelState<DailyMarketReport> = AsyncPanelState.Idle,
+
+    // Alert Preferences
+    val breakingAlertsEnabled: Boolean = true,
+    val divergenceAlertsEnabled: Boolean = true,
+
+    // Transient UI Banner / Snackbar feedback
+    val userMessage: String? = null
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MarketTerminalViewModel(
+    private val currentUserId: String?,
+    private val cloudRepository: UserCloudRepository?,
+    private val historyDao: MarketHistoryDao,
+    private val marketProvider: MarketDataProvider = FreePublicMarketDataProvider(),
+    private val newsService: OfficialNewsRssService = OfficialNewsRssService(),
+    private val aiService: GeminiMarketAiService = GeminiMarketAiService(),
+    private val brokerAdapter: ConfigurableBrokerAdapter = ConfigurableBrokerAdapter()
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(
+        TerminalUiState(brokerAdapterConfigured = brokerAdapter.isConfigured())
+    )
+    val uiState: StateFlow<TerminalUiState> = _uiState.asStateFlow()
+
+    private val _historyQueryTrigger = MutableStateFlow(
+        MarketUniverse.NIFTY_50.id to todayDateStr()
+    )
+
+    // Two-tier Flow error unwrapping for Firestore streams — strictly gated behind Google Sign-In
+    val watchlistState: StateFlow<AsyncPanelState<List<WatchlistStockDoc>>> =
+        if (currentUserId != null && cloudRepository != null) {
+            cloudRepository.observeWatchlist(currentUserId)
+                .map<List<WatchlistStockDoc>, AsyncPanelState<List<WatchlistStockDoc>>> {
+                    AsyncPanelState.Success(it)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val root = firestoreError ?: error
+                    Log.w(TAG, "Watchlist stream error", root)
+                    emit(AsyncPanelState.Error(root.message ?: "Failed to sync watchlist"))
+                }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AsyncPanelState.Loading)
+        } else {
+            flowOf<AsyncPanelState<List<WatchlistStockDoc>>>(AsyncPanelState.Idle)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AsyncPanelState.Idle)
+        }
+
+    val savedReportsState: StateFlow<AsyncPanelState<List<SavedAiReportDoc>>> =
+        if (currentUserId != null && cloudRepository != null) {
+            cloudRepository.observeSavedReports(currentUserId)
+                .map<List<SavedAiReportDoc>, AsyncPanelState<List<SavedAiReportDoc>>> {
+                    AsyncPanelState.Success(it)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val root = firestoreError ?: error
+                    Log.w(TAG, "Saved reports stream error", root)
+                    emit(AsyncPanelState.Error(root.message ?: "Failed to load saved reports"))
+                }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AsyncPanelState.Loading)
+        } else {
+            flowOf<AsyncPanelState<List<SavedAiReportDoc>>>(AsyncPanelState.Idle)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AsyncPanelState.Idle)
+        }
+
+    val historicalBreadthPoints: StateFlow<List<HistoricalBreadthPoint>> =
+        _historyQueryTrigger
+            .flatMapLatest { (universeId, dateStr) ->
+                historyDao.observeBreadthForDate(universeId, dateStr).map { entities ->
+                    entities.map {
+                        HistoricalBreadthPoint(
+                            label = it.timeLabel,
+                            timestampEpochMs = it.timestampEpochMs,
+                            advancing = it.advancing,
+                            declining = it.declining,
+                            unchanged = it.unchanged,
+                            adRatio = it.adRatio,
+                            indexChangePct = it.indexChangePct
+                        )
+                    }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val availableBreadthDates: StateFlow<List<String>> =
+        historyDao.observeAvailableBreadthDates()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), listOf(todayDateStr()))
+
+    val historicalNewsImpact: StateFlow<List<NewsImpactHistoryEntity>> =
+        historyDao.observeNewsImpactHistory()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private var openingLeaderSector: NseSector? = null
+    private var previousSectorPctMap: Map<NseSector, Double> = emptyMap()
+    private var lastBreadthSnapshotSavedMs: Long = 0L
+    private var lastSectorSnapshotSavedMs: Long = 0L
+    private var lastAlertedDivergenceState: MarketCondition? = null
+
+    init {
+        observeUserPreferences()
+        refreshAllData()
+        startAutoRefreshLoop()
+    }
+
+    private fun observeUserPreferences() {
+        val uid = currentUserId ?: return
+        val repo = cloudRepository ?: return
+        viewModelScope.launch {
+            repo.observePreferences(uid)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Preferences observation warning", firestoreError ?: error)
+                }
+                .collect { prefs ->
+                    if (prefs != null) {
+                        _uiState.update {
+                            it.copy(
+                                language = prefs.language.toSafeLanguage(),
+                                breakingAlertsEnabled = prefs.breakingAlertsEnabled,
+                                divergenceAlertsEnabled = prefs.divergenceAlertsEnabled
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    private fun startAutoRefreshLoop() {
+        viewModelScope.launch {
+            while (isActive) {
+                delay(5L * 60L * 1000L) // Refresh breadth every 5 minutes during session
+                refreshMarketData()
+            }
+        }
+    }
+
+    fun refreshAllData(context: Context? = null) {
+        refreshMarketData(context)
+        refreshOfficialNews(context)
+    }
+
+    fun refreshMarketData(context: Context? = null) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isRefreshingMarket = true,
+                    connectionStatus = ApiConnectionStatus.SYNCING
+                )
+            }
+            try {
+                // Seed previous sector snapshot from Room if needed
+                if (previousSectorPctMap.isEmpty()) {
+                    val prevSnaps = historyDao.getRecentSectorSnapshots()
+                    previousSectorPctMap = prevSnaps
+                        .groupBy { it.sectorId }
+                        .mapNotNull { (secId, list) ->
+                            val sec = NseSector.entries.firstOrNull { it.id == secId } ?: return@mapNotNull null
+                            sec to list.first().pctChange
+                        }.toMap()
+                }
+
+                val bundle = marketProvider.fetchFullMarketSnapshot()
+
+                val breadthMap = MarketUniverse.entries.associateWith { universe ->
+                    MarketAnalyticsEngine.computeUniverseBreadth(
+                        universe = universe,
+                        deduplicatedQuotes = bundle.stockQuotes,
+                        indexQuotes = bundle.indices
+                    )
+                }
+
+                val niftyQuote = bundle.indices["^NSEI"]
+                val niftyBreadth = breadthMap[MarketUniverse.NIFTY_50]!!
+                val assessment = MarketAnalyticsEngine.assessMarketStrengthAndDivergence(
+                    niftyChangePct = niftyQuote?.changePercent,
+                    breadth = niftyBreadth
+                )
+
+                val sectors = MarketAnalyticsEngine.computeSectorScanner(
+                    deduplicatedQuotes = bundle.stockQuotes,
+                    previousSectorPctMap = previousSectorPctMap
+                )
+                if (openingLeaderSector == null && sectors.firstOrNull()?.totalConstituents ?: 0 > 0) {
+                    openingLeaderSector = sectors.first().sector
+                }
+                val rotation = MarketAnalyticsEngine.computeSectorRotation(
+                    sortedSectors = sectors,
+                    openingLeaderSector = openingLeaderSector
+                )
+                val sectorLookup = sectors.associateBy { it.sector }
+
+                val signals = MarketAnalyticsEngine.generateIntradaySignals(
+                    stocks = bundle.stockQuotes.values.toList(),
+                    assessment = assessment,
+                    sectorMap = sectorLookup,
+                    nowEpochMs = bundle.lastSyncEpochMs
+                )
+
+                // Record 5-min market breadth snapshot and 15-min sector snapshot into Room
+                persistHistoricalSnapshots(
+                    breadthMap = breadthMap,
+                    assessment = assessment,
+                    sectors = sectors,
+                    nowMs = bundle.lastSyncEpochMs
+                )
+
+                val todayStr = todayDateStr()
+                val currentUniv = _uiState.value.selectedUniverse
+                val openingSnap = historyDao.getOpeningBreadth(currentUniv.id, todayStr)
+                val prevDaySnap = historyDao.getPreviousDayLastBreadth(currentUniv.id, todayStr)
+
+                // Update previous sector comparison baseline
+                previousSectorPctMap = sectors.associate { it.sector to it.pctChange }
+
+                // Fire local alert notification if Divergence triggers
+                if (context != null &&
+                    _uiState.value.divergenceAlertsEnabled &&
+                    assessment.condition == MarketCondition.DIVERGENCE &&
+                    lastAlertedDivergenceState != MarketCondition.DIVERGENCE
+                ) {
+                    lastAlertedDivergenceState = MarketCondition.DIVERGENCE
+                    val isHi = _uiState.value.language == AppLanguage.HI
+                    BreakingNewsNotifier.sendAlert(
+                        context = context,
+                        title = if (isHi) assessment.headlineHi else assessment.headlineEn,
+                        body = if (isHi) assessment.explanationHi else assessment.explanationEn,
+                        notificationId = 2001
+                    )
+                } else if (assessment.condition != MarketCondition.DIVERGENCE) {
+                    lastAlertedDivergenceState = assessment.condition
+                }
+
+                _uiState.update {
+                    it.copy(
+                        isRefreshingMarket = false,
+                        connectionStatus = bundle.connectionStatus,
+                        providerName = bundle.activeProviderName,
+                        statusDetail = bundle.statusDetail,
+                        lastSyncEpochMs = bundle.lastSyncEpochMs,
+                        indices = bundle.indices,
+                        macroQuotes = bundle.macroQuotes,
+                        allStockQuotes = bundle.stockQuotes,
+                        breadthByUniverse = breadthMap,
+                        marketAssessment = assessment,
+                        sectorMetrics = sectors,
+                        sectorRotation = rotation,
+                        intradaySignals = signals,
+                        fiiDiiFlow = bundle.fiiDiiFlow,
+                        openingBreadthToday = openingSnap,
+                        previousDayBreadth = prevDaySnap
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Market refresh failed", e)
+                _uiState.update {
+                    it.copy(
+                        isRefreshingMarket = false,
+                        connectionStatus = ApiConnectionStatus.OFFLINE,
+                        statusDetail = "Market sync error: ${e.localizedMessage ?: "Network unavailable"}. No fake values shown."
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun persistHistoricalSnapshots(
+        breadthMap: Map<MarketUniverse, MarketBreadthSummary>,
+        assessment: MarketStrengthAssessment,
+        sectors: List<SectorMetrics>,
+        nowMs: Long
+    ) {
+        val dateStr = todayDateStr()
+        val timeLabel = SimpleDateFormat("HH:mm", Locale.US).format(Date(nowMs))
+
+        // Persist 5-minute market breadth snapshot whenever at least 4.5 min elapsed or first run
+        if (lastBreadthSnapshotSavedMs == 0L || (nowMs - lastBreadthSnapshotSavedMs) >= 270_000L) {
+            breadthMap.values.filter { it.trackedCount > 0 }.forEach { b ->
+                historyDao.insertBreadthSnapshot(
+                    BreadthSnapshotEntity(
+                        universeId = b.universe.id,
+                        dateStr = dateStr,
+                        timeLabel = timeLabel,
+                        timestampEpochMs = nowMs,
+                        trackedCount = b.trackedCount,
+                        advancing = b.advancing,
+                        declining = b.declining,
+                        unchanged = b.unchanged,
+                        adRatio = b.adRatio,
+                        indexChangePct = b.indexChangePercent,
+                        condition = assessment.condition.name,
+                        dataStatus = b.dataStatus.name,
+                        source = b.source
+                    )
+                )
+            }
+            lastBreadthSnapshotSavedMs = nowMs
+        }
+
+        // Persist 15-minute sector snapshot
+        if (lastSectorSnapshotSavedMs == 0L || (nowMs - lastSectorSnapshotSavedMs) >= 870_000L) {
+            val entities = sectors.filter { it.totalConstituents > 0 }.map { s ->
+                SectorSnapshotEntity(
+                    sectorId = s.sector.id,
+                    dateStr = dateStr,
+                    timeLabel = timeLabel,
+                    timestampEpochMs = nowMs,
+                    pctChange = s.pctChange,
+                    upCount = s.upCount,
+                    downCount = s.downCount,
+                    unchangedCount = s.unchangedCount,
+                    totalVolume = s.totalVolume,
+                    proxyFlowScore = s.proxyMoneyFlowScore,
+                    trend = s.trend.name,
+                    strongestSymbol = s.strongestStock?.shortSymbol.orEmpty(),
+                    weakestSymbol = s.weakestStock?.shortSymbol.orEmpty()
+                )
+            }
+            if (entities.isNotEmpty()) {
+                historyDao.insertSectorSnapshots(entities)
+                lastSectorSnapshotSavedMs = nowMs
+            }
+        }
+    }
+
+    fun refreshOfficialNews(context: Context? = null) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingNews = true, newsError = null) }
+            try {
+                val prevTopId = _uiState.value.officialNews.firstOrNull()?.id
+                val result = newsService.fetchAllOfficialNews()
+                val newTop = result.items.firstOrNull()
+
+                if (context != null &&
+                    _uiState.value.breakingAlertsEnabled &&
+                    prevTopId != null &&
+                    newTop != null &&
+                    newTop.id != prevTopId &&
+                    newTop.isOfficialVerified
+                ) {
+                    BreakingNewsNotifier.sendAlert(
+                        context = context,
+                        title = "Breaking: ${newTop.sourceName}",
+                        body = newTop.title,
+                        notificationId = 1002
+                    )
+                }
+
+                _uiState.update {
+                    it.copy(
+                        isRefreshingNews = false,
+                        officialNews = result.items,
+                        newsActiveSources = result.activeSourceCount,
+                        newsTotalSources = result.totalSourceCount,
+                        newsError = result.errorSummary
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "News refresh failed", e)
+                _uiState.update {
+                    it.copy(
+                        isRefreshingNews = false,
+                        newsError = e.localizedMessage ?: "Failed to load official news feeds."
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectUniverse(universe: MarketUniverse) {
+        _uiState.update { it.copy(selectedUniverse = universe) }
+        val dateStr = _uiState.value.selectedHistoryDate
+        _historyQueryTrigger.value = universe.id to dateStr
+        viewModelScope.launch {
+            val today = todayDateStr()
+            val open = historyDao.getOpeningBreadth(universe.id, today)
+            val prev = historyDao.getPreviousDayLastBreadth(universe.id, today)
+            _uiState.update { it.copy(openingBreadthToday = open, previousDayBreadth = prev) }
+        }
+    }
+
+    fun selectHistoryDate(dateStr: String) {
+        _uiState.update { it.copy(selectedHistoryDate = dateStr) }
+        _historyQueryTrigger.value = _uiState.value.selectedUniverse.id to dateStr
+    }
+
+    fun selectStockFilter(filter: StockFilterType) {
+        _uiState.update { it.copy(selectedStockFilter = filter) }
+    }
+
+    fun updateStockSearch(query: String) {
+        _uiState.update { it.copy(stockSearchQuery = query) }
+    }
+
+    fun selectNewsCountry(country: NewsCountry) {
+        _uiState.update { it.copy(selectedCountryFilter = country) }
+    }
+
+    fun selectDimensionFilter(dimension: TrackingDimension?) {
+        _uiState.update { it.copy(selectedDimensionFilter = dimension) }
+    }
+
+    fun selectSectorNewsFilter(sector: NseSector?) {
+        _uiState.update { it.copy(selectedSectorNewsFilter = sector) }
+    }
+
+    fun updateNewsDateFilter(date: String) {
+        _uiState.update { it.copy(newsDateFilter = date) }
+    }
+
+    fun updateNewsSearchQuery(query: String) {
+        _uiState.update { it.copy(newsSearchQuery = query) }
+    }
+
+    fun toggleLanguage(newLang: AppLanguage) {
+        _uiState.update { it.copy(language = newLang) }
+        saveCurrentPreferences()
+    }
+
+    fun updateAlertSettings(breakingEnabled: Boolean, divergenceEnabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                breakingAlertsEnabled = breakingEnabled,
+                divergenceAlertsEnabled = divergenceEnabled
+            )
+        }
+        saveCurrentPreferences()
+    }
+
+    private fun saveCurrentPreferences() {
+        val repo = cloudRepository ?: return
+        if (currentUserId == null) return
+        val state = _uiState.value
+        viewModelScope.launch {
+            repo.savePreferences(
+                language = state.language,
+                breakingAlertsEnabled = state.breakingAlertsEnabled,
+                divergenceAlertsEnabled = state.divergenceAlertsEnabled,
+                trackedDimensions = TrackingDimension.entries.take(10).map { it.id }
+            )
+        }
+    }
+
+    fun analyzeNewsWithGemini(news: OfficialNewsItem) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(newsAnalysisState = AsyncPanelState.Loading) }
+            val state = _uiState.value
+            val result = aiService.analyzeNewsImpact(
+                news = news,
+                macroQuotes = state.macroQuotes,
+                niftyQuote = state.indices["^NSEI"],
+                language = state.language
+            )
+            result.onSuccess { analysis ->
+                // Save to local historical news impact timeline in Room
+                historyDao.insertNewsImpact(
+                    NewsImpactHistoryEntity(
+                        id = "${news.id}_${System.currentTimeMillis()}",
+                        headline = analysis.headline,
+                        sourceName = analysis.sourceName,
+                        sourceUrl = analysis.sourceUrl,
+                        country = news.country.name,
+                        dimensionId = news.dimension.id,
+                        publishedTimeDisplay = news.publishedTimeDisplay,
+                        eventDate = analysis.eventDate,
+                        sentiment = analysis.sentiment.name,
+                        affectedSectorsCsv = analysis.affectedSectors.joinToString(", "),
+                        affectedStocksCsv = analysis.affectedStocks.joinToString(", "),
+                        summary = analysis.impactSummary,
+                        savedAtEpochMs = System.currentTimeMillis()
+                    )
+                )
+                _uiState.update { it.copy(newsAnalysisState = AsyncPanelState.Success(analysis)) }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        newsAnalysisState = AsyncPanelState.Error(
+                            err.localizedMessage ?: "Gemini impact analysis failed."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearNewsAnalysis() {
+        _uiState.update { it.copy(newsAnalysisState = AsyncPanelState.Idle) }
+    }
+
+    fun saveCurrentNewsAnalysisToCloud(analysis: NewsImpactAnalysis) {
+        val repo = cloudRepository
+        if (currentUserId == null || repo == null) {
+            _uiState.update {
+                it.copy(
+                    userMessage = if (it.language == AppLanguage.HI) {
+                        "क्लाउड में सहेजने के लिए Watch टैब से Google साइन इन करें।"
+                    } else {
+                        "Sign in with Google on the Watch tab to save reports to cloud."
+                    }
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            val res = repo.saveNewsImpactReport(analysis)
+            _uiState.update {
+                it.copy(
+                    userMessage = if (res.isSuccess) {
+                        if (it.language == AppLanguage.HI) "AI विश्लेषण क्लाउड में सहेजा गया।" else "AI impact analysis saved to your cloud archive."
+                    } else {
+                        "Save failed: ${res.exceptionOrNull()?.localizedMessage ?: "Unknown error"}"
+                    }
+                )
+            }
+        }
+    }
+
+    fun generateDailyAiReport() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(dailyReportState = AsyncPanelState.Loading) }
+            val state = _uiState.value
+            val primaryIndices = listOfNotNull(
+                state.indices["^NSEI"],
+                state.indices["^BSESN"],
+                state.indices["^NSEBANK"],
+                state.indices["^CRSLDX"]
+            )
+            val result = aiService.generateDailyMarketReport(
+                indices = primaryIndices,
+                macroQuotes = state.macroQuotes,
+                niftyBreadth = state.breadthByUniverse[MarketUniverse.NIFTY_50],
+                divergence = state.marketAssessment,
+                topSectors = state.sectorMetrics.take(5),
+                weakSectors = state.sectorMetrics.takeLast(5),
+                topNews = state.officialNews.take(10),
+                language = state.language
+            )
+            result.onSuccess { report ->
+                _uiState.update { it.copy(dailyReportState = AsyncPanelState.Success(report)) }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        dailyReportState = AsyncPanelState.Error(
+                            err.localizedMessage ?: "Failed to generate Daily AI Market Report."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveDailyReportToCloud(report: DailyMarketReport) {
+        val repo = cloudRepository
+        if (currentUserId == null || repo == null) {
+            _uiState.update {
+                it.copy(
+                    userMessage = if (it.language == AppLanguage.HI) {
+                        "क्लाउड में सहेजने के लिए Watch टैब से Google साइन इन करें।"
+                    } else {
+                        "Sign in with Google on the Watch tab to save reports to cloud."
+                    }
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            val res = repo.saveDailyBriefReport(report)
+            _uiState.update {
+                it.copy(
+                    userMessage = if (res.isSuccess) {
+                        if (it.language == AppLanguage.HI) "दैनिक AI रिपोर्ट क्लाउड में सहेजी गई।" else "Daily AI Market Report saved to cloud."
+                    } else {
+                        "Save failed: ${res.exceptionOrNull()?.localizedMessage ?: "Error"}"
+                    }
+                )
+            }
+        }
+    }
+
+    fun deleteSavedReport(reportId: String) {
+        val repo = cloudRepository ?: return
+        if (currentUserId == null) return
+        viewModelScope.launch {
+            repo.deleteSavedReport(reportId)
+        }
+    }
+
+    fun addStockToWatchlist(
+        symbol: String,
+        displayName: String,
+        sector: String,
+        notes: String = "",
+        targetPrice: Double? = null,
+        stopLoss: Double? = null
+    ) {
+        val repo = cloudRepository
+        if (currentUserId == null || repo == null) {
+            _uiState.update {
+                it.copy(
+                    userMessage = if (it.language == AppLanguage.HI) {
+                        "वॉचलिस्ट सिंक के लिए Watch टैब से Google साइन इन करें।"
+                    } else {
+                        "Sign in with Google on the Watch tab to sync your Cloud Watchlist."
+                    }
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            val res = repo.addToWatchlist(
+                symbol = symbol,
+                displayName = displayName,
+                sector = sector,
+                notes = notes,
+                targetPrice = targetPrice,
+                stopLoss = stopLoss
+            )
+            _uiState.update {
+                it.copy(
+                    userMessage = if (res.isSuccess) {
+                        if (it.language == AppLanguage.HI) "$displayName वॉचलिस्ट में जोड़ा गया" else "$displayName added to cloud watchlist"
+                    } else {
+                        "Watchlist error: ${res.exceptionOrNull()?.localizedMessage ?: "Failed"}"
+                    }
+                )
+            }
+        }
+    }
+
+    fun updateWatchlistNotes(
+        stockId: String,
+        notes: String,
+        targetPrice: Double?,
+        stopLoss: Double?,
+        alertsEnabled: Boolean
+    ) {
+        val repo = cloudRepository ?: return
+        if (currentUserId == null) return
+        viewModelScope.launch {
+            val res = repo.updateWatchlistItem(
+                stockId = stockId,
+                notes = notes,
+                targetPrice = targetPrice,
+                stopLoss = stopLoss,
+                alertsEnabled = alertsEnabled
+            )
+            _uiState.update {
+                it.copy(
+                    userMessage = if (res.isSuccess) "Watchlist updated" else "Update failed"
+                )
+            }
+        }
+    }
+
+    fun removeFromWatchlist(stockId: String) {
+        val repo = cloudRepository ?: return
+        if (currentUserId == null) return
+        viewModelScope.launch {
+            val res = repo.removeFromWatchlist(stockId)
+            _uiState.update {
+                it.copy(
+                    userMessage = if (res.isSuccess) "Removed from watchlist" else "Remove failed"
+                )
+            }
+        }
+    }
+
+    fun sendTestBreakingNotification(context: Context) {
+        val state = _uiState.value
+        val topNews = state.officialNews.firstOrNull()
+        val title = topNews?.let { "India-US Alert: ${it.sourceName}" }
+            ?: "India-US Watch: ${state.marketAssessment.headlineEn}"
+        val body = topNews?.title ?: state.marketAssessment.explanationEn
+        val sent = BreakingNewsNotifier.sendAlert(context, title, body, notificationId = 3001)
+        _uiState.update {
+            it.copy(
+                userMessage = if (sent) {
+                    if (it.language == AppLanguage.HI) "ब्रेकिंग न्यूज़ अलर्ट भेजा गया!" else "Breaking alert notification dispatched!"
+                } else {
+                    "Notification permission required. Please grant notification access."
+                }
+            )
+        }
+    }
+
+    fun clearUserMessage() {
+        _uiState.update { it.copy(userMessage = null) }
+    }
+
+    companion object {
+        private const val TAG = "MarketTerminalVM"
+        private fun todayDateStr(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+    }
+}

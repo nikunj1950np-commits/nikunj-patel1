@@ -1,0 +1,6 @@
+{
+  "name": "India-US Watch",
+  "description": "India-US Global Market Intelligence platform for Indian stock market traders with 20 geopolitical and macro tracking dimensions, real-time RSS/market feeds, and Gemini AI impact analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
