@@ -1,0 +1,1520 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.MonitorHeart
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.ShowChart
+import androidx.compose.material.icons.filled.TableChart
+import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.domain.model.AppLanguage
+import com.example.domain.model.HistoricalBreadthPoint
+import com.example.domain.model.IndexListCategory
+import com.example.domain.model.IndexQuote
+import com.example.domain.model.IntradaySignal
+import com.example.domain.model.IntradayTipAction
+import com.example.domain.model.MacroQuote
+import com.example.domain.model.MarketDecisionSnapshot
+import com.example.domain.model.MarketSessionPhase
+import com.example.domain.model.MarketSessionStatus
+import com.example.domain.model.MarketUniverse
+import com.example.domain.model.OfficialNewsItem
+import com.example.domain.model.OptionDecisionAction
+import com.example.domain.model.SectorMetrics
+import com.example.domain.model.SignalAction
+import com.example.domain.model.StockQuote
+import com.example.ui.components.BreadthProgressBar
+import com.example.ui.components.ConnectionStatusBar
+import com.example.ui.components.DataStatusBadge
+import com.example.ui.components.DivergenceAlertBanner
+import com.example.ui.components.MarketBreadthHistoryChart
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.SentimentPill
+import com.example.ui.components.formatCompactVolume
+import com.example.ui.components.formatInrPrice
+import com.example.ui.components.formatSignedPct
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.draw.clip
+import com.example.ui.theme.BearishCrimson
+import com.example.ui.theme.BearishCrimsonBg
+import com.example.ui.theme.BullishEmerald
+import com.example.ui.theme.BullishEmeraldBg
+import com.example.ui.theme.CarbonSurface
+import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.ObsidianCanvas
+import com.example.ui.theme.SaffronAmber
+import com.example.ui.theme.SaffronAmberBg
+import com.example.ui.theme.SlateCard
+import com.example.ui.theme.TelemetryCyan
+import com.example.ui.theme.TelemetryCyanBg
+import com.example.ui.viewmodel.TerminalUiState
+import java.util.Locale
+import kotlin.math.abs
+
+/**
+ * Live Trading Terminal Dashboard implementing the exact 7-section layout:
+ * 1. Top: Nifty 50, Sensex, Bank Nifty & Nifty 500 (+ Macro Strip DXY / USDINR / Crude)
+ * 2. Total UP vs DOWN stocks + Market Strength & Divergence Alert
+ * 3. 15-Sector Heatmap
+ * 4. Top Gainers & Losers
+ * 5. Market Breadth Chart (5-min history + Opening vs Current comparison)
+ * 6. Intraday Opportunities (BUY / SELL / WAIT)
+ * 7. Market Alerts & Global India-US News Impact
+ */
+@Composable
+fun DashboardScreen(
+    state: TerminalUiState,
+    historyPoints: List<HistoricalBreadthPoint>,
+    availableDates: List<String>,
+    onRefresh: () -> Unit,
+    onSelectUniverse: (MarketUniverse) -> Unit,
+    onSelectHistoryDate: (String) -> Unit,
+    onNavigateToTab: (Int) -> Unit,
+    onAnalyzeNews: (OfficialNewsItem) -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onAddToWatchlist: (StockQuote) -> Unit,
+    onOpenIndexConstituents: (IndexListCategory) -> Unit = {},
+    onOpenMarketDecision: (Int) -> Unit = {},
+    onOpenFiiDii: () -> Unit = {},
+    onOpenStockAnalysis: (String) -> Unit = {},
+    onOpenCommandCenter: () -> Unit = {},
+    onOpenTradeConfirmation: () -> Unit = {},
+    onOpenOptionsChain: () -> Unit = {},
+    onOpenBreakoutScanner: () -> Unit = {},
+    onOpenStopLossCalc: () -> Unit = {},
+    onOpenEconomicCalendar: () -> Unit = {},
+    onOpenTradingJournal: () -> Unit = {},
+    onOpenSmartAlerts: () -> Unit = {},
+    onOpenIntradayTips: () -> Unit = {},
+    onOpenLiveMonitor: () -> Unit = {},
+    onOpenGlobalSearch: () -> Unit = {}
+) {
+    val isHindi = state.language == AppLanguage.HI
+    var showGainers by remember { mutableStateOf(true) }
+
+    val primaryIndices = listOf(
+        state.indices["^NSEI"],
+        state.indices["^BSESN"],
+        state.indices["^NSEBANK"],
+        state.indices["^CRSLDX"]
+    )
+    val selectedBreadth = state.breadthByUniverse[state.selectedUniverse]
+    val sortedStocks = remember(state.allStockQuotes) { state.allStockQuotes.values.toList() }
+    val topGainers = remember(sortedStocks) { sortedStocks.sortedByDescending { it.changePercent }.take(6) }
+    val topLosers = remember(sortedStocks) { sortedStocks.sortedBy { it.changePercent }.take(6) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianCanvas)
+            .testTag("dashboard_lazy_column"),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // API Connection Status & Source Transparency Bar
+        item {
+            ConnectionStatusBar(
+                connectionStatus = state.connectionStatus,
+                providerName = state.providerName,
+                lastSyncMs = state.lastSyncEpochMs,
+                statusDetail = state.statusDetail,
+                isRefreshing = state.isRefreshingMarket,
+                isHindi = isHindi,
+                onRefresh = onRefresh
+            )
+        }
+
+        // Automatic IST Market Session Detection & Global Stock Search Bar
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                MarketSessionStatusCard(
+                    session = state.marketSession,
+                    isHindi = isHindi,
+                    providerName = state.providerName
+                )
+                Surface(
+                    color = CarbonSurface,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.45f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenGlobalSearch)
+                        .testTag("dashboard_global_search_bar")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Search,
+                            contentDescription = "Global Stock Search",
+                            tint = TelemetryCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = if (isHindi) {
+                                "NSE, BSE, F&O, US शेयर (NVDA, AAPL), ETF खोजें..."
+                            } else {
+                                "Search NSE, BSE, F&O, US Stocks (NVDA, AAPL), ETFs..."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // SECTION 1: TOP INDICES (Nifty 50, Sensex 30, Bank Nifty, Nifty 500) + MACRO STRIP
+        item {
+            SectionHeader(
+                title = if (isHindi) "1. प्रमुख भारतीय इंडेक्स" else "1. Core Indian Indices",
+                subtitle = if (isHindi) "सभी शेयर देखने के लिए किसी भी इंडेक्स कार्ड पर टैप करें" else "Tap Nifty 50, Sensex or Bank Nifty to view live constituent stocks"
+            )
+            Spacer(Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IndexTerminalTile(
+                        quote = primaryIndices.getOrNull(0),
+                        fallbackName = "Nifty 50",
+                        isHindi = isHindi,
+                        onClick = { onOpenIndexConstituents(IndexListCategory.NIFTY_50) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("index_card_nifty50")
+                    )
+                    IndexTerminalTile(
+                        quote = primaryIndices.getOrNull(1),
+                        fallbackName = "Sensex 30",
+                        isHindi = isHindi,
+                        onClick = { onOpenIndexConstituents(IndexListCategory.SENSEX_30) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("index_card_sensex30")
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    IndexTerminalTile(
+                        quote = primaryIndices.getOrNull(2),
+                        fallbackName = "Bank Nifty",
+                        isHindi = isHindi,
+                        onClick = { onOpenIndexConstituents(IndexListCategory.BANK_NIFTY) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("index_card_banknifty")
+                    )
+                    IndexTerminalTile(
+                        quote = primaryIndices.getOrNull(3),
+                        fallbackName = "Nifty 500",
+                        isHindi = isHindi,
+                        onClick = { onOpenIndexConstituents(IndexListCategory.NIFTY_500) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("index_card_nifty500")
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            // Quick-access index constituent lists: Nifty Next 50, Midcap 100, Nifty IT
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(
+                    listOf(
+                        IndexListCategory.NIFTY_NEXT_50,
+                        IndexListCategory.NIFTY_MIDCAP_100,
+                        IndexListCategory.NIFTY_IT
+                    )
+                ) { extraCat ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { onOpenIndexConstituents(extraCat) },
+                        label = {
+                            Text(
+                                text = "${if (isHindi) extraCat.titleHi else extraCat.titleEn} Stocks →",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TelemetryCyan
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(containerColor = CarbonSurface),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = false,
+                            borderColor = TelemetryCyan.copy(alpha = 0.4f)
+                        ),
+                        modifier = Modifier.testTag("quick_index_${extraCat.id}")
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(state.macroQuotes, key = { it.id }) { macro ->
+                    MacroStripChip(macro, isHindi)
+                }
+            }
+        }
+
+        // NEW UPGRADE MODULE: AI MARKET DECISION MAKER & TRADING ENGINE SUMMARY
+        item {
+            AiMarketDecisionSummaryCard(
+                decision = state.marketDecision,
+                isHindi = isHindi,
+                onOpenDecision = { onOpenMarketDecision(0) },
+                onOpenFactors = { onOpenMarketDecision(1) },
+                onOpenBacktest = { onOpenMarketDecision(2) },
+                onOpenFiiDii = onOpenFiiDii
+            )
+        }
+
+        // GLOBALMARKET IQ ADVANCED INTRADAY SUITE (MODULES 11–19 + TIPS & LIVE MONITOR)
+        item {
+            IntradaySuiteLauncherCard(
+                state = state,
+                isHindi = isHindi,
+                onOpenCommandCenter = onOpenCommandCenter,
+                onOpenTradeConfirmation = onOpenTradeConfirmation,
+                onOpenOptionsChain = onOpenOptionsChain,
+                onOpenBreakoutScanner = onOpenBreakoutScanner,
+                onOpenStopLossCalc = onOpenStopLossCalc,
+                onOpenEconomicCalendar = onOpenEconomicCalendar,
+                onOpenTradingJournal = onOpenTradingJournal,
+                onOpenSmartAlerts = onOpenSmartAlerts,
+                onOpenIntradayTips = onOpenIntradayTips,
+                onOpenLiveMonitor = onOpenLiveMonitor
+            )
+        }
+
+        // SECTION 2: TOTAL UP vs DOWN STOCKS + MARKET STRENGTH & DIVERGENCE ALERT
+        item {
+            SectionHeader(
+                title = if (isHindi) "2. मार्केट ब्रेड्थ (UP बनाम DOWN)" else "2. Market Breadth (UP vs DOWN)",
+                subtitle = if (isHindi) "प्रत्येक इंडेक्स के लिए अलग-अलग गणना" else "Deduplicated per universe • Zero double-counting",
+                trailing = {
+                    TextButton(
+                        onClick = { onNavigateToTab(1) },
+                        modifier = Modifier.testTag("view_all_universes_btn")
+                    ) {
+                        val totalUniv = MarketUniverse.entries.size
+                        Text(if (isHindi) "सभी $totalUniv इंडेक्स" else "All $totalUniv Universes", color = TelemetryCyan)
+                    }
+                }
+            )
+            Spacer(Modifier.height(6.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(MarketUniverse.entries) { univ ->
+                    val selected = univ == state.selectedUniverse
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onSelectUniverse(univ) },
+                        label = {
+                            Text(
+                                text = if (isHindi) univ.titleHi else univ.titleEn,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TelemetryCyanBg,
+                            selectedLabelColor = TelemetryCyan,
+                            containerColor = CarbonSurface
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selected,
+                            borderColor = HairlineBorder,
+                            selectedBorderColor = TelemetryCyan
+                        ),
+                        modifier = Modifier.testTag("universe_chip_${univ.id}")
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+
+            if (selectedBreadth != null) {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text(
+                                    text = if (isHindi) selectedBreadth.universe.titleHi else selectedBreadth.universe.titleEn,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = selectedBreadth.coverageNote,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            DataStatusBadge(selectedBreadth.dataStatus, isHindi)
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            BreadthStatColumn(
+                                label = if (isHindi) "तेजी (UP)" else "ADVANCING",
+                                value = "${selectedBreadth.advancing}",
+                                sub = String.format(Locale.US, "%.1f%%", selectedBreadth.advancingPct),
+                                color = BullishEmerald
+                            )
+                            BreadthStatColumn(
+                                label = if (isHindi) "मंदी (DOWN)" else "DECLINING",
+                                value = "${selectedBreadth.declining}",
+                                sub = String.format(Locale.US, "%.1f%%", selectedBreadth.decliningPct),
+                                color = BearishCrimson
+                            )
+                            BreadthStatColumn(
+                                label = if (isHindi) "समान" else "UNCH",
+                                value = "${selectedBreadth.unchanged}",
+                                sub = "of ${selectedBreadth.trackedCount}",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            BreadthStatColumn(
+                                label = "A/D RATIO",
+                                value = String.format(Locale.US, "%.2f", selectedBreadth.adRatio),
+                                sub = if (isHindi) selectedBreadth.overallStrengthHi else selectedBreadth.overallStrengthEn,
+                                color = TelemetryCyan
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        BreadthProgressBar(
+                            advancing = selectedBreadth.advancing,
+                            declining = selectedBreadth.declining,
+                            unchanged = selectedBreadth.unchanged
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            DivergenceAlertBanner(state.marketAssessment, isHindi)
+        }
+
+        // SECTION 3: 15-SECTOR HEATMAP
+        item {
+            SectionHeader(
+                title = if (isHindi) "3. 15-सेक्टर लाइव हीटमैप" else "3. 15-Sector Live Heatmap",
+                subtitle = if (isHindi) "सबसे मजबूत से कमजोर प्रदर्शन क्रम" else "Sorted strongest to weakest NSE sectors",
+                trailing = {
+                    TextButton(
+                        onClick = { onNavigateToTab(1) },
+                        modifier = Modifier.testTag("open_sector_scanner_btn")
+                    ) {
+                        Text(if (isHindi) "रोटेशन देखें" else "Rotation", color = TelemetryCyan)
+                    }
+                }
+            )
+            Spacer(Modifier.height(8.dp))
+            SectorHeatmapGrid(
+                sectors = state.sectorMetrics,
+                isHindi = isHindi,
+                onSectorClick = { onNavigateToTab(1) }
+            )
+        }
+
+        // SECTION 4: TOP GAINERS & TOP LOSERS
+        item {
+            SectionHeader(
+                title = if (isHindi) "4. टॉप गेनर्स और लूज़र्स" else "4. Top Gainers & Losers",
+                subtitle = if (isHindi) "इंट्राडे मूवर्स + तकनीकी स्तर" else "Live tracked movers with VWAP & RSI",
+                trailing = {
+                    TextButton(
+                        onClick = { onNavigateToTab(2) },
+                        modifier = Modifier.testTag("open_full_scanner_btn")
+                    ) {
+                        Text(if (isHindi) "फुल स्कैनर" else "Full Scanner", color = TelemetryCyan)
+                    }
+                }
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = showGainers,
+                    onClick = { showGainers = true },
+                    label = { Text(if (isHindi) "टॉप गेनर्स" else "Top Gainers") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = BullishEmeraldBg,
+                        selectedLabelColor = BullishEmerald
+                    ),
+                    modifier = Modifier.testTag("dashboard_gainers_tab")
+                )
+                FilterChip(
+                    selected = !showGainers,
+                    onClick = { showGainers = false },
+                    label = { Text(if (isHindi) "टॉप लूज़र्स" else "Top Losers") },
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = BearishCrimsonBg,
+                        selectedLabelColor = BearishCrimson
+                    ),
+                    modifier = Modifier.testTag("dashboard_losers_tab")
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            val listToShow = if (showGainers) topGainers else topLosers
+            if (listToShow.isEmpty()) {
+                EmptyTerminalHint(
+                    if (state.isRefreshingMarket) "Fetching NSE constituent quotes..."
+                    else "No stock quotes loaded yet. Tap Refresh above."
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listToShow.forEach { stock ->
+                        CompactMoverRow(
+                            stock = stock,
+                            onClick = { onOpenStockAnalysis(stock.symbol) },
+                            onAdd = { onAddToWatchlist(stock) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // SECTION 5: MARKET BREADTH CHART + DATE FILTER
+        item {
+            SectionHeader(
+                title = if (isHindi) "5. ऐतिहासिक मार्केट ब्रेड्थ चार्ट" else "5. Market Breadth Chart",
+                subtitle = if (isHindi) "ओपनिंग बनाम वर्तमान और 5-मिनट स्नैपशॉट" else "Opening vs current & 5-minute intraday snapshots"
+            )
+            Spacer(Modifier.height(6.dp))
+            if (availableDates.isNotEmpty()) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(availableDates) { dateStr ->
+                        val selected = dateStr == state.selectedHistoryDate
+                        FilterChip(
+                            selected = selected,
+                            onClick = { onSelectHistoryDate(dateStr) },
+                            label = { Text(dateStr, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+            }
+            MarketBreadthHistoryChart(points = historyPoints, isHindi = isHindi)
+        }
+
+        // SECTION 6: INTRADAY OPPORTUNITIES
+        item {
+            SectionHeader(
+                title = if (isHindi) "6. इंट्राडे ट्रेडिंग अवसर" else "6. Intraday Opportunities",
+                subtitle = if (isHindi) "EMA 9/21 + VWAP + RSI + MACD + वॉल्यूम संगम" else "Confluence signals • Risk-managed, never guaranteed",
+                trailing = {
+                    TextButton(
+                        onClick = { onNavigateToTab(2) },
+                        modifier = Modifier.testTag("view_all_signals_btn")
+                    ) {
+                        Text(if (isHindi) "सभी सिग्नल" else "All Signals", color = TelemetryCyan)
+                    }
+                }
+            )
+            Spacer(Modifier.height(8.dp))
+            val previewSignals = state.intradaySignals.take(4)
+            if (previewSignals.isEmpty()) {
+                EmptyTerminalHint(
+                    if (isHindi) "सत्यापित और पूर्ण तकनीकी डेटा मिलने पर इंट्राडे सिग्नल दिखाई देंगे।"
+                    else "Awaiting complete technical indicators (VWAP, EMA 9/21, RSI, MACD). Incomplete/stale data is suppressed."
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    previewSignals.forEach { sig ->
+                        IntradaySignalCompactCard(
+                            signal = sig,
+                            isHindi = isHindi,
+                            onClick = { onOpenStockAnalysis(sig.symbol) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // SECTION 7: MARKET ALERTS & GLOBAL INDIA-US NEWS IMPACT
+        item {
+            SectionHeader(
+                title = if (isHindi) "7. भारत-अमेरिका सरकार और ग्लोबल न्यूज़" else "7. Market Alerts & India-US Policy Impact",
+                subtitle = "${state.newsActiveSources}/${state.newsTotalSources} verified feeds active",
+                trailing = {
+                    TextButton(
+                        onClick = { onNavigateToTab(3) },
+                        modifier = Modifier.testTag("open_intel_hub_btn")
+                    ) {
+                        Text(if (isHindi) "20 आयाम देखें" else "20 Dimensions", color = SaffronAmber)
+                    }
+                }
+            )
+            Spacer(Modifier.height(8.dp))
+            val topNews = state.officialNews.take(4)
+            if (topNews.isEmpty()) {
+                EmptyTerminalHint(state.newsError ?: "Syncing official PIB, RBI, SEBI, Federal Reserve & White House feeds...")
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    topNews.forEach { item ->
+                        DashboardNewsCard(
+                            news = item,
+                            isHindi = isHindi,
+                            onAnalyze = { onAnalyzeNews(item) },
+                            onOpenSource = { onOpenUrl(item.sourceUrl) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IndexTerminalTile(
+    quote: IndexQuote?,
+    fallbackName: String,
+    isHindi: Boolean,
+    onClick: () -> Unit = {},
+    modifier: Modifier = Modifier
+) {
+    val pct = quote?.changePercent
+    val color = when {
+        pct == null -> MaterialTheme.colorScheme.onSurfaceVariant
+        pct >= 0 -> BullishEmerald
+        else -> BearishCrimson
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        border = BorderStroke(1.dp, HairlineBorder),
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier.clickable(onClick = onClick)
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (quote != null) (if (isHindi) quote.nameHi else quote.nameEn) else fallbackName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (quote != null) {
+                    DataStatusBadge(quote.dataStatus, isHindi)
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = formatInrPrice(quote?.price),
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = if (quote?.change != null && quote.changePercent != null) {
+                    "${String.format(Locale.US, "%+.1f", quote.change)} (${formatSignedPct(quote.changePercent)})"
+                } else {
+                    "Feed unavailable"
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = color
+            )
+        }
+    }
+}
+
+@Composable
+private fun MacroStripChip(macro: MacroQuote, isHindi: Boolean) {
+    val pct = macro.changePercent
+    val color = when {
+        pct == null -> MaterialTheme.colorScheme.onSurfaceVariant
+        pct >= 0 -> BullishEmerald
+        else -> BearishCrimson
+    }
+    Surface(
+        color = SlateCard,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, HairlineBorder)
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)) {
+            Text(
+                text = if (isHindi) macro.labelHi else macro.labelEn,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "${macro.unit}${formatInrPrice(macro.price)}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = formatSignedPct(pct),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = color
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BreadthStatColumn(label: String, value: String, sub: String, color: Color) {
+    Column(horizontalAlignment = Alignment.Start) {
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(text = value, style = MaterialTheme.typography.titleLarge, color = color, fontWeight = FontWeight.Bold)
+        Text(text = sub, style = MaterialTheme.typography.labelSmall, color = color.copy(alpha = 0.85f))
+    }
+}
+
+@Composable
+private fun SectorHeatmapGrid(
+    sectors: List<SectorMetrics>,
+    isHindi: Boolean,
+    onSectorClick: () -> Unit
+) {
+    if (sectors.isEmpty()) {
+        EmptyTerminalHint("Loading 15 NSE sector constituents...")
+        return
+    }
+    val rows = sectors.chunked(3)
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        rows.forEach { rowItems ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                rowItems.forEach { sec ->
+                    val intensity = (abs(sec.pctChange) / 3.0).coerceIn(0.18, 0.85).toFloat()
+                    val tileColor = when {
+                        sec.totalConstituents == 0 -> SlateCard
+                        sec.pctChange > 0.05 -> BullishEmerald.copy(alpha = intensity * 0.42f)
+                        sec.pctChange < -0.05 -> BearishCrimson.copy(alpha = intensity * 0.42f)
+                        else -> SlateCard
+                    }
+                    val borderColor = when {
+                        sec.pctChange > 0.05 -> BullishEmerald.copy(alpha = 0.55f)
+                        sec.pctChange < -0.05 -> BearishCrimson.copy(alpha = 0.55f)
+                        else -> HairlineBorder
+                    }
+                    val textColor = when {
+                        sec.pctChange > 0.05 -> BullishEmerald
+                        sec.pctChange < -0.05 -> BearishCrimson
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Surface(
+                        color = tileColor,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, borderColor),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(onClick = onSectorClick)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 9.dp)
+                        ) {
+                            Text(
+                                text = sec.sector.shortName,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = formatSignedPct(sec.pctChange),
+                                style = MaterialTheme.typography.labelLarge,
+                                color = textColor,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${sec.upCount}↑ ${sec.downCount}↓",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                repeat(3 - rowItems.size) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactMoverRow(
+    stock: StockQuote,
+    onClick: () -> Unit = {},
+    onAdd: () -> Unit
+) {
+    val isUp = stock.changePercent >= 0
+    val color = if (isUp) BullishEmerald else BearishCrimson
+    Surface(
+        color = CarbonSurface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, HairlineBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "${stock.shortSymbol} • ${stock.primarySector.shortName}",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Vol ${formatCompactVolume(stock.volume)} • RSI ${stock.technicals.rsi14?.let { String.format(Locale.US, "%.0f", it) } ?: "—"} • VWAP ₹${formatInrPrice(stock.technicals.vwap)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    text = "₹${formatInrPrice(stock.price)}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = formatSignedPct(stock.changePercent),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = color,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            IconButton(
+                onClick = onAdd,
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    Icons.Default.Add,
+                    contentDescription = "Add ${stock.shortSymbol} to watchlist",
+                    tint = TelemetryCyan,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun IntradaySignalCompactCard(
+    signal: IntradaySignal,
+    isHindi: Boolean,
+    onClick: (() -> Unit)? = null
+) {
+    val (bg, accent) = when (signal.action) {
+        SignalAction.BUY -> BullishEmeraldBg to BullishEmerald
+        SignalAction.SELL -> BearishCrimsonBg to BearishCrimson
+        SignalAction.WAIT -> SlateCard to SaffronAmber
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${signal.shortSymbol} • ${signal.sectorName}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "LTP ₹${formatInrPrice(signal.currentPrice)} • R:R ${signal.riskRewardRatio} • Conf ${signal.confidenceScore}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Surface(
+                    color = bg,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, accent)
+                ) {
+                    Text(
+                        text = if (isHindi) signal.action.labelHi else signal.action.labelEn,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            if (signal.action != SignalAction.WAIT && signal.entryZoneLow != null && signal.stopLoss != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    SignalLevelMini("Entry", "₹${formatInrPrice(signal.entryZoneLow)}", TelemetryCyan)
+                    SignalLevelMini("Stop Loss", "₹${formatInrPrice(signal.stopLoss)}", BearishCrimson)
+                    SignalLevelMini("Target 1", "₹${formatInrPrice(signal.target1)}", BullishEmerald)
+                    SignalLevelMini("Target 2", "₹${formatInrPrice(signal.target2)}", BullishEmerald)
+                }
+            }
+
+            Text(
+                text = signal.supportingIndicators.joinToString(" • "),
+                style = MaterialTheme.typography.labelSmall,
+                color = TelemetryCyan
+            )
+            Text(
+                text = if (isHindi) signal.explanationHi else signal.explanationEn,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
+@Composable
+private fun SignalLevelMini(label: String, value: String, color: Color) {
+    Column {
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(text = value, style = MaterialTheme.typography.labelMedium, color = color, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+private fun DashboardNewsCard(
+    news: OfficialNewsItem,
+    isHindi: Boolean,
+    onAnalyze: () -> Unit,
+    onOpenSource: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        border = BorderStroke(1.dp, HairlineBorder),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    if (news.isOfficialVerified) {
+                        Icon(
+                            Icons.Default.Verified,
+                            contentDescription = "Verified official source",
+                            tint = BullishEmerald,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(4.dp))
+                    }
+                    Text(
+                        text = "${news.sourceName} • ${news.publishedTimeDisplay}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (news.isOfficialVerified) BullishEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                SentimentPill(news.quickSentiment, isHindi)
+            }
+            Text(
+                text = news.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(
+                    color = SaffronAmberBg,
+                    shape = RoundedCornerShape(6.dp)
+                ) {
+                    Text(
+                        text = "#${news.dimension.number} ${if (isHindi) news.dimension.titleHi else news.dimension.titleEn}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SaffronAmber,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = onOpenSource,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.width(4.dp))
+                        Text("Source", style = MaterialTheme.typography.labelSmall)
+                    }
+                    TextButton(
+                        onClick = onAnalyze,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp), tint = TelemetryCyan)
+                        Spacer(Modifier.width(4.dp))
+                        Text(if (isHindi) "AI विश्लेषण" else "AI Impact", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiMarketDecisionSummaryCard(
+    decision: MarketDecisionSnapshot?,
+    isHindi: Boolean,
+    onOpenDecision: () -> Unit,
+    onOpenFactors: () -> Unit,
+    onOpenBacktest: () -> Unit,
+    onOpenFiiDii: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        border = BorderStroke(1.2.dp, TelemetryCyan.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenDecision)
+            .testTag("dashboard_ai_decision_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = TelemetryCyan, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Column {
+                        Text(
+                            text = if (isHindi) "AI मार्केट डिसीजन मेकर" else "AI MARKET DECISION MAKER",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TelemetryCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = decision?.generatedAtIst ?: "15 Factors • BUY CE / BUY PE / WAIT • Backtest",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onOpenDecision,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("open_full_decision_maker_btn")
+                ) {
+                    Text(if (isHindi) "पूर्ण विश्लेषण →" else "Full View →", color = SaffronAmber, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            if (decision == null) {
+                Text(
+                    text = "Computing 15-factor Indian & global weighted direction probabilities for NIFTY 50, BANK NIFTY & SENSEX...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else if (decision.isInsufficientData) {
+                Text(
+                    text = "INSUFFICIENT DATA (${decision.availableGroupCount}/${decision.totalGroupCount} factor groups synced). Tap Refresh or open to view factor status.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SaffronAmber
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(CarbonSurface)
+                ) {
+                    if (decision.bullishProbability > 0) {
+                        Box(Modifier.weight(decision.bullishProbability.toFloat()).fillMaxHeight().background(BullishEmerald))
+                    }
+                    if (decision.sidewaysProbability > 0) {
+                        Box(Modifier.weight(decision.sidewaysProbability.toFloat()).fillMaxHeight().background(SaffronAmber))
+                    }
+                    if (decision.bearishProbability > 0) {
+                        Box(Modifier.weight(decision.bearishProbability.toFloat()).fillMaxHeight().background(BearishCrimson))
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Bullish ${decision.bullishProbability}%", style = MaterialTheme.typography.labelMedium, color = BullishEmerald, fontWeight = FontWeight.Bold)
+                    Text("Sideways ${decision.sidewaysProbability}%", style = MaterialTheme.typography.labelMedium, color = SaffronAmber, fontWeight = FontWeight.Bold)
+                    Text("Bearish ${decision.bearishProbability}%", style = MaterialTheme.typography.labelMedium, color = BearishCrimson, fontWeight = FontWeight.Bold)
+                }
+
+                // Compact BUY CE / BUY PE / WAIT strip
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    decision.tradingDecisions.forEach { sig ->
+                        val (bg, fg) = when (sig.action) {
+                            OptionDecisionAction.BUY_CE -> BullishEmeraldBg to BullishEmerald
+                            OptionDecisionAction.BUY_PE -> BearishCrimsonBg to BearishCrimson
+                            OptionDecisionAction.WAIT -> SaffronAmberBg to SaffronAmber
+                        }
+                        Surface(
+                            color = bg,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, fg.copy(alpha = 0.5f)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(sig.instrument, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                                Text(sig.action.labelEn, style = MaterialTheme.typography.labelMedium, color = fg, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Quick-action bar to all new upgrade modules
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenFactors,
+                    label = { Text("15 Factors", style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("quick_15_factors_btn")
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenFiiDii,
+                    label = { Text("FII / DII", style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("quick_fiidii_btn")
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenBacktest,
+                    label = { Text("Backtest", style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("quick_backtest_btn")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarketSessionStatusCard(
+    session: MarketSessionStatus,
+    isHindi: Boolean,
+    providerName: String
+) {
+    val (bg, accent) = when (session.phase) {
+        MarketSessionPhase.LIVE_MARKET -> BullishEmeraldBg to BullishEmerald
+        MarketSessionPhase.PRE_MARKET -> TelemetryCyanBg to TelemetryCyan
+        MarketSessionPhase.POST_MARKET -> SaffronAmberBg to SaffronAmber
+        MarketSessionPhase.WEEKEND, MarketSessionPhase.EXCHANGE_HOLIDAY -> BearishCrimsonBg to BearishCrimson
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("market_session_status_card")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Default.Schedule, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
+                    Text(
+                        text = if (isHindi) session.titleHi else session.titleEn,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = accent,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                Surface(
+                    color = bg,
+                    shape = RoundedCornerShape(6.dp),
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.6f))
+                ) {
+                    Text(
+                        text = if (isHindi) session.badgeLabelHi else session.badgeLabelEn,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = accent,
+                        fontWeight = FontWeight.ExtraBold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                    )
+                }
+            }
+            Text(
+                text = if (isHindi) session.subtitleHi else session.subtitleEn,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "IST: ${session.currentIstFormatted}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TelemetryCyan
+                )
+                Text(
+                    text = "Next Session: ${session.nextTradingSessionLabel}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Text(
+                text = "Last Trading Day: ${session.lastTradingDayLabel} • Source: $providerName",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun IntradaySuiteLauncherCard(
+    state: TerminalUiState,
+    isHindi: Boolean,
+    onOpenCommandCenter: () -> Unit,
+    onOpenTradeConfirmation: () -> Unit,
+    onOpenOptionsChain: () -> Unit,
+    onOpenBreakoutScanner: () -> Unit,
+    onOpenStopLossCalc: () -> Unit,
+    onOpenEconomicCalendar: () -> Unit,
+    onOpenTradingJournal: () -> Unit,
+    onOpenSmartAlerts: () -> Unit,
+    onOpenIntradayTips: () -> Unit = {},
+    onOpenLiveMonitor: () -> Unit = {}
+) {
+    val cc = state.commandCenter
+    val breakoutsCount = state.breakoutItems.size
+    val confirmedCount = state.tradeConfirmations.count { it.stage == com.example.domain.model.TradeConfirmationStage.CONFIRMED }
+    val actionableTipsCount = state.intradayTips.count { it.action != IntradayTipAction.WAIT }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("intraday_suite_launcher_card")
+    ) {
+        Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isHindi) "GLOBALMARKET IQ इंट्राडे सूट" else "GLOBALMARKET IQ INTRADAY SUITE",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = SaffronAmber,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = cc?.let {
+                            "${if (isHindi) it.status.labelHi else it.status.labelEn} • $actionableTipsCount tips • $breakoutsCount breakouts • $confirmedCount confirmed"
+                        } ?: "Intraday Tips • Live Monitor • Options Chain • Breakouts",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                TextButton(
+                    onClick = onOpenCommandCenter,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("suite_open_cockpit_btn")
+                ) {
+                    Text(if (isHindi) "कॉकपिट →" else "Cockpit →", color = TelemetryCyan, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            // Highlighted New Pro Row: Intraday Tips Monitor & Live Trade Monitor
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    color = BullishEmeraldBg.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, BullishEmerald.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onOpenIntradayTips)
+                        .testTag("tile_intraday_tips_monitor")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.ShowChart, contentDescription = "Intraday Tips", tint = BullishEmerald, modifier = Modifier.size(18.dp))
+                        Column {
+                            Text(
+                                text = if (isHindi) "इंट्राडे टिप्स" else "Intraday Tips",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = BullishEmerald,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "$actionableTipsCount active / ${state.intradayTips.size} tracked",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                Surface(
+                    color = TelemetryCyanBg.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.6f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable(onClick = onOpenLiveMonitor)
+                        .testTag("tile_live_trade_monitor")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.MonitorHeart, contentDescription = "Live Trade Monitor", tint = TelemetryCyan, modifier = Modifier.size(18.dp))
+                        Column {
+                            Text(
+                                text = if (isHindi) "लाइव ट्रेड मॉनिटर" else "Live Monitor",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TelemetryCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Trailing SL • P/L • Alerts",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SuiteActionTile(
+                    icon = Icons.Default.GridView,
+                    label = if (isHindi) "कमांड सेंटर" else "Command",
+                    accent = SaffronAmber,
+                    tag = "tile_command_center",
+                    onClick = onOpenCommandCenter,
+                    modifier = Modifier.weight(1f)
+                )
+                SuiteActionTile(
+                    icon = Icons.Default.VerifiedUser,
+                    label = if (isHindi) "कन्फर्मेशन" else "Confirm",
+                    accent = BullishEmerald,
+                    tag = "tile_trade_confirm",
+                    onClick = onOpenTradeConfirmation,
+                    modifier = Modifier.weight(1f)
+                )
+                SuiteActionTile(
+                    icon = Icons.Default.TableChart,
+                    label = if (isHindi) "ऑप्शन चेन" else "Options",
+                    accent = TelemetryCyan,
+                    tag = "tile_options_chain",
+                    onClick = onOpenOptionsChain,
+                    modifier = Modifier.weight(1f)
+                )
+                SuiteActionTile(
+                    icon = Icons.Default.Bolt,
+                    label = if (isHindi) "ब्रेकआउट" else "Breakouts",
+                    accent = BullishEmerald,
+                    tag = "tile_breakout_scanner",
+                    onClick = onOpenBreakoutScanner,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SuiteActionTile(
+                    icon = Icons.Default.Calculate,
+                    label = if (isHindi) "SL कैल्क" else "SL Calc",
+                    accent = TelemetryCyan,
+                    tag = "tile_sl_calc",
+                    onClick = onOpenStopLossCalc,
+                    modifier = Modifier.weight(1f)
+                )
+                SuiteActionTile(
+                    icon = Icons.Default.CalendarMonth,
+                    label = if (isHindi) "कैलेंडर" else "Calendar",
+                    accent = SaffronAmber,
+                    tag = "tile_econ_calendar",
+                    onClick = onOpenEconomicCalendar,
+                    modifier = Modifier.weight(1f)
+                )
+                SuiteActionTile(
+                    icon = Icons.Default.MenuBook,
+                    label = if (isHindi) "जर्नल" else "Journal",
+                    accent = BullishEmerald,
+                    tag = "tile_trading_journal",
+                    onClick = onOpenTradingJournal,
+                    modifier = Modifier.weight(1f)
+                )
+                SuiteActionTile(
+                    icon = Icons.Default.NotificationsActive,
+                    label = if (isHindi) "स्मार्ट अलर्ट" else "Alerts",
+                    accent = BearishCrimson,
+                    tag = "tile_smart_alerts",
+                    onClick = onOpenSmartAlerts,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SuiteActionTile(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = SlateCard,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        modifier = modifier
+            .height(58.dp)
+            .clickable(onClick = onClick)
+            .testTag(tag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+fun EmptyTerminalHint(message: String) {
+    Surface(
+        color = CarbonSurface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, HairlineBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(14.dp)
+        )
+    }
+}

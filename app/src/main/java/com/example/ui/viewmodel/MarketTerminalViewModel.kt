@@ -1,0 +1,2425 @@
+package com.example.ui.viewmodel
+
+import android.content.Context
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.ai.MarketAiRepository
+import com.example.data.ai.PlaceholderMarketAiRepository
+import com.example.data.firebase.SavedAiReportDoc
+import com.example.data.firebase.UserCloudRepository
+import com.example.data.firebase.WatchlistStockDoc
+import com.example.data.firebase.toSafeLanguage
+import com.example.data.local.BreadthSnapshotEntity
+import com.example.data.local.CategorizedWatchlistEntity
+import com.example.data.local.ChartPriceLevelEntity
+import com.example.data.local.DailyReportHistoryEntity
+import com.example.data.local.FiiDiiHistoryEntity
+import com.example.data.local.LiveMonitoredTradeEntity
+import com.example.data.local.MarketHistoryDao
+import com.example.data.local.NewsImpactHistoryEntity
+import com.example.data.local.SectorSnapshotEntity
+import com.example.data.local.SmartAlertEntity
+import com.example.data.local.TradingJournalEntity
+import com.example.data.remote.ConfigurableBrokerAdapter
+import com.example.data.remote.FreePublicMarketDataProvider
+import com.example.data.remote.MarketDataProvider
+import com.example.data.remote.MarketFeedBundle
+import com.example.data.remote.OfficialNewsRssService
+import com.example.domain.engine.AdvancedTradingEngine
+import com.example.domain.engine.BacktestValidationEngine
+import com.example.domain.engine.IntradaySuiteEngine
+import com.example.domain.engine.MarketAnalyticsEngine
+import com.example.domain.engine.MarketDecisionEngine
+import com.example.domain.engine.MarketSessionEngine
+import com.example.domain.engine.OhlcvBar
+import com.example.domain.engine.StockDeepAnalysisEngine
+import com.example.domain.model.ApiConnectionStatus
+import com.example.domain.model.AppLanguage
+import com.example.domain.model.BacktestValidationResult
+import com.example.domain.model.BreakoutScannerItem
+import com.example.domain.model.CategorizedWatchlistItem
+import com.example.domain.model.ChartPriceLevel
+import com.example.domain.model.ChartTimeframe
+import com.example.domain.model.CommandCenterSnapshot
+import com.example.domain.model.DailyMarketReport
+import com.example.domain.model.DailyReportType
+import com.example.domain.model.DataStatus
+import com.example.domain.model.DerivativesChainSnapshot
+import com.example.domain.model.EconomicCalendarEvent
+import com.example.domain.model.FiiDiiAiInterpretation
+import com.example.domain.model.FiiDiiDerivativesData
+import com.example.domain.model.FiiDiiFlowData
+import com.example.domain.model.FiiDiiHistoryPoint
+import com.example.domain.model.GlobalSearchSuggestion
+import com.example.domain.model.HistoricalBreadthPoint
+import com.example.domain.model.IndexQuote
+import com.example.domain.model.IntradaySignal
+import com.example.domain.model.IntradayTipAction
+import com.example.domain.model.IntradayTipSignal
+import com.example.domain.model.LiveMonitoredTrade
+import com.example.domain.model.LiveTradeAlertEvent
+import com.example.domain.model.LiveTradeHistoryAnalytics
+import com.example.domain.model.LiveTradeStatus
+import com.example.domain.model.MacroQuote
+import com.example.domain.model.MarketBreadthSummary
+import com.example.domain.model.MarketCondition
+import com.example.domain.model.MarketDecisionSnapshot
+import com.example.domain.model.MarketSessionStatus
+import com.example.domain.model.MarketStrengthAssessment
+import com.example.domain.model.MarketUniverse
+import com.example.domain.model.NewsCountry
+import com.example.domain.model.NewsImpactAnalysis
+import com.example.domain.model.NewsSentiment
+import com.example.domain.model.NseSector
+import com.example.domain.model.OfficialNewsItem
+import com.example.domain.model.SectorMetrics
+import com.example.domain.model.SectorRotationIntelligence
+import com.example.domain.model.SectorRotationSummary
+import com.example.domain.model.SmartAlertItem
+import com.example.domain.model.SmartAlertRuleType
+import com.example.domain.model.StockDeepAnalysis
+import com.example.domain.model.StockFilterType
+import com.example.domain.model.StockOptionsChainData
+import com.example.domain.model.StockQuote
+import com.example.domain.model.TrackingDimension
+import com.example.domain.model.TradeConfirmationResult
+import com.example.domain.model.TradingJournalAnalytics
+import com.example.domain.model.TradingJournalItem
+import com.example.domain.model.UniverseDetailedBreadth
+import com.example.domain.model.WatchlistCategory
+import com.example.util.BreakingNewsNotifier
+import com.google.firebase.firestore.FirebaseFirestoreException
+import java.util.Calendar
+import java.util.TimeZone
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+sealed interface AsyncPanelState<out T> {
+    data object Idle : AsyncPanelState<Nothing>
+    data object Loading : AsyncPanelState<Nothing>
+    data class Success<T>(val data: T) : AsyncPanelState<T>
+    data class Error(val message: String) : AsyncPanelState<Nothing>
+}
+
+data class TerminalUiState(
+    val language: AppLanguage = AppLanguage.EN,
+    val isRefreshingMarket: Boolean = true,
+    val isRefreshingNews: Boolean = true,
+    val connectionStatus: ApiConnectionStatus = ApiConnectionStatus.SYNCING,
+    val providerName: String = "Yahoo Finance Public NSE/BSE",
+    val brokerAdapterConfigured: Boolean = false,
+    val statusDetail: String = "Connecting to free NSE/BSE & official RSS feeds...",
+    val lastSyncEpochMs: Long = 0L,
+
+    // Module 2: Market Breadth & Sector Scanner
+    val indices: Map<String, IndexQuote> = emptyMap(),
+    val macroQuotes: List<MacroQuote> = emptyList(),
+    val allStockQuotes: Map<String, StockQuote> = emptyMap(),
+    val selectedUniverse: MarketUniverse = MarketUniverse.NIFTY_50,
+    val breadthByUniverse: Map<MarketUniverse, MarketBreadthSummary> = emptyMap(),
+    val marketAssessment: MarketStrengthAssessment = MarketStrengthAssessment(
+        condition = MarketCondition.NEUTRAL,
+        headlineEn = "Syncing Verified Market Breadth...",
+        headlineHi = "सत्यापित मार्केट ब्रेड्थ सिंक हो रहा है...",
+        explanationEn = "Loading real NSE index & constituent quotes.",
+        explanationHi = "वास्तविक NSE इंडेक्स और शेयर डेटा लोड हो रहा है।",
+        niftyChangePct = null,
+        advancingPct = 0.0,
+        decliningPct = 0.0,
+        trackedStocksCount = 0
+    ),
+    val sectorMetrics: List<SectorMetrics> = emptyList(),
+    val sectorRotation: SectorRotationSummary? = null,
+    val intradaySignals: List<IntradaySignal> = emptyList(),
+    val selectedStockFilter: StockFilterType = StockFilterType.TOP_20_GAINERS,
+    val stockSearchQuery: String = "",
+    val fiiDiiFlow: FiiDiiFlowData? = null,
+
+    // Historical breadth comparison
+    val selectedHistoryDate: String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date()),
+    val openingBreadthToday: BreadthSnapshotEntity? = null,
+    val previousDayBreadth: BreadthSnapshotEntity? = null,
+
+    // Module 1: India-US Global Intelligence & Official News
+    val officialNews: List<OfficialNewsItem> = emptyList(),
+    val newsActiveSources: Int = 0,
+    val newsTotalSources: Int = 8,
+    val newsError: String? = null,
+    val selectedCountryFilter: NewsCountry = NewsCountry.ALL,
+    val selectedDimensionFilter: TrackingDimension? = null,
+    val selectedSectorNewsFilter: NseSector? = null,
+    val newsDateFilter: String = "",
+    val newsSearchQuery: String = "",
+
+    // AI States
+    val newsAnalysisState: AsyncPanelState<NewsImpactAnalysis> = AsyncPanelState.Idle,
+    val dailyReportState: AsyncPanelState<DailyMarketReport> = AsyncPanelState.Idle,
+    val selectedReportType: DailyReportType = MarketTerminalViewModel.defaultReportTypeForIstClock(),
+
+    // Master Upgrade Modules 1, 2, 4, 5, 8
+    val marketDecision: MarketDecisionSnapshot? = null,
+    val indexDailyBars: Map<String, List<OhlcvBar>> = emptyMap(),
+    val niftyDerivatives: DerivativesChainSnapshot? = null,
+    val bankNiftyDerivatives: DerivativesChainSnapshot? = null,
+    val fiiDiiDerivatives: FiiDiiDerivativesData? = null,
+    val finniftyDerivatives: DerivativesChainSnapshot? = null,
+    val fiiDiiInterpretationState: AsyncPanelState<FiiDiiAiInterpretation> = AsyncPanelState.Idle,
+    val backtestResults: Map<String, BacktestValidationResult> = emptyMap(),
+    val activeStockSymbol: String? = null,
+    val selectedStockTimeframe: ChartTimeframe = ChartTimeframe.M15,
+    val stockAnalysisState: AsyncPanelState<StockDeepAnalysis> = AsyncPanelState.Idle,
+
+    // GLOBALMARKET IQ Intraday Trading Suite (Modules 11–19)
+    val tradeConfirmations: List<TradeConfirmationResult> = emptyList(),
+    val breakoutItems: List<BreakoutScannerItem> = emptyList(),
+    val sectorRotationIntel: SectorRotationIntelligence = SectorRotationIntelligence(
+        niftyChangePct = null,
+        rankedSectors = emptyList(),
+        strongestThree = emptyList(),
+        weakestThree = emptyList(),
+        aiSummaryEn = "Syncing NSE sector relative strength vs Nifty 50...",
+        aiSummaryHi = "निफ्टी 50 के मुकाबले सेक्टर स्ट्रेंथ लोड हो रही है..."
+    ),
+    val economicCalendar: List<EconomicCalendarEvent> = emptyList(),
+    val commandCenter: CommandCenterSnapshot? = null,
+
+    // Advanced Trading Terminal Upgrade State
+    val marketSession: MarketSessionStatus = MarketSessionEngine.evaluateSession(),
+    val intradayTips: List<IntradayTipSignal> = emptyList(),
+    val detailedBreadthByUniverse: Map<MarketUniverse, UniverseDetailedBreadth> = emptyMap(),
+    val globalSearchQuery: String = "",
+    val globalSearchResults: List<GlobalSearchSuggestion> = emptyList(),
+    val isSearchingGlobal: Boolean = false,
+    val activeStockOptionsChain: AsyncPanelState<StockOptionsChainData> = AsyncPanelState.Idle,
+    val liveTradeAlerts: List<LiveTradeAlertEvent> = emptyList(),
+
+    // Phase 1 & 2 Reliability & Active Trade Fast-Monitoring Telemetry
+    val isBreadthUsingCachedData: Boolean = false,
+    val retryAttempt: Int = 0,
+    val isRefreshingActiveTrades: Boolean = false,
+    val lastActiveTradeSyncEpochMs: Long = 0L,
+    val activeTradeFeedStatus: DataStatus = DataStatus.UNAVAILABLE,
+    val activeTradeFeedSource: String = "",
+
+    // Alert Preferences
+    val breakingAlertsEnabled: Boolean = true,
+    val divergenceAlertsEnabled: Boolean = true,
+
+    // AI Feature Status
+    val aiPlaceholderNotice: Boolean = false,
+
+    // Transient UI Banner / Snackbar feedback
+    val userMessage: String? = null
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MarketTerminalViewModel(
+    private val currentUserId: String?,
+    private val cloudRepository: UserCloudRepository?,
+    private val historyDao: MarketHistoryDao,
+    private val marketProvider: MarketDataProvider = FreePublicMarketDataProvider(),
+    private val newsService: OfficialNewsRssService = OfficialNewsRssService(),
+    private val aiService: MarketAiRepository = PlaceholderMarketAiRepository(),
+    private val brokerAdapter: ConfigurableBrokerAdapter = ConfigurableBrokerAdapter()
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(
+        TerminalUiState(
+            brokerAdapterConfigured = brokerAdapter.isConfigured(),
+            aiPlaceholderNotice = aiService.isPlaceholderMode
+        )
+    )
+    val uiState: StateFlow<TerminalUiState> = _uiState.asStateFlow()
+
+    private val _historyQueryTrigger = MutableStateFlow(
+        MarketUniverse.NIFTY_50.id to todayDateStr()
+    )
+
+    // Two-tier Flow error unwrapping for Firestore streams — strictly gated behind Google Sign-In
+    val watchlistState: StateFlow<AsyncPanelState<List<WatchlistStockDoc>>> =
+        if (currentUserId != null && cloudRepository != null) {
+            cloudRepository.observeWatchlist(currentUserId)
+                .map<List<WatchlistStockDoc>, AsyncPanelState<List<WatchlistStockDoc>>> {
+                    AsyncPanelState.Success(it)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val root = firestoreError ?: error
+                    Log.w(TAG, "Watchlist stream error", root)
+                    emit(AsyncPanelState.Error(root.message ?: "Failed to sync watchlist"))
+                }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AsyncPanelState.Loading)
+        } else {
+            flowOf<AsyncPanelState<List<WatchlistStockDoc>>>(AsyncPanelState.Idle)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AsyncPanelState.Idle)
+        }
+
+    val savedReportsState: StateFlow<AsyncPanelState<List<SavedAiReportDoc>>> =
+        if (currentUserId != null && cloudRepository != null) {
+            cloudRepository.observeSavedReports(currentUserId)
+                .map<List<SavedAiReportDoc>, AsyncPanelState<List<SavedAiReportDoc>>> {
+                    AsyncPanelState.Success(it)
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val root = firestoreError ?: error
+                    Log.w(TAG, "Saved reports stream error", root)
+                    emit(AsyncPanelState.Error(root.message ?: "Failed to load saved reports"))
+                }
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AsyncPanelState.Loading)
+        } else {
+            flowOf<AsyncPanelState<List<SavedAiReportDoc>>>(AsyncPanelState.Idle)
+                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AsyncPanelState.Idle)
+        }
+
+    val historicalBreadthPoints: StateFlow<List<HistoricalBreadthPoint>> =
+        _historyQueryTrigger
+            .flatMapLatest { (universeId, dateStr) ->
+                historyDao.observeBreadthForDate(universeId, dateStr).map { entities ->
+                    entities.map {
+                        HistoricalBreadthPoint(
+                            label = it.timeLabel,
+                            timestampEpochMs = it.timestampEpochMs,
+                            advancing = it.advancing,
+                            declining = it.declining,
+                            unchanged = it.unchanged,
+                            adRatio = it.adRatio,
+                            indexChangePct = it.indexChangePct
+                        )
+                    }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val availableBreadthDates: StateFlow<List<String>> =
+        historyDao.observeAvailableBreadthDates()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), listOf(todayDateStr()))
+
+    val historicalNewsImpact: StateFlow<List<NewsImpactHistoryEntity>> =
+        historyDao.observeNewsImpactHistory()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val fiiDiiHistory: StateFlow<List<FiiDiiHistoryPoint>> =
+        historyDao.observeFiiDiiHistory()
+            .map { rows ->
+                rows.map { r ->
+                    FiiDiiHistoryPoint(
+                        dateStr = r.dateStr,
+                        fiiBuyCrore = r.fiiBuyCrore,
+                        fiiSellCrore = r.fiiSellCrore,
+                        fiiNetCrore = r.fiiNetCrore,
+                        diiBuyCrore = r.diiBuyCrore,
+                        diiSellCrore = r.diiSellCrore,
+                        diiNetCrore = r.diiNetCrore,
+                        dataStatus = DataStatus.entries.firstOrNull { it.name == r.dataStatus } ?: DataStatus.EOD
+                    )
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val dailyReportHistory: StateFlow<List<DailyMarketReport>> =
+        historyDao.observeDailyReportHistory()
+            .map { rows -> rows.map { it.toDomainReport() } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val tradingJournalEntries: StateFlow<List<TradingJournalItem>> =
+        historyDao.observeTradingJournal()
+            .map { rows ->
+                rows.map { r ->
+                    val riskPerUnit = kotlin.math.abs(r.entryPrice - r.stopLoss)
+                    val rr = if (riskPerUnit > 0.0 && r.quantity > 0) {
+                        (r.profitLossInr / (riskPerUnit * r.quantity))
+                    } else null
+                    TradingJournalItem(
+                        id = r.id,
+                        instrument = r.instrument,
+                        side = r.side,
+                        entryPrice = r.entryPrice,
+                        exitPrice = r.exitPrice,
+                        stopLoss = r.stopLoss,
+                        targetPrice = r.targetPrice,
+                        quantity = r.quantity,
+                        profitLossInr = r.profitLossInr,
+                        achievedRR = rr,
+                        tradeDate = r.tradeDate,
+                        strategy = r.strategy,
+                        tradeReason = r.tradeReason,
+                        createdAtEpochMs = r.createdAtEpochMs
+                    )
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val tradingJournalAnalytics: StateFlow<TradingJournalAnalytics> =
+        tradingJournalEntries
+            .map { IntradaySuiteEngine.analyzeTradingJournal(it) }
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000L),
+                IntradaySuiteEngine.analyzeTradingJournal(emptyList())
+            )
+
+    val smartAlerts: StateFlow<List<SmartAlertItem>> =
+        historyDao.observeSmartAlerts()
+            .map { rows ->
+                rows.map { r ->
+                    SmartAlertItem(
+                        id = r.id,
+                        instrument = r.instrument,
+                        displayLabel = r.displayLabel,
+                        ruleType = SmartAlertRuleType.entries.firstOrNull { it.name == r.ruleType }
+                            ?: SmartAlertRuleType.PRICE_ABOVE,
+                        thresholdValue = r.thresholdValue,
+                        isEnabled = r.isEnabled,
+                        lastTriggeredEpochMs = r.lastTriggeredEpochMs,
+                        lastTriggeredSummary = r.lastTriggeredSummary,
+                        createdAtEpochMs = r.createdAtEpochMs
+                    )
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val liveMonitoredTrades: StateFlow<List<LiveMonitoredTrade>> =
+        historyDao.observeLiveMonitoredTrades()
+            .map { rows -> rows.map { it.toDomainTrade() } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val liveTradeHistoryAnalytics: StateFlow<LiveTradeHistoryAnalytics> =
+        liveMonitoredTrades
+            .map { AdvancedTradingEngine.computeLiveTradeHistoryAnalytics(it) }
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000L),
+                AdvancedTradingEngine.computeLiveTradeHistoryAnalytics(emptyList())
+            )
+
+    val categorizedWatchlist: StateFlow<List<CategorizedWatchlistItem>> =
+        historyDao.observeCategorizedWatchlist()
+            .map { rows ->
+                rows.map { r ->
+                    CategorizedWatchlistItem(
+                        id = r.id,
+                        symbol = r.symbol,
+                        shortSymbol = r.shortSymbol,
+                        displayName = r.displayName,
+                        category = WatchlistCategory.entries.firstOrNull { it.id == r.category }
+                            ?: WatchlistCategory.INTRADAY,
+                        sector = r.sector,
+                        currencySymbol = r.currencySymbol,
+                        notes = r.notes,
+                        addedAtEpochMs = r.addedAtEpochMs
+                    )
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private val _activeChartSymbol = MutableStateFlow("")
+    val activeChartPriceLevels: StateFlow<List<ChartPriceLevel>> =
+        _activeChartSymbol
+            .flatMapLatest { sym ->
+                if (sym.isBlank()) {
+                    flowOf(emptyList())
+                } else {
+                    historyDao.observeChartPriceLevels(sym).map { rows ->
+                        rows.map { r ->
+                            ChartPriceLevel(
+                                id = r.id,
+                                symbol = r.symbol,
+                                price = r.price,
+                                label = r.label,
+                                createdAtEpochMs = r.createdAtEpochMs
+                            )
+                        }
+                    }
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    private var openingLeaderSector: NseSector? = null
+    private var previousSectorPctMap: Map<NseSector, Double> = emptyMap()
+    private var lastBreadthSnapshotSavedMs: Long = 0L
+    private var lastSectorSnapshotSavedMs: Long = 0L
+    private var lastAlertedDivergenceState: MarketCondition? = null
+    private var lastAutoIntradayReportMs: Long = 0L
+    private var lastCoreBreadthRetryMs: Long = 0L
+    private var lastActiveTradePollMs: Long = 0L
+    private var globalSearchJob: kotlinx.coroutines.Job? = null
+    private var marketRetryAttempt: Int = 0
+    private var marketBackoffRetryJob: kotlinx.coroutines.Job? = null
+
+    init {
+        observeUserPreferences()
+        hydrateCachedRoomBreadth()
+        searchGlobalStocks("")
+        refreshAllData()
+        startAutoRefreshLoop()
+        startActiveTradeMonitorLoop()
+        startIntradayReportScheduler()
+    }
+
+    /**
+     * Phase 1: Immediately hydrates cached Breadth snapshots from Room on launch so the
+     * Dashboard and Breadth screens never appear empty while fresh API feeds are syncing.
+     * Strictly labeled HISTORICAL (never LIVE).
+     */
+    private fun hydrateCachedRoomBreadth() {
+        viewModelScope.launch {
+            try {
+                val cachedSnaps = historyDao.getRecentBreadthSnapshots()
+                if (cachedSnaps.isEmpty()) return@launch
+                val latestByUniverse = cachedSnaps
+                    .groupBy { it.universeId }
+                    .mapNotNull { (univId, list) ->
+                        val univ = MarketUniverse.entries.firstOrNull { it.id == univId } ?: return@mapNotNull null
+                        val snap = list.maxByOrNull { it.timestampEpochMs } ?: return@mapNotNull null
+                        val total = snap.trackedCount.coerceAtLeast(1)
+                        val advPct = (snap.advancing.toDouble() / total) * 100.0
+                        val decPct = (snap.declining.toDouble() / total) * 100.0
+                        val (strEn, strHi) = when {
+                            advPct >= 65.0 -> "Broad Bullish (Cached)" to "व्यापक तेजी (कैश्ड)"
+                            decPct >= 65.0 -> "Broad Bearish (Cached)" to "व्यापक मंदी (कैश्ड)"
+                            else -> "Mixed / Balanced (Cached)" to "मिश्रित / संतुलित (कैश्ड)"
+                        }
+                        univ to MarketBreadthSummary(
+                            universe = univ,
+                            trackedCount = snap.trackedCount,
+                            officialCount = univ.officialConstituentCount,
+                            advancing = snap.advancing,
+                            declining = snap.declining,
+                            unchanged = snap.unchanged,
+                            advancingPct = advPct,
+                            decliningPct = decPct,
+                            adRatio = snap.adRatio,
+                            indexChangePercent = snap.indexChangePct,
+                            overallStrengthEn = strEn,
+                            overallStrengthHi = strHi,
+                            coverageNote = "Cached snapshot from ${snap.dateStr} ${snap.timeLabel} — updating with fresh market data",
+                            dataStatus = DataStatus.HISTORICAL,
+                            source = "Local Room Cache (${snap.source})",
+                            lastUpdatedEpochMs = snap.timestampEpochMs
+                        )
+                    }.toMap()
+
+                if (latestByUniverse.isNotEmpty()) {
+                    _uiState.update { current ->
+                        if (current.breadthByUniverse.isEmpty()) {
+                            current.copy(
+                                breadthByUniverse = latestByUniverse,
+                                isBreadthUsingCachedData = true
+                            )
+                        } else current
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Cached breadth hydration skipped: ${e.message}")
+            }
+        }
+    }
+
+    private fun observeUserPreferences() {
+        val uid = currentUserId ?: return
+        val repo = cloudRepository ?: return
+        viewModelScope.launch {
+            repo.observePreferences(uid)
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Preferences observation warning", firestoreError ?: error)
+                }
+                .collect { prefs ->
+                    if (prefs != null) {
+                        _uiState.update {
+                            it.copy(
+                                language = prefs.language.toSafeLanguage(),
+                                breakingAlertsEnabled = prefs.breakingAlertsEnabled,
+                                divergenceAlertsEnabled = prefs.divergenceAlertsEnabled
+                            )
+                        }
+                    }
+                }
+        }
+    }
+
+    private fun startAutoRefreshLoop() {
+        viewModelScope.launch {
+            while (isActive) {
+                delay(FULL_MARKET_REFRESH_INTERVAL_MS) // Refresh full market every 5 minutes ONLY when exchange session is active
+                val session = MarketSessionEngine.evaluateSession()
+                _uiState.update {
+                    it.copy(
+                        marketSession = session,
+                        selectedReportType = if (!session.isIndianExchangeOpen && it.dailyReportState is AsyncPanelState.Idle) {
+                            session.recommendedReportType
+                        } else it.selectedReportType
+                    )
+                }
+                if (session.shouldAutoRefreshLive) {
+                    refreshMarketData()
+                }
+            }
+        }
+    }
+
+    private fun startIntradayReportScheduler() {
+        viewModelScope.launch {
+            while (isActive) {
+                delay(30L * 60L * 1000L) // Every 30 minutes during active Indian market hours (9:15–15:30 IST, non-holiday)
+                val session = MarketSessionEngine.evaluateSession()
+                if (session.isIndianExchangeOpen && _uiState.value.indices.isNotEmpty()) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastAutoIntradayReportMs >= 29L * 60L * 1000L) {
+                        lastAutoIntradayReportMs = now
+                        generateDailyAiReport(DailyReportType.INTRADAY)
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Phase 2: Separate 20-second active trade monitoring loop (15–30s range with rate-limit guard).
+     * Runs independently from the 5-minute full-market refresh loop and ONLY polls symbols with
+     * active monitored trades while their respective exchange (India or US) is open.
+     */
+    private fun startActiveTradeMonitorLoop() {
+        viewModelScope.launch {
+            while (isActive) {
+                delay(ACTIVE_TRADE_POLL_INTERVAL_MS)
+                val activeTrades = liveMonitoredTrades.value.filter { it.isActive }
+                if (activeTrades.isEmpty()) continue
+                val now = System.currentTimeMillis()
+                val session = MarketSessionEngine.evaluateSession(now)
+                val anyRelevantExchangeOpen = activeTrades.any { t ->
+                    if (MarketSessionEngine.isIndianSymbol(t.symbol)) session.isIndianExchangeOpen
+                    else session.isUsExchangeOpen
+                }
+                if (anyRelevantExchangeOpen) {
+                    refreshActiveMonitoredTrades(context = null, force = false)
+                }
+            }
+        }
+    }
+
+    /**
+     * Lightweight rate-limit-safe active trade refresh that fetches ONLY active trade symbols
+     * and updates price, unrealized P/L, Stop Loss, Target progress, and invalidation status.
+     * Never marks delayed, closed, or unavailable data as LIVE.
+     */
+    fun refreshActiveMonitoredTrades(context: Context? = null, force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && (now - lastActiveTradePollMs) < MIN_ACTIVE_TRADE_POLL_GAP_MS) return
+        val activeTrades = liveMonitoredTrades.value.filter { it.isActive }
+        if (activeTrades.isEmpty()) {
+            _uiState.update { it.copy(isRefreshingActiveTrades = false) }
+            return
+        }
+        lastActiveTradePollMs = now
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingActiveTrades = true) }
+            try {
+                val symbols = activeTrades.map { it.symbol }.distinct()
+                val quickQuotes = marketProvider.fetchQuickQuotes(symbols)
+                val state = _uiState.value
+                val newTradeAlerts = mutableListOf<LiveTradeAlertEvent>()
+                var bestFeedStatus = DataStatus.UNAVAILABLE
+                var bestFeedSource = ""
+
+                activeTrades.forEachIndexed { idx, activeTrade ->
+                    val q = quickQuotes[activeTrade.symbol]
+                    val freshPrice = q?.price
+                    val safeStatus = q?.let {
+                        MarketSessionEngine.sanitizeStatusForSymbol(activeTrade.symbol, it.dataStatus, now)
+                    } ?: DataStatus.UNAVAILABLE
+                    if (q != null && bestFeedStatus == DataStatus.UNAVAILABLE) {
+                        bestFeedStatus = safeStatus
+                        bestFeedSource = q.source
+                    }
+                    val deriv = when (activeTrade.symbol) {
+                        "^NSEI" -> state.niftyDerivatives
+                        "^NSEBANK" -> state.bankNiftyDerivatives
+                        else -> null
+                    }
+                    val eval = AdvancedTradingEngine.evaluateActiveTrade(
+                        trade = activeTrade,
+                        livePrice = freshPrice,
+                        stockQuote = state.allStockQuotes[activeTrade.symbol],
+                        derivatives = deriv,
+                        nowEpochMs = q?.marketTimeMs ?: now
+                    )
+                    if (eval.updatedTrade != activeTrade) {
+                        historyDao.updateLiveMonitoredTrade(eval.updatedTrade.toEntity())
+                    }
+                    eval.alertEvent?.let { ev ->
+                        newTradeAlerts += ev
+                        if (context != null) {
+                            BreakingNewsNotifier.sendAlert(
+                                context = context,
+                                title = ev.title,
+                                body = ev.message,
+                                notificationId = 5500 + (activeTrade.id.toInt() % 300) + idx
+                            )
+                        }
+                    }
+                }
+
+                _uiState.update { st ->
+                    val updatedIndices = st.indices.toMutableMap()
+                    val updatedStocks = st.allStockQuotes.toMutableMap()
+                    quickQuotes.forEach { (sym, q) ->
+                        val safeStatus = MarketSessionEngine.sanitizeStatusForSymbol(sym, q.dataStatus, now)
+                        updatedIndices[sym]?.let { existing ->
+                            val chg = q.price - q.previousClose
+                            val chgPct = if (q.previousClose > 0.0) (chg / q.previousClose) * 100.0 else existing.changePercent
+                            updatedIndices[sym] = existing.copy(
+                                price = q.price,
+                                change = chg,
+                                changePercent = chgPct,
+                                dayHigh = q.dayHigh,
+                                dayLow = q.dayLow,
+                                dataStatus = safeStatus,
+                                lastUpdatedEpochMs = q.marketTimeMs
+                            )
+                        }
+                        updatedStocks[sym]?.let { existing ->
+                            val chg = q.price - q.previousClose
+                            val chgPct = if (q.previousClose > 0.0) (chg / q.previousClose) * 100.0 else existing.changePercent
+                            updatedStocks[sym] = existing.copy(
+                                price = q.price,
+                                change = chg,
+                                changePercent = chgPct,
+                                dayHigh = q.dayHigh,
+                                dayLow = q.dayLow,
+                                volume = q.volume.coerceAtLeast(existing.volume),
+                                dataStatus = safeStatus,
+                                lastUpdatedEpochMs = q.marketTimeMs
+                            )
+                        }
+                    }
+                    st.copy(
+                        isRefreshingActiveTrades = false,
+                        lastActiveTradeSyncEpochMs = now,
+                        activeTradeFeedStatus = bestFeedStatus,
+                        activeTradeFeedSource = bestFeedSource,
+                        indices = updatedIndices,
+                        allStockQuotes = updatedStocks,
+                        liveTradeAlerts = (newTradeAlerts + st.liveTradeAlerts).take(25)
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Active trade fast poll failed: ${e.message}")
+                _uiState.update {
+                    it.copy(
+                        isRefreshingActiveTrades = false,
+                        activeTradeFeedStatus = DataStatus.UNAVAILABLE
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Phase 1: Auto-retries core Breadth data when the user opens the Breadth tab and
+     * breadth data is missing, empty, or still showing a cached snapshot after a failed sync.
+     */
+    fun refreshCoreBreadthIfNeeded(context: Context? = null) {
+        val st = _uiState.value
+        val needsRetry = st.breadthByUniverse.isEmpty() ||
+            st.breadthByUniverse.values.all { it.trackedCount == 0 } ||
+            (st.isBreadthUsingCachedData && !st.isRefreshingMarket)
+        if (!needsRetry || st.isRefreshingMarket) return
+        val now = System.currentTimeMillis()
+        if ((now - lastCoreBreadthRetryMs) < 15_000L) return
+        lastCoreBreadthRetryMs = now
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isRefreshingMarket = true,
+                    connectionStatus = ApiConnectionStatus.SYNCING,
+                    statusDetail = "Retrying core NSE Breadth & constituent feeds..."
+                )
+            }
+            try {
+                val coreStage = marketProvider.fetchCoreIndicesAndMacros()
+                if (coreStage == null) {
+                    val bundle = marketProvider.fetchFullMarketSnapshot()
+                    processCompletedMarketBundle(bundle, context)
+                    return@launch
+                }
+                val coreStocks = marketProvider.fetchCoreBreadthStocks()
+                if (coreStocks.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            isRefreshingMarket = false,
+                            connectionStatus = if (coreStage.indices.values.any { idx -> idx.price != null }) {
+                                ApiConnectionStatus.PARTIAL
+                            } else ApiConnectionStatus.OFFLINE,
+                            statusDetail = "Core NSE Breadth retry could not reach quote feed. Cached data preserved if available."
+                        )
+                    }
+                    return@launch
+                }
+                emitIntermediateBreadthStage(
+                    indices = coreStage.indices,
+                    indexDailyBars = coreStage.indexDailyBars,
+                    macroQuotes = coreStage.macroQuotes,
+                    stocks = coreStocks,
+                    nowMs = System.currentTimeMillis()
+                )
+                // Continue Stage 3 in background to enrich remaining stocks & NSE derivatives
+                val (remainingStocks, nseDirect) = coroutineScope {
+                    val remDef = async { marketProvider.fetchRemainingStocks(coreStocks.keys) }
+                    val nseDef = async { marketProvider.fetchNseDirectBundlePublic() }
+                    remDef.await() to nseDef.await()
+                }
+                val mergedStocks = coreStocks + remainingStocks
+                val bundle = buildMergedFeedBundle(coreStage, mergedStocks, nseDirect)
+                processCompletedMarketBundle(bundle, context)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Core breadth auto-retry failed: ${e.message}")
+                _uiState.update {
+                    it.copy(
+                        isRefreshingMarket = false,
+                        connectionStatus = ApiConnectionStatus.OFFLINE,
+                        statusDetail = "Breadth retry failed: ${e.localizedMessage ?: "Network unavailable"}"
+                    )
+                }
+            }
+        }
+    }
+
+    fun refreshAllData(context: Context? = null) {
+        refreshMarketData(context)
+        refreshOfficialNews(context)
+    }
+
+    private fun resetMarketRetryBackoff() {
+        marketRetryAttempt = 0
+        marketBackoffRetryJob?.cancel()
+        marketBackoffRetryJob = null
+    }
+
+    private fun scheduleControlledRetryIfOffline(context: Context?) {
+        if (marketRetryAttempt >= MAX_BACKOFF_RETRIES) return
+        marketBackoffRetryJob?.cancel()
+        val attemptNum = marketRetryAttempt + 1
+        marketRetryAttempt = attemptNum
+        val delayMs = when (attemptNum) {
+            1 -> 5_000L
+            2 -> 15_000L
+            else -> 45_000L
+        }
+        _uiState.update {
+            it.copy(
+                retryAttempt = attemptNum,
+                statusDetail = "${it.statusDetail} (Auto-retry $attemptNum/$MAX_BACKOFF_RETRIES in ${delayMs / 1000}s)"
+            )
+        }
+        marketBackoffRetryJob = viewModelScope.launch {
+            delay(delayMs)
+            refreshMarketDataInternal(context, isRetry = true)
+        }
+    }
+
+    fun refreshMarketData(context: Context? = null) {
+        refreshMarketDataInternal(context, isRetry = false)
+    }
+
+    private fun refreshMarketDataInternal(context: Context? = null, isRetry: Boolean = false) {
+        if (!isRetry) {
+            resetMarketRetryBackoff()
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isRefreshingMarket = true,
+                    connectionStatus = ApiConnectionStatus.SYNCING,
+                    retryAttempt = if (isRetry) marketRetryAttempt else 0
+                )
+            }
+            try {
+                // Seed previous sector snapshot from Room if needed
+                if (previousSectorPctMap.isEmpty()) {
+                    val prevSnaps = historyDao.getRecentSectorSnapshots()
+                    previousSectorPctMap = prevSnaps
+                        .groupBy { it.sectorId }
+                        .mapNotNull { (secId, list) ->
+                            val sec = NseSector.entries.firstOrNull { it.id == secId } ?: return@mapNotNull null
+                            sec to list.first().pctChange
+                        }.toMap()
+                }
+
+                // Phase 1 Progressive Loading: Stage 1 (Indices & Macros) -> Stage 2 (Core Breadth Stocks) -> Stage 3 (Remaining + NSE Direct)
+                val coreStage = marketProvider.fetchCoreIndicesAndMacros()
+                if (coreStage == null) {
+                    val bundle = marketProvider.fetchFullMarketSnapshot()
+                    processCompletedMarketBundle(bundle, context)
+                    return@launch
+                }
+
+                // STAGE 1 EMISSION: Dashboard Indices, Macros & Session render immediately!
+                val stage1Session = MarketSessionEngine.evaluateSession(coreStage.lastSyncEpochMs)
+                _uiState.update { st ->
+                    st.copy(
+                        indices = coreStage.indices,
+                        indexDailyBars = coreStage.indexDailyBars,
+                        macroQuotes = coreStage.macroQuotes,
+                        marketSession = stage1Session,
+                        providerName = marketProvider.providerName,
+                        statusDetail = "Indices & Macros loaded — syncing NSE Breadth & Sectors..."
+                    )
+                }
+
+                // STAGE 2 EMISSION: Core Breadth & Sector stocks render immediately!
+                val coreStocks = marketProvider.fetchCoreBreadthStocks()
+                if (coreStocks.isNotEmpty()) {
+                    emitIntermediateBreadthStage(
+                        indices = coreStage.indices,
+                        indexDailyBars = coreStage.indexDailyBars,
+                        macroQuotes = coreStage.macroQuotes,
+                        stocks = coreStocks,
+                        nowMs = System.currentTimeMillis()
+                    )
+                }
+
+                // STAGE 3: Remaining universe stocks + NSE FII/DII & Options Chain in parallel
+                val (remainingStocks, nseDirect) = coroutineScope {
+                    val remDef = async { marketProvider.fetchRemainingStocks(coreStocks.keys) }
+                    val nseDef = async { marketProvider.fetchNseDirectBundlePublic() }
+                    remDef.await() to nseDef.await()
+                }
+                val mergedStocks = coreStocks + remainingStocks
+                val bundle = buildMergedFeedBundle(coreStage, mergedStocks, nseDirect)
+                processCompletedMarketBundle(bundle, context)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Market refresh failed", e)
+                _uiState.update {
+                    it.copy(
+                        isRefreshingMarket = false,
+                        connectionStatus = ApiConnectionStatus.OFFLINE,
+                        statusDetail = "Market sync error: ${e.localizedMessage ?: "Network unavailable"}. No fake values shown."
+                    )
+                }
+                scheduleControlledRetryIfOffline(context)
+            }
+        }
+    }
+
+    private fun emitIntermediateBreadthStage(
+        indices: Map<String, IndexQuote>,
+        indexDailyBars: Map<String, List<OhlcvBar>>,
+        macroQuotes: List<MacroQuote>,
+        stocks: Map<String, StockQuote>,
+        nowMs: Long
+    ) {
+        val breadthMap = MarketUniverse.entries.associateWith { universe ->
+            MarketAnalyticsEngine.computeUniverseBreadth(
+                universe = universe,
+                deduplicatedQuotes = stocks,
+                indexQuotes = indices
+            )
+        }
+        val detailedBreadth = MarketUniverse.entries.associateWith { univ ->
+            AdvancedTradingEngine.computeDetailedUniverseBreadth(univ, stocks)
+        }
+        val niftyQuote = indices["^NSEI"]
+        val niftyBreadth = breadthMap[MarketUniverse.NIFTY_50]!!
+        val assessment = MarketAnalyticsEngine.assessMarketStrengthAndDivergence(
+            niftyChangePct = niftyQuote?.changePercent,
+            breadth = niftyBreadth
+        )
+        val sectors = MarketAnalyticsEngine.computeSectorScanner(
+            deduplicatedQuotes = stocks,
+            previousSectorPctMap = previousSectorPctMap
+        )
+        val rotation = MarketAnalyticsEngine.computeSectorRotation(
+            sortedSectors = sectors,
+            openingLeaderSector = openingLeaderSector ?: sectors.firstOrNull()?.sector
+        )
+        val sectorRotationIntel = IntradaySuiteEngine.computeSectorRotationIntelligence(
+            sectorMetrics = sectors,
+            niftyQuote = niftyQuote
+        )
+
+        _uiState.update { st ->
+            st.copy(
+                indices = indices,
+                indexDailyBars = indexDailyBars,
+                macroQuotes = macroQuotes,
+                allStockQuotes = stocks,
+                breadthByUniverse = breadthMap,
+                detailedBreadthByUniverse = detailedBreadth,
+                isBreadthUsingCachedData = false,
+                marketAssessment = assessment,
+                sectorMetrics = sectors,
+                sectorRotation = rotation,
+                sectorRotationIntel = sectorRotationIntel,
+                statusDetail = "Core Breadth (${stocks.size} stocks) synced — loading remaining universe & F&O..."
+            )
+        }
+    }
+
+    private fun buildMergedFeedBundle(
+        coreStage: com.example.data.remote.CoreMarketStageBundle,
+        mergedStocks: Map<String, StockQuote>,
+        nseDirect: com.example.data.remote.NseDirectPublicBundle?
+    ): MarketFeedBundle {
+        val now = System.currentTimeMillis()
+        val loadedIndices = coreStage.indices.values.count { it.price != null }
+        val status = when {
+            loadedIndices >= 2 && mergedStocks.size >= 30 -> ApiConnectionStatus.CONNECTED
+            loadedIndices > 0 || mergedStocks.isNotEmpty() -> ApiConnectionStatus.PARTIAL
+            else -> ApiConnectionStatus.OFFLINE
+        }
+        val fallbackFii = FiiDiiFlowData(
+            dateStr = SimpleDateFormat("dd-MMM-yyyy", Locale.US).format(Date(now)),
+            fiiBuyCrore = null,
+            fiiSellCrore = null,
+            fiiNetCrore = null,
+            diiBuyCrore = null,
+            diiSellCrore = null,
+            diiNetCrore = null,
+            dataStatus = DataStatus.UNAVAILABLE,
+            source = "NSE India Official (Unavailable on mobile network)",
+            statusNote = "NSE FII/DII public endpoint unavailable. Tap Verify on NSE."
+        )
+        fun fallbackDeriv(name: String) = DerivativesChainSnapshot(
+            indexName = name,
+            futuresOi = null,
+            futuresOiChangePct = null,
+            pcr = null,
+            maxPainStrike = null,
+            highestCallOiStrike = null,
+            highestPutOiStrike = null,
+            callWritingChange = null,
+            putWritingChange = null,
+            dataStatus = DataStatus.UNAVAILABLE,
+            source = "NSE India Official Option Chain",
+            lastUpdatedEpochMs = now,
+            statusNote = "NSE Option Chain unavailable on current network."
+        )
+        val fallbackFiiDeriv = FiiDiiDerivativesData(
+            indexFuturesLong = null,
+            indexFuturesShort = null,
+            fiiOptionsSummary = "Unavailable",
+            dataStatus = DataStatus.UNAVAILABLE,
+            source = "NSE India Official F&O Participant Flow",
+            statusNote = "NSE F&O participant flow unavailable on mobile network."
+        )
+        val detailMsg = when (status) {
+            ApiConnectionStatus.CONNECTED ->
+                "Synced $loadedIndices indices & ${mergedStocks.size} verified NSE constituents. Public feeds carry standard exchange delay."
+            ApiConnectionStatus.PARTIAL ->
+                "Partial feed: $loadedIndices indices & ${mergedStocks.size} stocks loaded. Unavailable fields stay blank."
+            else ->
+                "Network unreachable or rate-limited. Zero fabricated prices shown."
+        }
+        return MarketFeedBundle(
+            indices = coreStage.indices,
+            indexDailyBars = coreStage.indexDailyBars,
+            macroQuotes = coreStage.macroQuotes,
+            stockQuotes = mergedStocks,
+            fiiDiiFlow = nseDirect?.fiiDiiFlow ?: fallbackFii,
+            niftyDerivatives = nseDirect?.niftyDerivatives ?: fallbackDeriv("NIFTY 50"),
+            bankNiftyDerivatives = nseDirect?.bankNiftyDerivatives ?: fallbackDeriv("BANK NIFTY"),
+            fiiDiiDerivatives = nseDirect?.fiiDiiDerivatives ?: fallbackFiiDeriv,
+            finniftyDerivatives = nseDirect?.finniftyDerivatives ?: fallbackDeriv("FINNIFTY"),
+            connectionStatus = status,
+            activeProviderName = marketProvider.providerName,
+            statusDetail = detailMsg,
+            lastSyncEpochMs = now
+        )
+    }
+
+    private suspend fun processCompletedMarketBundle(bundle: MarketFeedBundle, context: Context?) {
+        val breadthMap = MarketUniverse.entries.associateWith { universe ->
+            MarketAnalyticsEngine.computeUniverseBreadth(
+                universe = universe,
+                deduplicatedQuotes = bundle.stockQuotes,
+                indexQuotes = bundle.indices
+            )
+        }
+
+                val niftyQuote = bundle.indices["^NSEI"]
+                val niftyBreadth = breadthMap[MarketUniverse.NIFTY_50]!!
+                val assessment = MarketAnalyticsEngine.assessMarketStrengthAndDivergence(
+                    niftyChangePct = niftyQuote?.changePercent,
+                    breadth = niftyBreadth
+                )
+
+                val sectors = MarketAnalyticsEngine.computeSectorScanner(
+                    deduplicatedQuotes = bundle.stockQuotes,
+                    previousSectorPctMap = previousSectorPctMap
+                )
+                if (openingLeaderSector == null && sectors.firstOrNull()?.totalConstituents ?: 0 > 0) {
+                    openingLeaderSector = sectors.first().sector
+                }
+                val rotation = MarketAnalyticsEngine.computeSectorRotation(
+                    sortedSectors = sectors,
+                    openingLeaderSector = openingLeaderSector
+                )
+                val sectorLookup = sectors.associateBy { it.sector }
+
+                val signals = MarketAnalyticsEngine.generateIntradaySignals(
+                    stocks = bundle.stockQuotes.values.toList(),
+                    assessment = assessment,
+                    sectorMap = sectorLookup,
+                    nowEpochMs = bundle.lastSyncEpochMs
+                )
+
+                // Record 5-min market breadth snapshot and 15-min sector snapshot into Room
+                persistHistoricalSnapshots(
+                    breadthMap = breadthMap,
+                    assessment = assessment,
+                    sectors = sectors,
+                    nowMs = bundle.lastSyncEpochMs
+                )
+
+                val todayStr = todayDateStr()
+                val currentUniv = _uiState.value.selectedUniverse
+                val openingSnap = historyDao.getOpeningBreadth(currentUniv.id, todayStr)
+                val prevDaySnap = historyDao.getPreviousDayLastBreadth(currentUniv.id, todayStr)
+
+                // Update previous sector comparison baseline
+                previousSectorPctMap = sectors.associate { it.sector to it.pctChange }
+
+                // Fire local alert notification if Divergence triggers
+                if (context != null &&
+                    _uiState.value.divergenceAlertsEnabled &&
+                    assessment.condition == MarketCondition.DIVERGENCE &&
+                    lastAlertedDivergenceState != MarketCondition.DIVERGENCE
+                ) {
+                    lastAlertedDivergenceState = MarketCondition.DIVERGENCE
+                    val isHi = _uiState.value.language == AppLanguage.HI
+                    BreakingNewsNotifier.sendAlert(
+                        context = context,
+                        title = if (isHi) assessment.headlineHi else assessment.headlineEn,
+                        body = if (isHi) assessment.explanationHi else assessment.explanationEn,
+                        notificationId = 2001
+                    )
+                } else if (assessment.condition != MarketCondition.DIVERGENCE) {
+                    lastAlertedDivergenceState = assessment.condition
+                }
+
+                // Persist real EOD FII/DII data into local Room history whenever available
+                if (bundle.fiiDiiFlow.fiiNetCrore != null || bundle.fiiDiiFlow.diiNetCrore != null) {
+                    historyDao.insertFiiDiiHistory(
+                        FiiDiiHistoryEntity(
+                            dateStr = bundle.fiiDiiFlow.dateStr,
+                            fiiBuyCrore = bundle.fiiDiiFlow.fiiBuyCrore,
+                            fiiSellCrore = bundle.fiiDiiFlow.fiiSellCrore,
+                            fiiNetCrore = bundle.fiiDiiFlow.fiiNetCrore,
+                            diiBuyCrore = bundle.fiiDiiFlow.diiBuyCrore,
+                            diiSellCrore = bundle.fiiDiiFlow.diiSellCrore,
+                            diiNetCrore = bundle.fiiDiiFlow.diiNetCrore,
+                            dataStatus = bundle.fiiDiiFlow.dataStatus.name,
+                            source = bundle.fiiDiiFlow.source,
+                            recordedAtEpochMs = bundle.lastSyncEpochMs
+                        )
+                    )
+                }
+
+                // Module 1 & 2: Compute 15-Factor AI Market Decision Maker & BUY CE / BUY PE / WAIT signals
+                val decisionSnapshot = MarketDecisionEngine.computeDecisionSnapshot(
+                    indices = bundle.indices,
+                    indexDailyBars = bundle.indexDailyBars,
+                    macroQuotes = bundle.macroQuotes,
+                    fiiDiiFlow = bundle.fiiDiiFlow,
+                    niftyDerivatives = bundle.niftyDerivatives,
+                    bankNiftyDerivatives = bundle.bankNiftyDerivatives,
+                    breadthByUniverse = breadthMap,
+                    sectorMetrics = sectors,
+                    officialNews = _uiState.value.officialNews,
+                    nowEpochMs = bundle.lastSyncEpochMs
+                )
+
+                // Module 8: Out-of-Sample Walk-Forward Historical Backtest on real 1y daily bars
+                val backtests = buildMap {
+                    bundle.indexDailyBars["^NSEI"]?.let {
+                        put("NIFTY 50", BacktestValidationEngine.runOutOfSampleBacktest("NIFTY 50", it))
+                    }
+                    bundle.indexDailyBars["^NSEBANK"]?.let {
+                        put("BANK NIFTY", BacktestValidationEngine.runOutOfSampleBacktest("BANK NIFTY", it))
+                    }
+                    bundle.indexDailyBars["^BSESN"]?.let {
+                        put("SENSEX", BacktestValidationEngine.runOutOfSampleBacktest("SENSEX", it))
+                    }
+                }
+
+                // Modules 11, 13, 14, 16, 18, 19: GLOBALMARKET IQ Intraday Trading Suite
+                val tradeConfirmations = IntradaySuiteEngine.computeTradeConfirmations(
+                    indices = bundle.indices,
+                    indexDailyBars = bundle.indexDailyBars,
+                    macroQuotes = bundle.macroQuotes,
+                    niftyDerivatives = bundle.niftyDerivatives,
+                    bankNiftyDerivatives = bundle.bankNiftyDerivatives,
+                    breadthByUniverse = breadthMap,
+                    nowEpochMs = bundle.lastSyncEpochMs
+                )
+                val breakoutItems = IntradaySuiteEngine.scanBreakoutsAndBreakdowns(bundle.stockQuotes.values)
+                val sectorRotationIntel = IntradaySuiteEngine.computeSectorRotationIntelligence(
+                    sectorMetrics = sectors,
+                    niftyQuote = niftyQuote
+                )
+                val economicEvents = IntradaySuiteEngine.buildEconomicCalendar(
+                    officialNews = _uiState.value.officialNews,
+                    macroQuotes = bundle.macroQuotes
+                )
+                val commandCenter = IntradaySuiteEngine.buildCommandCenterSnapshot(
+                    indices = bundle.indices,
+                    macroQuotes = bundle.macroQuotes,
+                    fiiDiiFlow = bundle.fiiDiiFlow,
+                    niftyDerivatives = bundle.niftyDerivatives,
+                    breadth = niftyBreadth,
+                    decision = decisionSnapshot,
+                    sectorRotationIntel = sectorRotationIntel,
+                    breakoutItems = breakoutItems,
+                    tradeConfirmations = tradeConfirmations,
+                    economicEvents = economicEvents,
+                    nowEpochMs = bundle.lastSyncEpochMs
+                )
+
+                // Module 18: Evaluate active Smart Alerts with 30-min duplicate suppression
+                val triggeredAlerts = IntradaySuiteEngine.evaluateSmartAlerts(
+                    alerts = smartAlerts.value,
+                    indices = bundle.indices,
+                    stocks = bundle.stockQuotes,
+                    niftyDerivatives = bundle.niftyDerivatives,
+                    bankNiftyDerivatives = bundle.bankNiftyDerivatives,
+                    nowEpochMs = bundle.lastSyncEpochMs,
+                    indexDailyBars = bundle.indexDailyBars,
+                    breadthByUniverse = breadthMap
+                )
+                triggeredAlerts.forEachIndexed { idx, hit ->
+                    historyDao.markSmartAlertTriggered(hit.alert.id, bundle.lastSyncEpochMs, hit.message)
+                    if (context != null) {
+                        BreakingNewsNotifier.sendAlert(
+                            context = context,
+                            title = hit.title,
+                            body = hit.message,
+                            notificationId = 4100 + (hit.alert.id.toInt() % 500) + idx
+                        )
+                    }
+                }
+
+                // Advanced Terminal Upgrade: IST Session Detection, Intraday Tips, Detailed Breadth (ALL 10 Universes) & Live Trade Monitor
+                val sessionStatus = MarketSessionEngine.evaluateSession(bundle.lastSyncEpochMs)
+                val detailedBreadth = MarketUniverse.entries.associateWith { univ ->
+                    AdvancedTradingEngine.computeDetailedUniverseBreadth(univ, bundle.stockQuotes)
+                }
+                val intradayTips = AdvancedTradingEngine.generateIntradayTips(
+                    indices = bundle.indices,
+                    indexDailyBars = bundle.indexDailyBars,
+                    stockQuotes = bundle.stockQuotes,
+                    breadthByUniverse = breadthMap,
+                    niftyDerivatives = bundle.niftyDerivatives,
+                    bankNiftyDerivatives = bundle.bankNiftyDerivatives,
+                    nowEpochMs = bundle.lastSyncEpochMs
+                )
+
+                // Auto-monitor active live trades against fresh market quotes & dispatch real alerts
+                val newTradeAlerts = mutableListOf<LiveTradeAlertEvent>()
+                liveMonitoredTrades.value.filter { it.isActive }.forEachIndexed { idx, activeTrade ->
+                    val livePrice = bundle.indices[activeTrade.symbol]?.price
+                        ?: bundle.stockQuotes[activeTrade.symbol]?.price
+                    val deriv = when (activeTrade.symbol) {
+                        "^NSEI" -> bundle.niftyDerivatives
+                        "^NSEBANK" -> bundle.bankNiftyDerivatives
+                        else -> null
+                    }
+                    val eval = AdvancedTradingEngine.evaluateActiveTrade(
+                        trade = activeTrade,
+                        livePrice = livePrice,
+                        stockQuote = bundle.stockQuotes[activeTrade.symbol],
+                        derivatives = deriv,
+                        nowEpochMs = bundle.lastSyncEpochMs
+                    )
+                    if (eval.updatedTrade != activeTrade) {
+                        historyDao.updateLiveMonitoredTrade(eval.updatedTrade.toEntity())
+                    }
+                    eval.alertEvent?.let { ev ->
+                        newTradeAlerts += ev
+                        if (context != null) {
+                            BreakingNewsNotifier.sendAlert(
+                                context = context,
+                                title = ev.title,
+                                body = ev.message,
+                                notificationId = 5100 + (activeTrade.id.toInt() % 400) + idx
+                            )
+                        }
+                    }
+                }
+
+                _uiState.update {
+                    it.copy(
+                        isRefreshingMarket = false,
+                        connectionStatus = bundle.connectionStatus,
+                        providerName = bundle.activeProviderName,
+                        statusDetail = bundle.statusDetail,
+                        lastSyncEpochMs = bundle.lastSyncEpochMs,
+                        indices = bundle.indices,
+                        macroQuotes = bundle.macroQuotes,
+                        allStockQuotes = bundle.stockQuotes,
+                        breadthByUniverse = if (bundle.stockQuotes.isNotEmpty() || it.breadthByUniverse.isEmpty()) breadthMap else it.breadthByUniverse,
+                        isBreadthUsingCachedData = bundle.stockQuotes.isEmpty() && it.isBreadthUsingCachedData,
+                        marketAssessment = assessment,
+                        sectorMetrics = sectors,
+                        sectorRotation = rotation,
+                        intradaySignals = signals,
+                        fiiDiiFlow = bundle.fiiDiiFlow,
+                        openingBreadthToday = openingSnap,
+                        previousDayBreadth = prevDaySnap,
+                        indexDailyBars = bundle.indexDailyBars,
+                        niftyDerivatives = bundle.niftyDerivatives,
+                        bankNiftyDerivatives = bundle.bankNiftyDerivatives,
+                        fiiDiiDerivatives = bundle.fiiDiiDerivatives,
+                        finniftyDerivatives = bundle.finniftyDerivatives,
+                        marketDecision = decisionSnapshot,
+                        backtestResults = backtests,
+                        tradeConfirmations = tradeConfirmations,
+                        breakoutItems = breakoutItems,
+                        sectorRotationIntel = sectorRotationIntel,
+                        economicCalendar = economicEvents,
+                        commandCenter = commandCenter,
+                        marketSession = sessionStatus,
+                        selectedReportType = if (it.dailyReportState is AsyncPanelState.Idle) {
+                            sessionStatus.recommendedReportType
+                        } else it.selectedReportType,
+                        intradayTips = intradayTips,
+                        detailedBreadthByUniverse = detailedBreadth,
+                        liveTradeAlerts = (newTradeAlerts + it.liveTradeAlerts).take(25),
+                        retryAttempt = if (bundle.connectionStatus == ApiConnectionStatus.OFFLINE) it.retryAttempt else 0
+                    )
+                }
+                if (bundle.connectionStatus == ApiConnectionStatus.OFFLINE) {
+                    scheduleControlledRetryIfOffline(context)
+                } else {
+                    resetMarketRetryBackoff()
+                }
+    }
+
+    private suspend fun persistHistoricalSnapshots(
+        breadthMap: Map<MarketUniverse, MarketBreadthSummary>,
+        assessment: MarketStrengthAssessment,
+        sectors: List<SectorMetrics>,
+        nowMs: Long
+    ) {
+        val dateStr = todayDateStr()
+        val timeLabel = SimpleDateFormat("HH:mm", Locale.US).format(Date(nowMs))
+
+        // Persist 5-minute market breadth snapshot whenever at least 4.5 min elapsed or first run
+        if (lastBreadthSnapshotSavedMs == 0L || (nowMs - lastBreadthSnapshotSavedMs) >= 270_000L) {
+            breadthMap.values.filter { it.trackedCount > 0 }.forEach { b ->
+                historyDao.insertBreadthSnapshot(
+                    BreadthSnapshotEntity(
+                        universeId = b.universe.id,
+                        dateStr = dateStr,
+                        timeLabel = timeLabel,
+                        timestampEpochMs = nowMs,
+                        trackedCount = b.trackedCount,
+                        advancing = b.advancing,
+                        declining = b.declining,
+                        unchanged = b.unchanged,
+                        adRatio = b.adRatio,
+                        indexChangePct = b.indexChangePercent,
+                        condition = assessment.condition.name,
+                        dataStatus = b.dataStatus.name,
+                        source = b.source
+                    )
+                )
+            }
+            lastBreadthSnapshotSavedMs = nowMs
+        }
+
+        // Persist 15-minute sector snapshot
+        if (lastSectorSnapshotSavedMs == 0L || (nowMs - lastSectorSnapshotSavedMs) >= 870_000L) {
+            val entities = sectors.filter { it.totalConstituents > 0 }.map { s ->
+                SectorSnapshotEntity(
+                    sectorId = s.sector.id,
+                    dateStr = dateStr,
+                    timeLabel = timeLabel,
+                    timestampEpochMs = nowMs,
+                    pctChange = s.pctChange,
+                    upCount = s.upCount,
+                    downCount = s.downCount,
+                    unchangedCount = s.unchangedCount,
+                    totalVolume = s.totalVolume,
+                    proxyFlowScore = s.proxyMoneyFlowScore,
+                    trend = s.trend.name,
+                    strongestSymbol = s.strongestStock?.shortSymbol.orEmpty(),
+                    weakestSymbol = s.weakestStock?.shortSymbol.orEmpty()
+                )
+            }
+            if (entities.isNotEmpty()) {
+                historyDao.insertSectorSnapshots(entities)
+                lastSectorSnapshotSavedMs = nowMs
+            }
+        }
+    }
+
+    fun refreshOfficialNews(context: Context? = null) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingNews = true, newsError = null) }
+            try {
+                val prevTopId = _uiState.value.officialNews.firstOrNull()?.id
+                val result = newsService.fetchAllOfficialNews()
+                val newTop = result.items.firstOrNull()
+
+                if (context != null &&
+                    _uiState.value.breakingAlertsEnabled &&
+                    prevTopId != null &&
+                    newTop != null &&
+                    newTop.id != prevTopId &&
+                    newTop.isOfficialVerified
+                ) {
+                    BreakingNewsNotifier.sendAlert(
+                        context = context,
+                        title = "Breaking: ${newTop.sourceName}",
+                        body = newTop.title,
+                        notificationId = 1002
+                    )
+                }
+
+                _uiState.update { st ->
+                    val updatedDecision = if (st.indices.isNotEmpty()) {
+                        MarketDecisionEngine.computeDecisionSnapshot(
+                            indices = st.indices,
+                            indexDailyBars = st.indexDailyBars,
+                            macroQuotes = st.macroQuotes,
+                            fiiDiiFlow = st.fiiDiiFlow,
+                            niftyDerivatives = st.niftyDerivatives,
+                            bankNiftyDerivatives = st.bankNiftyDerivatives,
+                            breadthByUniverse = st.breadthByUniverse,
+                            sectorMetrics = st.sectorMetrics,
+                            officialNews = result.items
+                        )
+                    } else st.marketDecision
+                    val updatedCalendar = IntradaySuiteEngine.buildEconomicCalendar(
+                        officialNews = result.items,
+                        macroQuotes = st.macroQuotes
+                    )
+                    val updatedCommandCenter = if (st.indices.isNotEmpty()) {
+                        IntradaySuiteEngine.buildCommandCenterSnapshot(
+                            indices = st.indices,
+                            macroQuotes = st.macroQuotes,
+                            fiiDiiFlow = st.fiiDiiFlow,
+                            niftyDerivatives = st.niftyDerivatives,
+                            breadth = st.breadthByUniverse[MarketUniverse.NIFTY_50],
+                            decision = updatedDecision,
+                            sectorRotationIntel = st.sectorRotationIntel,
+                            breakoutItems = st.breakoutItems,
+                            tradeConfirmations = st.tradeConfirmations,
+                            economicEvents = updatedCalendar
+                        )
+                    } else st.commandCenter
+                    st.copy(
+                        isRefreshingNews = false,
+                        officialNews = result.items,
+                        newsActiveSources = result.activeSourceCount,
+                        newsTotalSources = result.totalSourceCount,
+                        newsError = result.errorSummary,
+                        marketDecision = updatedDecision,
+                        economicCalendar = updatedCalendar,
+                        commandCenter = updatedCommandCenter
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "News refresh failed", e)
+                _uiState.update {
+                    it.copy(
+                        isRefreshingNews = false,
+                        newsError = e.localizedMessage ?: "Failed to load official news feeds."
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectUniverse(universe: MarketUniverse) {
+        _uiState.update { it.copy(selectedUniverse = universe) }
+        val dateStr = _uiState.value.selectedHistoryDate
+        _historyQueryTrigger.value = universe.id to dateStr
+        viewModelScope.launch {
+            val today = todayDateStr()
+            val open = historyDao.getOpeningBreadth(universe.id, today)
+            val prev = historyDao.getPreviousDayLastBreadth(universe.id, today)
+            _uiState.update { it.copy(openingBreadthToday = open, previousDayBreadth = prev) }
+        }
+    }
+
+    fun selectHistoryDate(dateStr: String) {
+        _uiState.update { it.copy(selectedHistoryDate = dateStr) }
+        _historyQueryTrigger.value = _uiState.value.selectedUniverse.id to dateStr
+    }
+
+    fun selectStockFilter(filter: StockFilterType) {
+        _uiState.update { it.copy(selectedStockFilter = filter) }
+    }
+
+    fun updateStockSearch(query: String) {
+        _uiState.update { it.copy(stockSearchQuery = query) }
+    }
+
+    fun selectNewsCountry(country: NewsCountry) {
+        _uiState.update { it.copy(selectedCountryFilter = country) }
+    }
+
+    fun selectDimensionFilter(dimension: TrackingDimension?) {
+        _uiState.update { it.copy(selectedDimensionFilter = dimension) }
+    }
+
+    fun selectSectorNewsFilter(sector: NseSector?) {
+        _uiState.update { it.copy(selectedSectorNewsFilter = sector) }
+    }
+
+    fun updateNewsDateFilter(date: String) {
+        _uiState.update { it.copy(newsDateFilter = date) }
+    }
+
+    fun updateNewsSearchQuery(query: String) {
+        _uiState.update { it.copy(newsSearchQuery = query) }
+    }
+
+    fun toggleLanguage(newLang: AppLanguage) {
+        _uiState.update { it.copy(language = newLang) }
+        saveCurrentPreferences()
+    }
+
+    fun updateAlertSettings(breakingEnabled: Boolean, divergenceEnabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                breakingAlertsEnabled = breakingEnabled,
+                divergenceAlertsEnabled = divergenceEnabled
+            )
+        }
+        saveCurrentPreferences()
+    }
+
+    private fun saveCurrentPreferences() {
+        val repo = cloudRepository ?: return
+        if (currentUserId == null) return
+        val state = _uiState.value
+        viewModelScope.launch {
+            repo.savePreferences(
+                language = state.language,
+                breakingAlertsEnabled = state.breakingAlertsEnabled,
+                divergenceAlertsEnabled = state.divergenceAlertsEnabled,
+                trackedDimensions = TrackingDimension.entries.take(10).map { it.id }
+            )
+        }
+    }
+
+    fun analyzeNewsWithGemini(news: OfficialNewsItem) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(newsAnalysisState = AsyncPanelState.Loading) }
+            val state = _uiState.value
+            val result = aiService.analyzeNewsImpact(
+                news = news,
+                macroQuotes = state.macroQuotes,
+                niftyQuote = state.indices["^NSEI"],
+                language = state.language
+            )
+            result.onSuccess { analysis ->
+                // Save to local historical news impact timeline in Room
+                historyDao.insertNewsImpact(
+                    NewsImpactHistoryEntity(
+                        id = "${news.id}_${System.currentTimeMillis()}",
+                        headline = analysis.headline,
+                        sourceName = analysis.sourceName,
+                        sourceUrl = analysis.sourceUrl,
+                        country = news.country.name,
+                        dimensionId = news.dimension.id,
+                        publishedTimeDisplay = news.publishedTimeDisplay,
+                        eventDate = analysis.eventDate,
+                        sentiment = analysis.sentiment.name,
+                        affectedSectorsCsv = analysis.affectedSectors.joinToString(", "),
+                        affectedStocksCsv = analysis.affectedStocks.joinToString(", "),
+                        summary = analysis.impactSummary,
+                        savedAtEpochMs = System.currentTimeMillis()
+                    )
+                )
+                _uiState.update { it.copy(newsAnalysisState = AsyncPanelState.Success(analysis)) }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        newsAnalysisState = AsyncPanelState.Error(
+                            err.localizedMessage ?: "Gemini impact analysis failed."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearNewsAnalysis() {
+        _uiState.update { it.copy(newsAnalysisState = AsyncPanelState.Idle) }
+    }
+
+    fun saveCurrentNewsAnalysisToCloud(analysis: NewsImpactAnalysis) {
+        val repo = cloudRepository
+        if (currentUserId == null || repo == null) {
+            _uiState.update {
+                it.copy(
+                    userMessage = if (it.language == AppLanguage.HI) {
+                        "क्लाउड में सहेजने के लिए Watch टैब से Google साइन इन करें।"
+                    } else {
+                        "Sign in with Google on the Watch tab to save reports to cloud."
+                    }
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            val res = repo.saveNewsImpactReport(analysis)
+            _uiState.update {
+                it.copy(
+                    userMessage = if (res.isSuccess) {
+                        if (it.language == AppLanguage.HI) "AI विश्लेषण क्लाउड में सहेजा गया।" else "AI impact analysis saved to your cloud archive."
+                    } else {
+                        "Save failed: ${res.exceptionOrNull()?.localizedMessage ?: "Unknown error"}"
+                    }
+                )
+            }
+        }
+    }
+
+    fun selectReportType(reportType: DailyReportType) {
+        _uiState.update { it.copy(selectedReportType = reportType) }
+    }
+
+    fun openSavedLocalReport(report: DailyMarketReport) {
+        _uiState.update {
+            it.copy(
+                selectedReportType = report.reportType,
+                dailyReportState = AsyncPanelState.Success(report)
+            )
+        }
+    }
+
+    fun generateDailyAiReport(reportType: DailyReportType = _uiState.value.selectedReportType) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    selectedReportType = reportType,
+                    dailyReportState = AsyncPanelState.Loading
+                )
+            }
+            val state = _uiState.value
+            val primaryIndices = listOfNotNull(
+                state.indices["^NSEI"],
+                state.indices["^BSESN"],
+                state.indices["^NSEBANK"],
+                state.indices["^CRSLDX"]
+            )
+            val result = aiService.generateDailyMarketReport(
+                indices = primaryIndices,
+                macroQuotes = state.macroQuotes,
+                niftyBreadth = state.breadthByUniverse[MarketUniverse.NIFTY_50],
+                divergence = state.marketAssessment,
+                topSectors = state.sectorMetrics.take(5),
+                weakSectors = state.sectorMetrics.takeLast(5),
+                topNews = state.officialNews.take(10),
+                language = state.language,
+                reportType = reportType,
+                decisionSnapshot = state.marketDecision,
+                fiiDiiFlow = state.fiiDiiFlow,
+                niftyDerivatives = state.niftyDerivatives,
+                bankNiftyDerivatives = state.bankNiftyDerivatives
+            )
+            result.onSuccess { report ->
+                // Always persist generated report locally in Room so users can view previous reports
+                try {
+                    historyDao.insertDailyReportHistory(report.toHistoryEntity())
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to persist local report history", e)
+                }
+                _uiState.update { it.copy(dailyReportState = AsyncPanelState.Success(report)) }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        dailyReportState = AsyncPanelState.Error(
+                            err.localizedMessage ?: "Failed to generate Daily AI Market Report."
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Loads real multi-timeframe candles (all 11 timeframes: 1m..1M) and computes
+     * full technicals (EMA 9/21/50/200, VWAP, RSI, MACD, Bollinger Bands, Supertrend),
+     * 52W High/Low, Market Cap, Relative Strength vs Sector/Benchmark, Global Impact, and Options Chain.
+     */
+    fun loadStockDeepAnalysis(
+        symbol: String,
+        timeframe: ChartTimeframe = _uiState.value.selectedStockTimeframe
+    ) {
+        _activeChartSymbol.value = symbol
+        val prevSymbol = _uiState.value.activeStockSymbol
+        if (prevSymbol != symbol) {
+            loadStockOptionsChain(symbol, selectedExpiry = null)
+        }
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    activeStockSymbol = symbol,
+                    selectedStockTimeframe = timeframe,
+                    stockAnalysisState = AsyncPanelState.Loading
+                )
+            }
+            try {
+                val state = _uiState.value
+                val cachedQuote = state.allStockQuotes[symbol]
+                val parsed = marketProvider.fetchStockTimeframeBars(symbol, timeframe)
+
+                val isIndian = MarketSessionEngine.isIndianSymbol(symbol)
+                val sectorPerf = cachedQuote?.let { q ->
+                    state.sectorMetrics.firstOrNull { it.sector == q.primarySector }?.pctChange
+                }
+                val benchmarkPerf = if (isIndian) {
+                    state.indices["^NSEI"]?.changePercent
+                } else {
+                    state.macroQuotes.firstOrNull { it.id == "SP500" }?.changePercent
+                }
+                val globalImpact = buildGlobalImpactSummary(symbol, state.macroQuotes, state.indices["^NSEI"])
+
+                if (parsed == null) {
+                    if (cachedQuote != null) {
+                        val fallbackAnalysis = StockDeepAnalysisEngine.analyzeStock(
+                            symbol = symbol,
+                            fallbackQuote = cachedQuote,
+                            timeframe = timeframe,
+                            bars = emptyList(),
+                            currentPrice = cachedQuote.price,
+                            previousClose = cachedQuote.previousClose,
+                            dayHigh = cachedQuote.dayHigh,
+                            dayLow = cachedQuote.dayLow,
+                            volume = cachedQuote.volume,
+                            dataStatus = cachedQuote.dataStatus,
+                            source = cachedQuote.source,
+                            dataTimestampEpochMs = cachedQuote.lastUpdatedEpochMs,
+                            allNews = state.officialNews,
+                            sectorPerfPct = sectorPerf,
+                            benchmarkPerfPct = benchmarkPerf,
+                            globalImpactSummary = globalImpact
+                        )
+                        _uiState.update { it.copy(stockAnalysisState = AsyncPanelState.Success(fallbackAnalysis)) }
+                    } else {
+                        _uiState.update {
+                            it.copy(stockAnalysisState = AsyncPanelState.Error("Unable to load real chart data for $symbol (${timeframe.label}). Check connection and retry."))
+                        }
+                    }
+                    return@launch
+                }
+
+                val analysis = StockDeepAnalysisEngine.analyzeStock(
+                    symbol = symbol,
+                    fallbackQuote = cachedQuote,
+                    timeframe = timeframe,
+                    bars = parsed.bars,
+                    currentPrice = parsed.regularMarketPrice,
+                    previousClose = parsed.previousClose,
+                    dayHigh = parsed.dayHigh,
+                    dayLow = parsed.dayLow,
+                    volume = parsed.regularMarketVolume,
+                    dataStatus = parsed.dataStatus,
+                    source = "Yahoo Finance (${parsed.exchangeName})",
+                    dataTimestampEpochMs = parsed.marketTimeMs,
+                    allNews = state.officialNews,
+                    openPrice = parsed.openPrice,
+                    fiftyTwoWeekHigh = parsed.fiftyTwoWeekHigh,
+                    fiftyTwoWeekLow = parsed.fiftyTwoWeekLow,
+                    marketCap = parsed.marketCap,
+                    currencySymbol = parsed.currencySymbol,
+                    exchangeName = parsed.exchangeName,
+                    displayNameOverride = parsed.displayName,
+                    sectorPerfPct = sectorPerf,
+                    benchmarkPerfPct = benchmarkPerf,
+                    globalImpactSummary = globalImpact
+                )
+                _uiState.update { it.copy(stockAnalysisState = AsyncPanelState.Success(analysis)) }
+
+                // Enrich with concise AI setup explanation asynchronously without blocking UI
+                val aiNote = aiService.explainStockSetup(analysis, state.language)
+                _uiState.update { current ->
+                    val currSuccess = current.stockAnalysisState as? AsyncPanelState.Success
+                    if (currSuccess != null && currSuccess.data.symbol == symbol && currSuccess.data.timeframe == timeframe) {
+                        current.copy(stockAnalysisState = AsyncPanelState.Success(currSuccess.data.copy(aiNarrativeExplanation = aiNote)))
+                    } else current
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Stock deep analysis failed for $symbol", e)
+                _uiState.update {
+                    it.copy(stockAnalysisState = AsyncPanelState.Error(e.localizedMessage ?: "Failed to analyze $symbol."))
+                }
+            }
+        }
+    }
+
+    fun searchGlobalStocks(query: String) {
+        _uiState.update { it.copy(globalSearchQuery = query, isSearchingGlobal = true) }
+        globalSearchJob?.cancel()
+        globalSearchJob = viewModelScope.launch {
+            if (query.trim().length >= 2) delay(260L)
+            try {
+                val results = marketProvider.searchGlobalSymbols(query)
+                _uiState.update { it.copy(globalSearchResults = results, isSearchingGlobal = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isSearchingGlobal = false) }
+            }
+        }
+    }
+
+    fun loadStockOptionsChain(symbol: String, selectedExpiry: String? = null) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(activeStockOptionsChain = AsyncPanelState.Loading) }
+            try {
+                val chain = marketProvider.fetchOptionsChainForSymbol(symbol, selectedExpiry)
+                if (chain != null) {
+                    _uiState.update { it.copy(activeStockOptionsChain = AsyncPanelState.Success(chain)) }
+                } else {
+                    _uiState.update {
+                        it.copy(activeStockOptionsChain = AsyncPanelState.Error("Options chain unavailable for $symbol."))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update {
+                    it.copy(activeStockOptionsChain = AsyncPanelState.Error(e.localizedMessage ?: "Options chain fetch failed."))
+                }
+            }
+        }
+    }
+
+    // =========================================================================
+    // PERSISTED CHART PRICE LEVELS PER SYMBOL (Phase 3)
+    // =========================================================================
+
+    fun addChartPriceLevel(symbol: String, price: Double, label: String = "") {
+        val sym = symbol.trim()
+        if (sym.isEmpty() || !price.isFinite() || price <= 0.0) return
+        viewModelScope.launch {
+            historyDao.insertChartPriceLevel(
+                ChartPriceLevelEntity(
+                    symbol = sym,
+                    price = price,
+                    label = label.trim(),
+                    createdAtEpochMs = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    fun deleteChartPriceLevel(id: Long) {
+        viewModelScope.launch {
+            historyDao.deleteChartPriceLevel(id)
+        }
+    }
+
+    fun clearChartPriceLevels(symbol: String) {
+        val sym = symbol.trim()
+        if (sym.isEmpty()) return
+        viewModelScope.launch {
+            historyDao.clearChartPriceLevelsForSymbol(sym)
+        }
+    }
+
+    // =========================================================================
+    // LIVE TRADE MONITORING & MULTI-CATEGORY WATCHLIST OPERATIONS
+    // =========================================================================
+
+    fun trackTipInLiveMonitor(tip: IntradayTipSignal) {
+        if (tip.action == IntradayTipAction.WAIT || tip.stopLoss == null || tip.target1 == null) {
+            _uiState.update { it.copy(userMessage = "Only confirmed BUY/SELL signals with SL & Targets can be tracked.") }
+            return
+        }
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            historyDao.insertLiveMonitoredTrade(
+                LiveMonitoredTradeEntity(
+                    symbol = tip.symbol,
+                    displayName = tip.displayName,
+                    action = tip.action.name,
+                    entryPrice = tip.currentPrice,
+                    currentPrice = tip.currentPrice,
+                    initialStopLoss = tip.stopLoss,
+                    trailingStopLoss = tip.stopLoss,
+                    target1 = tip.target1,
+                    target2 = tip.target2 ?: (tip.target1 * 1.01),
+                    target3 = tip.target3 ?: (tip.target1 * 1.02),
+                    unrealizedPnlPoints = 0.0,
+                    unrealizedPnlPct = 0.0,
+                    entryStrengthScore = tip.strengthScore,
+                    currentStrengthScore = tip.strengthScore,
+                    status = LiveTradeStatus.ACTIVE.name,
+                    statusReason = "Entry confirmed & live monitoring started at ${String.format(Locale.US, "%,.2f", tip.currentPrice)}.",
+                    exitPrice = null,
+                    lastAlertMessage = "Entry confirmed (${tip.action.labelEn})",
+                    createdAtEpochMs = now,
+                    updatedAtEpochMs = now,
+                    closedAtEpochMs = null
+                )
+            )
+            _uiState.update {
+                it.copy(userMessage = "Tracking ${tip.displayName} (${tip.action.labelEn}) in Live Trade Monitor (Informational only).")
+            }
+        }
+    }
+
+    fun closeLiveMonitoredTrade(trade: LiveMonitoredTrade, reason: String = "Manually closed by trader") {
+        val now = System.currentTimeMillis()
+        viewModelScope.launch {
+            historyDao.updateLiveMonitoredTrade(
+                trade.copy(
+                    status = LiveTradeStatus.CLOSED_MANUAL,
+                    statusReason = reason,
+                    exitPrice = trade.currentPrice,
+                    updatedAtEpochMs = now,
+                    closedAtEpochMs = now
+                ).toEntity()
+            )
+            _uiState.update { it.copy(userMessage = "${trade.displayName} moved to Trade History.") }
+        }
+    }
+
+    fun deleteLiveMonitoredTrade(id: Long) {
+        viewModelScope.launch {
+            historyDao.deleteLiveMonitoredTrade(id)
+            _uiState.update { it.copy(userMessage = "Removed monitored trade record.") }
+        }
+    }
+
+    fun addToCategorizedWatchlist(
+        symbol: String,
+        displayName: String,
+        category: WatchlistCategory,
+        sector: String = "",
+        currencySymbol: String = if (MarketSessionEngine.isIndianSymbol(symbol)) "₹" else "$",
+        notes: String = ""
+    ) {
+        val cleaned = symbol.trim().uppercase(Locale.US)
+        if (cleaned.isEmpty()) return
+        val finalSym = if (category == WatchlistCategory.US_STOCKS || cleaned.startsWith("^") || cleaned.contains(".")) {
+            cleaned
+        } else {
+            "$cleaned.NS"
+        }
+        val shortSym = finalSym.removeSuffix(".NS").removeSuffix(".BO")
+        viewModelScope.launch {
+            historyDao.deleteCategorizedWatchlistBySymbol(finalSym, category.id)
+            historyDao.insertCategorizedWatchlistItem(
+                CategorizedWatchlistEntity(
+                    symbol = finalSym,
+                    shortSymbol = shortSym,
+                    displayName = displayName.ifBlank { shortSym },
+                    category = category.id,
+                    sector = sector.ifBlank { if (category == WatchlistCategory.US_STOCKS) "US Equity" else "NSE Equity" },
+                    currencySymbol = if (category == WatchlistCategory.US_STOCKS) "$" else currencySymbol,
+                    notes = notes.trim(),
+                    addedAtEpochMs = System.currentTimeMillis()
+                )
+            )
+            _uiState.update {
+                it.copy(userMessage = "$shortSym saved to ${category.labelEn} Watchlist.")
+            }
+        }
+    }
+
+    fun removeFromCategorizedWatchlist(id: Long) {
+        viewModelScope.launch {
+            historyDao.deleteCategorizedWatchlistItem(id)
+            _uiState.update { it.copy(userMessage = "Removed from category watchlist.") }
+        }
+    }
+
+    private fun buildGlobalImpactSummary(
+        symbol: String,
+        macros: List<MacroQuote>,
+        niftyQuote: IndexQuote?
+    ): String {
+        val nasdaq = macros.firstOrNull { it.id == "NASDAQ" }
+        val sp500 = macros.firstOrNull { it.id == "SP500" }
+        val ust10y = macros.firstOrNull { it.id == "UST10Y" }
+        val brent = macros.firstOrNull { it.id == "BRENT" }
+        val usdinr = macros.firstOrNull { it.id == "USDINR" }
+        val vix = macros.firstOrNull { it.id == "INDIAVIX" }
+        val parts = mutableListOf<String>()
+        if (MarketSessionEngine.isIndianSymbol(symbol)) {
+            niftyQuote?.changePercent?.let { parts += "NIFTY 50 ${String.format(Locale.US, "%+.2f%%", it)}" }
+            vix?.price?.let { parts += "India VIX ${String.format(Locale.US, "%.2f", it)}" }
+            usdinr?.price?.let { parts += "USD/INR ₹${String.format(Locale.US, "%.2f", it)}" }
+            brent?.price?.let { parts += "Brent $${String.format(Locale.US, "%.1f", it)}" }
+            ust10y?.price?.let { parts += "US 10Y ${String.format(Locale.US, "%.2f%%", it)}" }
+            nasdaq?.changePercent?.let { parts += "Nasdaq ${String.format(Locale.US, "%+.2f%%", it)}" }
+        } else {
+            sp500?.changePercent?.let { parts += "S&P 500 ${String.format(Locale.US, "%+.2f%%", it)}" }
+            nasdaq?.changePercent?.let { parts += "Nasdaq ${String.format(Locale.US, "%+.2f%%", it)}" }
+            ust10y?.price?.let { parts += "US 10Y ${String.format(Locale.US, "%.2f%%", it)}" }
+            brent?.price?.let { parts += "Brent Crude $${String.format(Locale.US, "%.1f", it)}" }
+        }
+        return if (parts.isEmpty()) "Global macro telemetry syncing..." else parts.joinToString(" • ")
+    }
+
+    /**
+     * Module 5: Generates AI institutional interpretation of FII/DII cash activity.
+     */
+    fun generateFiiDiiInterpretation() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(fiiDiiInterpretationState = AsyncPanelState.Loading) }
+            val state = _uiState.value
+            val recent = fiiDiiHistory.value.take(5)
+            val weeklyFii = recent.mapNotNull { it.fiiNetCrore }.takeIf { it.isNotEmpty() }?.sum()
+            val weeklyDii = recent.mapNotNull { it.diiNetCrore }.takeIf { it.isNotEmpty() }?.sum()
+            val interp = aiService.interpretFiiDii(
+                flow = state.fiiDiiFlow,
+                weeklyFiiNet = weeklyFii,
+                weeklyDiiNet = weeklyDii,
+                niftyQuote = state.indices["^NSEI"],
+                language = state.language
+            )
+            _uiState.update { it.copy(fiiDiiInterpretationState = AsyncPanelState.Success(interp)) }
+        }
+    }
+
+    fun saveDailyReportToCloud(report: DailyMarketReport) {
+        val repo = cloudRepository
+        if (currentUserId == null || repo == null) {
+            _uiState.update {
+                it.copy(
+                    userMessage = if (it.language == AppLanguage.HI) {
+                        "क्लाउड में सहेजने के लिए Watch टैब से Google साइन इन करें।"
+                    } else {
+                        "Sign in with Google on the Watch tab to save reports to cloud."
+                    }
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            val res = repo.saveDailyBriefReport(report)
+            _uiState.update {
+                it.copy(
+                    userMessage = if (res.isSuccess) {
+                        if (it.language == AppLanguage.HI) "दैनिक AI रिपोर्ट क्लाउड में सहेजी गई।" else "Daily AI Market Report saved to cloud."
+                    } else {
+                        "Save failed: ${res.exceptionOrNull()?.localizedMessage ?: "Error"}"
+                    }
+                )
+            }
+        }
+    }
+
+    fun deleteSavedReport(reportId: String) {
+        val repo = cloudRepository ?: return
+        if (currentUserId == null) return
+        viewModelScope.launch {
+            repo.deleteSavedReport(reportId)
+        }
+    }
+
+    fun addStockToWatchlist(
+        symbol: String,
+        displayName: String,
+        sector: String,
+        notes: String = "",
+        targetPrice: Double? = null,
+        stopLoss: Double? = null
+    ) {
+        val repo = cloudRepository
+        if (currentUserId == null || repo == null) {
+            _uiState.update {
+                it.copy(
+                    userMessage = if (it.language == AppLanguage.HI) {
+                        "वॉचलिस्ट सिंक के लिए Watch टैब से Google साइन इन करें।"
+                    } else {
+                        "Sign in with Google on the Watch tab to sync your Cloud Watchlist."
+                    }
+                )
+            }
+            return
+        }
+        viewModelScope.launch {
+            val res = repo.addToWatchlist(
+                symbol = symbol,
+                displayName = displayName,
+                sector = sector,
+                notes = notes,
+                targetPrice = targetPrice,
+                stopLoss = stopLoss
+            )
+            _uiState.update {
+                it.copy(
+                    userMessage = if (res.isSuccess) {
+                        if (it.language == AppLanguage.HI) "$displayName वॉचलिस्ट में जोड़ा गया" else "$displayName added to cloud watchlist"
+                    } else {
+                        "Watchlist error: ${res.exceptionOrNull()?.localizedMessage ?: "Failed"}"
+                    }
+                )
+            }
+        }
+    }
+
+    fun updateWatchlistNotes(
+        stockId: String,
+        notes: String,
+        targetPrice: Double?,
+        stopLoss: Double?,
+        alertsEnabled: Boolean
+    ) {
+        val repo = cloudRepository ?: return
+        if (currentUserId == null) return
+        viewModelScope.launch {
+            val res = repo.updateWatchlistItem(
+                stockId = stockId,
+                notes = notes,
+                targetPrice = targetPrice,
+                stopLoss = stopLoss,
+                alertsEnabled = alertsEnabled
+            )
+            _uiState.update {
+                it.copy(
+                    userMessage = if (res.isSuccess) "Watchlist updated" else "Update failed"
+                )
+            }
+        }
+    }
+
+    fun removeFromWatchlist(stockId: String) {
+        val repo = cloudRepository ?: return
+        if (currentUserId == null) return
+        viewModelScope.launch {
+            val res = repo.removeFromWatchlist(stockId)
+            _uiState.update {
+                it.copy(
+                    userMessage = if (res.isSuccess) "Removed from watchlist" else "Remove failed"
+                )
+            }
+        }
+    }
+
+    // =========================================================================
+    // MODULE 17 & 18: Trading Journal & Smart Alerts CRUD Operations
+    // =========================================================================
+
+    fun addTradingJournalEntry(
+        instrument: String,
+        side: String,
+        entryPrice: Double,
+        exitPrice: Double,
+        stopLoss: Double,
+        targetPrice: Double,
+        quantity: Int,
+        tradeDate: String,
+        strategy: String,
+        tradeReason: String
+    ) {
+        val cleaned = instrument.trim().uppercase(Locale.US)
+        if (cleaned.isEmpty() || entryPrice <= 0.0 || exitPrice <= 0.0 || quantity <= 0) {
+            _uiState.update { it.copy(userMessage = "Enter valid Instrument, Entry, Exit, and Quantity.") }
+            return
+        }
+        val isShort = side.equals("SELL", ignoreCase = true)
+        val pnl = if (isShort) (entryPrice - exitPrice) * quantity else (exitPrice - entryPrice) * quantity
+        viewModelScope.launch {
+            historyDao.insertTradingJournalEntry(
+                TradingJournalEntity(
+                    instrument = cleaned,
+                    side = side,
+                    entryPrice = entryPrice,
+                    exitPrice = exitPrice,
+                    stopLoss = stopLoss,
+                    targetPrice = targetPrice,
+                    quantity = quantity,
+                    profitLossInr = pnl,
+                    tradeDate = tradeDate.ifBlank { todayDateStr() },
+                    strategy = strategy.ifBlank { "Price Action" },
+                    tradeReason = tradeReason.trim(),
+                    createdAtEpochMs = System.currentTimeMillis()
+                )
+            )
+            _uiState.update { it.copy(userMessage = "Trade logged in GLOBALMARKET IQ Journal.") }
+        }
+    }
+
+    fun deleteTradingJournalEntry(id: Long) {
+        viewModelScope.launch {
+            historyDao.deleteTradingJournalEntry(id)
+            _uiState.update { it.copy(userMessage = "Journal entry removed.") }
+        }
+    }
+
+    fun addSmartAlert(
+        instrument: String,
+        ruleType: SmartAlertRuleType,
+        thresholdValue: Double?,
+        context: Context? = null
+    ) {
+        val raw = instrument.trim().uppercase(Locale.US)
+        if (raw.isEmpty()) {
+            _uiState.update { it.copy(userMessage = "Enter an instrument (e.g. NIFTY 50, BANK NIFTY, RELIANCE).") }
+            return
+        }
+        if (ruleType.needsThreshold && (thresholdValue == null || thresholdValue <= 0.0)) {
+            _uiState.update { it.copy(userMessage = "Enter a valid numeric threshold for ${ruleType.labelEn}.") }
+            return
+        }
+        val normalized = when (raw) {
+            "NIFTY", "NIFTY50", "NIFTY 50" -> "NIFTY 50"
+            "BANKNIFTY", "BANK NIFTY" -> "BANK NIFTY"
+            "SENSEX", "SENSEX30", "SENSEX 30" -> "SENSEX"
+            else -> if (raw.endsWith(".NS")) raw else "$raw.NS"
+        }
+        val label = normalized.removeSuffix(".NS")
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val newId = historyDao.insertSmartAlert(
+                SmartAlertEntity(
+                    instrument = normalized,
+                    displayLabel = label,
+                    ruleType = ruleType.name,
+                    thresholdValue = thresholdValue,
+                    isEnabled = true,
+                    lastTriggeredEpochMs = 0L,
+                    lastTriggeredSummary = "",
+                    createdAtEpochMs = now
+                )
+            )
+            // Immediate check against current loaded quotes so user sees instant trigger if already met
+            val state = _uiState.value
+            val createdItem = SmartAlertItem(newId, normalized, label, ruleType, thresholdValue, true, 0L, "", now)
+            val hits = IntradaySuiteEngine.evaluateSmartAlerts(
+                alerts = listOf(createdItem),
+                indices = state.indices,
+                stocks = state.allStockQuotes,
+                niftyDerivatives = state.niftyDerivatives,
+                bankNiftyDerivatives = state.bankNiftyDerivatives,
+                nowEpochMs = now,
+                indexDailyBars = state.indexDailyBars,
+                breadthByUniverse = state.breadthByUniverse
+            )
+            val hit = hits.firstOrNull()
+            if (hit != null) {
+                historyDao.markSmartAlertTriggered(newId, now, hit.message)
+                if (context != null) {
+                    BreakingNewsNotifier.sendAlert(context, hit.title, hit.message, notificationId = 4100 + (newId.toInt() % 500))
+                }
+                _uiState.update { it.copy(userMessage = "Alert triggered: ${hit.message}") }
+            } else {
+                _uiState.update { it.copy(userMessage = "Smart Alert active for $label (${ruleType.labelEn}).") }
+            }
+        }
+    }
+
+    fun toggleSmartAlert(id: Long, enabled: Boolean) {
+        viewModelScope.launch {
+            historyDao.updateSmartAlertEnabled(id, enabled)
+        }
+    }
+
+    fun deleteSmartAlert(id: Long) {
+        viewModelScope.launch {
+            historyDao.deleteSmartAlert(id)
+            _uiState.update { it.copy(userMessage = "Smart Alert deleted.") }
+        }
+    }
+
+    fun sendTestBreakingNotification(context: Context) {
+        val state = _uiState.value
+        val topNews = state.officialNews.firstOrNull()
+        val title = topNews?.let { "GLOBALMARKET IQ Alert: ${it.sourceName}" }
+            ?: "GLOBALMARKET IQ: ${state.marketAssessment.headlineEn}"
+        val body = topNews?.title ?: state.marketAssessment.explanationEn
+        val sent = BreakingNewsNotifier.sendAlert(context, title, body, notificationId = 3001)
+        _uiState.update {
+            it.copy(
+                userMessage = if (sent) {
+                    if (it.language == AppLanguage.HI) "ब्रेकिंग न्यूज़ अलर्ट भेजा गया!" else "Breaking alert notification dispatched!"
+                } else {
+                    "Notification permission required. Please grant notification access."
+                }
+            )
+        }
+    }
+
+    fun clearUserMessage() {
+        _uiState.update { it.copy(userMessage = null) }
+    }
+
+    companion object {
+        private const val TAG = "MarketTerminalVM"
+        private const val LIST_SEP = "|||"
+        const val FULL_MARKET_REFRESH_INTERVAL_MS = 5L * 60L * 1000L
+        const val ACTIVE_TRADE_POLL_INTERVAL_MS = 20_000L
+        const val MIN_ACTIVE_TRADE_POLL_GAP_MS = 15_000L
+        const val MAX_BACKOFF_RETRIES = 3
+        private fun todayDateStr(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+        fun defaultReportTypeForIstClock(): DailyReportType {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata"))
+            val mins = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+            return when {
+                mins < 9 * 60 -> DailyReportType.PRE_MARKET
+                mins <= 15 * 60 + 30 -> DailyReportType.INTRADAY
+                else -> DailyReportType.CLOSING
+            }
+        }
+
+        private fun isIndianMarketHoursIst(): Boolean {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata"))
+            val dow = cal.get(Calendar.DAY_OF_WEEK)
+            if (dow == Calendar.SATURDAY || dow == Calendar.SUNDAY) return false
+            val mins = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+            return mins in (9 * 60 + 15)..(15 * 60 + 30)
+        }
+
+        private fun DailyMarketReport.toHistoryEntity(): DailyReportHistoryEntity =
+            DailyReportHistoryEntity(
+                id = "${reportDate}_${reportType.id}_${System.currentTimeMillis()}",
+                reportDate = reportDate,
+                reportType = reportType.id,
+                title = title,
+                overallSentiment = overallSentiment.name,
+                confidenceScore = confidenceScore,
+                executiveSummary = executiveSummary,
+                policyHighlightsJoined = indiaUsPolicyHighlights.joinToString(LIST_SEP),
+                affectedSectorsJoined = keyAffectedSectors.joinToString(LIST_SEP),
+                watchStocksJoined = keyWatchStocks.joinToString(LIST_SEP),
+                intradayPlaybook = intradayPlaybook,
+                swingPlaybook = swingPlaybook,
+                riskWarningsJoined = riskWarnings.joinToString(LIST_SEP),
+                generatedAtIst = generatedAtIst,
+                dataSourcesJoined = dataSources.joinToString(LIST_SEP),
+                missingDataWarningsJoined = missingDataWarnings.joinToString(LIST_SEP),
+                bullishProb = bullishProb,
+                bearishProb = bearishProb,
+                sidewaysProb = sidewaysProb,
+                supportResistanceSummary = supportResistanceSummary,
+                generatedByLabel = generatedByLabel,
+                languageCode = language.code,
+                savedAtEpochMs = System.currentTimeMillis()
+            )
+
+        private fun DailyReportHistoryEntity.toDomainReport(): DailyMarketReport {
+            fun splitSafe(s: String) = if (s.isBlank()) emptyList() else s.split(LIST_SEP).filter { it.isNotBlank() }
+            return DailyMarketReport(
+                reportDate = reportDate,
+                title = title,
+                overallSentiment = NewsSentiment.entries.firstOrNull { it.name == overallSentiment } ?: NewsSentiment.NEUTRAL,
+                confidenceScore = confidenceScore,
+                executiveSummary = executiveSummary,
+                indiaUsPolicyHighlights = splitSafe(policyHighlightsJoined),
+                keyAffectedSectors = splitSafe(affectedSectorsJoined),
+                keyWatchStocks = splitSafe(watchStocksJoined),
+                intradayPlaybook = intradayPlaybook,
+                swingPlaybook = swingPlaybook,
+                riskWarnings = splitSafe(riskWarningsJoined),
+                language = if (languageCode == AppLanguage.HI.code) AppLanguage.HI else AppLanguage.EN,
+                reportType = DailyReportType.entries.firstOrNull { it.id == reportType } ?: DailyReportType.INTRADAY,
+                generatedAtIst = generatedAtIst,
+                dataSources = splitSafe(dataSourcesJoined),
+                missingDataWarnings = splitSafe(missingDataWarningsJoined),
+                bullishProb = bullishProb,
+                bearishProb = bearishProb,
+                sidewaysProb = sidewaysProb,
+                supportResistanceSummary = supportResistanceSummary,
+                generatedByLabel = generatedByLabel
+            )
+        }
+
+        private fun LiveMonitoredTradeEntity.toDomainTrade(): LiveMonitoredTrade =
+            LiveMonitoredTrade(
+                id = id,
+                symbol = symbol,
+                displayName = displayName,
+                action = IntradayTipAction.entries.firstOrNull { it.name == action } ?: IntradayTipAction.WAIT,
+                entryPrice = entryPrice,
+                currentPrice = currentPrice,
+                initialStopLoss = initialStopLoss,
+                trailingStopLoss = trailingStopLoss,
+                target1 = target1,
+                target2 = target2,
+                target3 = target3,
+                unrealizedPnlPoints = unrealizedPnlPoints,
+                unrealizedPnlPct = unrealizedPnlPct,
+                entryStrengthScore = entryStrengthScore,
+                currentStrengthScore = currentStrengthScore,
+                status = LiveTradeStatus.entries.firstOrNull { it.name == status } ?: LiveTradeStatus.ACTIVE,
+                statusReason = statusReason,
+                exitPrice = exitPrice,
+                lastAlertMessage = lastAlertMessage,
+                createdAtEpochMs = createdAtEpochMs,
+                updatedAtEpochMs = updatedAtEpochMs,
+                closedAtEpochMs = closedAtEpochMs
+            )
+
+        private fun LiveMonitoredTrade.toEntity(): LiveMonitoredTradeEntity =
+            LiveMonitoredTradeEntity(
+                id = id,
+                symbol = symbol,
+                displayName = displayName,
+                action = action.name,
+                entryPrice = entryPrice,
+                currentPrice = currentPrice,
+                initialStopLoss = initialStopLoss,
+                trailingStopLoss = trailingStopLoss,
+                target1 = target1,
+                target2 = target2,
+                target3 = target3,
+                unrealizedPnlPoints = unrealizedPnlPoints,
+                unrealizedPnlPct = unrealizedPnlPct,
+                entryStrengthScore = entryStrengthScore,
+                currentStrengthScore = currentStrengthScore,
+                status = status.name,
+                statusReason = statusReason,
+                exitPrice = exitPrice,
+                lastAlertMessage = lastAlertMessage,
+                createdAtEpochMs = createdAtEpochMs,
+                updatedAtEpochMs = updatedAtEpochMs,
+                closedAtEpochMs = closedAtEpochMs
+            )
+    }
+}

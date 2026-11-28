@@ -1,0 +1,128 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidWatchlistStock(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 32 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120 &&
+             data.sector is string && data.sector.size() >= 1 && data.sector.size() <= 80 &&
+             data.alertsEnabled is bool &&
+             (!('notes' in data) || (data.notes is string && data.notes.size() <= 500)) &&
+             (!('targetPrice' in data) || (data.targetPrice is number && data.targetPrice >= 0)) &&
+             (!('stopLoss' in data) || (data.stopLoss is number && data.stopLoss >= 0)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSavedAiReport(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.reportType is string && data.reportType in ['NEWS_IMPACT', 'DAILY_BRIEF'] &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 240 &&
+             data.sourceName is string && data.sourceName.size() >= 1 && data.sourceName.size() <= 120 &&
+             (!('sourceUrl' in data) || (data.sourceUrl is string && data.sourceUrl.size() <= 600)) &&
+             data.dimension is string && data.dimension.size() >= 1 && data.dimension.size() <= 100 &&
+             data.sentiment is string && data.sentiment in ['POSITIVE', 'NEGATIVE', 'NEUTRAL', 'UNCERTAIN'] &&
+             data.confidenceScore is int && data.confidenceScore >= 0 && data.confidenceScore <= 100 &&
+             data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 4000 &&
+             data.affectedSectors is list && data.affectedSectors.size() <= 20 &&
+             (data.affectedSectors.size() == 0 || data.affectedSectors[0] is string) &&
+             data.affectedStocks is list && data.affectedStocks.size() <= 30 &&
+             (data.affectedStocks.size() == 0 || data.affectedStocks[0] is string) &&
+             data.intradayGuidance is string && data.intradayGuidance.size() >= 1 && data.intradayGuidance.size() <= 2000 &&
+             data.swingGuidance is string && data.swingGuidance.size() >= 1 && data.swingGuidance.size() <= 2000 &&
+             data.language is string && data.language in ['EN', 'HI'] &&
+             data.eventDate is string && data.eventDate.size() >= 8 && data.eventDate.size() <= 32 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidUserAlertPreferences(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.language is string && data.language in ['EN', 'HI'] &&
+             data.breakingAlertsEnabled is bool &&
+             data.divergenceAlertsEnabled is bool &&
+             data.trackedDimensions is list && data.trackedDimensions.size() <= 20 &&
+             (data.trackedDimensions.size() == 0 || data.trackedDimensions[0] is string) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/watchlist/{stockId} {
+      allow get: if isOwner(userId) && isValidId(stockId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(stockId) &&
+                       incoming().keys().hasAll(['userId', 'symbol', 'displayName', 'sector', 'alertsEnabled', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'symbol', 'displayName', 'sector', 'notes', 'targetPrice', 'stopLoss', 'alertsEnabled', 'createdAt', 'updatedAt']) &&
+                       isValidWatchlistStock(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(stockId) &&
+                       isValidWatchlistStock(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().symbol == existing().symbol &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'targetPrice', 'stopLoss', 'alertsEnabled', 'displayName', 'sector', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(stockId);
+    }
+
+    match /users/{userId}/saved_reports/{reportId} {
+      allow get: if isOwner(userId) && isValidId(reportId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(reportId) &&
+                       incoming().keys().hasAll(['userId', 'reportType', 'title', 'sourceName', 'dimension', 'sentiment', 'confidenceScore', 'summary', 'affectedSectors', 'affectedStocks', 'intradayGuidance', 'swingGuidance', 'language', 'eventDate', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'reportType', 'title', 'sourceName', 'sourceUrl', 'dimension', 'sentiment', 'confidenceScore', 'summary', 'affectedSectors', 'affectedStocks', 'intradayGuidance', 'swingGuidance', 'language', 'eventDate', 'createdAt', 'updatedAt']) &&
+                       isValidSavedAiReport(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(reportId) &&
+                       isValidSavedAiReport(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['summary', 'intradayGuidance', 'swingGuidance', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(reportId);
+    }
+
+    match /users/{userId}/preferences/{prefId} {
+      allow get: if isOwner(userId) && isValidId(prefId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(prefId) &&
+                       incoming().keys().hasAll(['userId', 'language', 'breakingAlertsEnabled', 'divergenceAlertsEnabled', 'trackedDimensions', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'language', 'breakingAlertsEnabled', 'divergenceAlertsEnabled', 'trackedDimensions', 'createdAt', 'updatedAt']) &&
+                       isValidUserAlertPreferences(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(prefId) &&
+                       isValidUserAlertPreferences(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['language', 'breakingAlertsEnabled', 'divergenceAlertsEnabled', 'trackedDimensions', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(prefId);
+    }
+  }
+}

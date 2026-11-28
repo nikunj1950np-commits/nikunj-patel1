@@ -1,0 +1,1091 @@
+package com.example.domain.engine
+
+import com.example.domain.model.DataStatus
+import com.example.domain.model.DerivativesChainSnapshot
+import com.example.domain.model.FactorImpact
+import com.example.domain.model.FiiDiiFlowData
+import com.example.domain.model.IndexQuote
+import com.example.domain.model.MacroQuote
+import com.example.domain.model.MarketBreadthSummary
+import com.example.domain.model.MarketDecisionSnapshot
+import com.example.domain.model.MarketFactorItem
+import com.example.domain.model.MarketUniverse
+import com.example.domain.model.MovementDirection
+import com.example.domain.model.NewsSentiment
+import com.example.domain.model.OfficialNewsItem
+import com.example.domain.model.OptionDecisionAction
+import com.example.domain.model.SectorMetrics
+import com.example.domain.model.TradingDecisionSignal
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+/**
+ * Module 1 & Module 2 Engine:
+ * - Tracks all 15 Indian & Global market factors with source, timestamp, status & impact.
+ * - Uses a transparent, de-correlated grouped weighted model so correlated indicators
+ *   (e.g. Breadth + Sectors, or EMA + RSI + MACD) are NOT double-counted as independent evidence.
+ * - Guarantees Bullish + Bearish + Sideways == 100%, or emits INSUFFICIENT DATA when too few
+ *   independent groups have verified real data.
+ * - Generates strict BUY CE / BUY PE / WAIT decisions for NIFTY 50, BANK NIFTY & SENSEX,
+ *   never inventing option premiums/strikes and defaulting to WAIT whenever data is delayed,
+ *   unavailable, sideways, or indicators conflict.
+ */
+object MarketDecisionEngine {
+
+    // De-correlated factor group weights (sum = 1.0 across independent evidence buckets)
+    private val GROUP_WEIGHTS = mapOf(
+        "INSTITUTIONAL_FLOW" to 0.16,  // Factors 1, 2 (FII + DII cash)
+        "GLOBAL_EQUITIES" to 0.14,     // Factors 3, 4 (GIFT NIFTY + US Nasdaq/S&P/Dow)
+        "VOLATILITY" to 0.08,          // Factor 5 (India VIX)
+        "DERIVATIVES" to 0.14,         // Factors 6, 7, 8 (Futures OI, Option Chain/PCR/Max Pain, Call/Put Writing)
+        "MARKET_BREADTH" to 0.16,      // Factors 9, 10 (Nifty/Sensex/500 Breadth + Sector Breadth)
+        "MACRO_FX_CRUDE" to 0.10,      // Factors 11, 12 (USD/INR + Crude Oil)
+        "POLICY_NEWS" to 0.08,         // Factor 13 (India & US govt/economic/corporate news)
+        "INDEX_TECHNICALS" to 0.14     // Factors 14, 15 (EMA 9/21, RSI 14, MACD, VWAP, Price Action/Vol)
+    )
+
+    private const val MIN_INDEPENDENT_GROUPS_REQUIRED = 4
+
+    fun computeDecisionSnapshot(
+        indices: Map<String, IndexQuote>,
+        indexDailyBars: Map<String, List<OhlcvBar>>,
+        macroQuotes: List<MacroQuote>,
+        fiiDiiFlow: FiiDiiFlowData?,
+        niftyDerivatives: DerivativesChainSnapshot?,
+        bankNiftyDerivatives: DerivativesChainSnapshot?,
+        breadthByUniverse: Map<MarketUniverse, MarketBreadthSummary>,
+        sectorMetrics: List<SectorMetrics>,
+        officialNews: List<OfficialNewsItem>,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): MarketDecisionSnapshot {
+        val macroById = macroQuotes.associateBy { it.id }
+        val nifty = indices["^NSEI"]
+        val bankNifty = indices["^NSEBANK"]
+        val sensex = indices["^BSESN"]
+        val niftyBars = indexDailyBars["^NSEI"].orEmpty()
+        val bankBars = indexDailyBars["^NSEBANK"].orEmpty()
+        val sensexBars = indexDailyBars["^BSESN"].orEmpty()
+
+        val niftyTech = computeIndexTechnicals(nifty, niftyBars)
+        val bankTech = computeIndexTechnicals(bankNifty, bankBars)
+        val sensexTech = computeIndexTechnicals(sensex, sensexBars)
+
+        val niftyLevels = computeSupportResistanceLevels(niftyBars, nifty?.price)
+        val sensexLevels = computeSupportResistanceLevels(sensexBars, sensex?.price)
+        val bankLevels = computeSupportResistanceLevels(bankBars, bankNifty?.price)
+
+        val factors = buildFifteenFactors(
+            fiiDiiFlow = fiiDiiFlow,
+            macroById = macroById,
+            niftyDerivatives = niftyDerivatives,
+            bankNiftyDerivatives = bankNiftyDerivatives,
+            breadthByUniverse = breadthByUniverse,
+            sectorMetrics = sectorMetrics,
+            officialNews = officialNews,
+            niftyQuote = nifty,
+            niftyBars = niftyBars,
+            niftyTech = niftyTech,
+            niftyLevels = niftyLevels,
+            nowEpochMs = nowEpochMs
+        )
+
+        // De-correlated group aggregation: average available factors within each group first
+        val groupScores = mutableMapOf<String, Double>()
+        for ((groupId, _) in GROUP_WEIGHTS) {
+            val avail = factors.filter { it.groupId == groupId && it.isAvailable }
+            if (avail.isNotEmpty()) {
+                groupScores[groupId] = avail.map { it.normalizedScore }.average().coerceIn(-1.0, 1.0)
+            }
+        }
+
+        val availableGroups = groupScores.size
+        val isInsufficient = availableGroups < MIN_INDEPENDENT_GROUPS_REQUIRED
+
+        val (bullishProb, bearishProb, sidewaysProb) = if (isInsufficient) {
+            Triple(0, 0, 0)
+        } else {
+            computeCalibratedProbabilities(groupScores)
+        }
+
+        val missingWarnings = factors
+            .filter { !it.isAvailable }
+            .map { "#${it.number} ${it.titleEn}: DATA NOT AVAILABLE (${it.detailNote})" }
+
+        val bullishReasons = factors
+            .filter { it.isAvailable && it.impact == FactorImpact.POSITIVE }
+            .sortedByDescending { it.normalizedScore }
+            .take(5)
+            .map { "${it.titleEn}: ${it.currentValue} (${it.detailNote})" }
+
+        val bearishReasons = factors
+            .filter { it.isAvailable && it.impact == FactorImpact.NEGATIVE }
+            .sortedBy { it.normalizedScore }
+            .take(5)
+            .map { "${it.titleEn}: ${it.currentValue} (${it.detailNote})" }
+
+        val conflicting = buildList {
+            if (bullishReasons.isNotEmpty() && bearishReasons.isNotEmpty()) {
+                add("Bullish signals (${bullishReasons.size}) conflict with bearish pressure (${bearishReasons.size}).")
+            }
+            val niftyPct = nifty?.changePercent
+            val n50Breadth = breadthByUniverse[MarketUniverse.NIFTY_50]
+            if (niftyPct != null && n50Breadth != null && n50Breadth.trackedCount > 0) {
+                if (niftyPct > 0.1 && n50Breadth.decliningPct >= 55.0) {
+                    add("Index-Breadth Divergence: Nifty +${fmt2(niftyPct)}% while ${fmt1(n50Breadth.decliningPct)}% constituents decline.")
+                } else if (niftyPct < -0.1 && n50Breadth.advancingPct >= 55.0) {
+                    add("Index-Breadth Divergence: Nifty ${fmt2(niftyPct)}% while ${fmt1(n50Breadth.advancingPct)}% constituents advance.")
+                }
+            }
+            val vix = macroById["INDIAVIX"]?.price
+            if (vix != null && vix >= 18.0) {
+                add("Elevated India VIX (${fmt2(vix)}) increases intraday whipsaw and option-premium risk.")
+            }
+        }
+
+        val risks = buildList {
+            if (missingWarnings.isNotEmpty()) {
+                add("${missingWarnings.size} of 15 factors currently unavailable or EOD-only; exercise position-size discipline.")
+            }
+            val crudePct = macroById["BRENT"]?.changePercent
+            if (crudePct != null && crudePct >= 1.5) {
+                add("Brent Crude surge (+${fmt2(crudePct)}%) creates inflation & margin headwind for Indian equities.")
+            }
+            val usdinrPct = macroById["USDINR"]?.changePercent
+            if (usdinrPct != null && usdinrPct >= 0.35) {
+                add("USD/INR weakening (+${fmt2(usdinrPct)}%) can trigger FII outflow pressure.")
+            }
+            val vix = macroById["INDIAVIX"]?.price
+            if (vix != null && vix >= 16.0) {
+                add("India VIX at ${fmt2(vix)} signals wider intraday stop-loss swings.")
+            }
+            if (isEmpty()) {
+                add("Monitor RBI/Fed announcements, US session handover, and institutional cash flows for sudden regime shifts.")
+            }
+        }
+
+        val (sentimentEn, sentimentHi) = when {
+            isInsufficient -> "INSUFFICIENT DATA" to "अपर्याप्त डेटा"
+            bullishProb >= 55 -> "BULLISH BIAS ($bullishProb%)" to "तेजी का रुझान ($bullishProb%)"
+            bearishProb >= 55 -> "BEARISH BIAS ($bearishProb%)" to "मंदी का रुझान ($bearishProb%)"
+            else -> "SIDEWAYS / RANGEBOUND ($sidewaysProb%)" to "साइडवेज़ / दायरे में ($sidewaysProb%)"
+        }
+
+        val usAvg = listOfNotNull(
+            macroById["NASDAQ"]?.changePercent,
+            macroById["SP500"]?.changePercent,
+            macroById["DOW"]?.changePercent
+        ).takeIf { it.isNotEmpty() }?.average()
+
+        val openingBias = when {
+            isInsufficient -> "INSUFFICIENT DATA — verify global & GIFT NIFTY feeds before opening bell."
+            usAvg != null && usAvg > 0.6 -> "Positive / Gap-Up Watch (US markets avg +${fmt2(usAvg)}%; confirm against GIFT NIFTY)."
+            usAvg != null && usAvg < -0.6 -> "Negative / Gap-Down Watch (US markets avg ${fmt2(usAvg)}%; confirm against GIFT NIFTY)."
+            bullishProb > bearishProb + 12 -> "Mildly Positive Opening Bias (watch first 15m opening range breakout)."
+            bearishProb > bullishProb + 12 -> "Mildly Negative Opening Bias (watch opening low hold vs breakdown)."
+            else -> "Flat / Two-Way Opening Bias (wait for opening 15m range resolution)."
+        }
+
+        val intradayDir = when {
+            isInsufficient -> "INSUFFICIENT DATA — WAIT"
+            bullishProb >= 58 && conflicting.isEmpty() -> "Upward Trend Continuation on Pullbacks"
+            bearishProb >= 58 && conflicting.isEmpty() -> "Downward Pressure / Sell-on-Rise Structure"
+            else -> "Choppy / Mean-Reverting Intraday Range — Prefer Confirmation"
+        }
+
+        val bankOutlook = buildIndexOutlook("BANK NIFTY", bankNifty, bankTech, bankNiftyDerivatives)
+        val sensexOutlook = buildIndexOutlook("SENSEX", sensex, sensexTech, null)
+
+        // Module 2: AI Trading Decisions for NIFTY 50, BANK NIFTY, SENSEX
+        val tradingDecisions = listOf(
+            buildTradingDecision(
+                instrument = "NIFTY 50",
+                quote = nifty,
+                bars = niftyBars,
+                tech = niftyTech,
+                levels = niftyLevels,
+                derivatives = niftyDerivatives,
+                breadth = breadthByUniverse[MarketUniverse.NIFTY_50],
+                bullishProb = bullishProb,
+                bearishProb = bearishProb,
+                isInsufficientData = isInsufficient,
+                nowEpochMs = nowEpochMs
+            ),
+            buildTradingDecision(
+                instrument = "BANK NIFTY",
+                quote = bankNifty,
+                bars = bankBars,
+                tech = bankTech,
+                levels = bankLevels,
+                derivatives = bankNiftyDerivatives,
+                breadth = breadthByUniverse[MarketUniverse.BANK_NIFTY],
+                bullishProb = bullishProb,
+                bearishProb = bearishProb,
+                isInsufficientData = isInsufficient,
+                nowEpochMs = nowEpochMs
+            ),
+            buildTradingDecision(
+                instrument = "SENSEX",
+                quote = sensex,
+                bars = sensexBars,
+                tech = sensexTech,
+                levels = sensexLevels,
+                derivatives = null,
+                breadth = breadthByUniverse[MarketUniverse.SENSEX_30],
+                bullishProb = bullishProb,
+                bearishProb = bearishProb,
+                isInsufficientData = isInsufficient,
+                nowEpochMs = nowEpochMs
+            )
+        )
+
+        return MarketDecisionSnapshot(
+            isInsufficientData = isInsufficient,
+            availableGroupCount = availableGroups,
+            totalGroupCount = GROUP_WEIGHTS.size,
+            bullishProbability = bullishProb,
+            bearishProbability = bearishProb,
+            sidewaysProbability = sidewaysProb,
+            overallSentimentEn = sentimentEn,
+            overallSentimentHi = sentimentHi,
+            expectedNiftyOpeningBias = openingBias,
+            intradayMarketDirection = intradayDir,
+            bankNiftyOutlook = bankOutlook,
+            sensexOutlook = sensexOutlook,
+            strongestThreeSectors = sectorMetrics.take(3),
+            weakestThreeSectors = sectorMetrics.takeLast(3).reversed(),
+            niftySupports = niftyLevels.first,
+            niftyResistances = niftyLevels.second,
+            sensexSupports = sensexLevels.first,
+            sensexResistances = sensexLevels.second,
+            bullishReasons = bullishReasons,
+            bearishReasons = bearishReasons,
+            conflictingIndicators = conflicting,
+            marketRisks = risks,
+            factors = factors,
+            tradingDecisions = tradingDecisions,
+            missingDataWarnings = missingWarnings,
+            generatedAtIst = formatIstNow(nowEpochMs),
+            lastUpdatedEpochMs = nowEpochMs
+        )
+    }
+
+    private fun buildFifteenFactors(
+        fiiDiiFlow: FiiDiiFlowData?,
+        macroById: Map<String, MacroQuote>,
+        niftyDerivatives: DerivativesChainSnapshot?,
+        bankNiftyDerivatives: DerivativesChainSnapshot?,
+        breadthByUniverse: Map<MarketUniverse, MarketBreadthSummary>,
+        sectorMetrics: List<SectorMetrics>,
+        officialNews: List<OfficialNewsItem>,
+        niftyQuote: IndexQuote?,
+        niftyBars: List<OhlcvBar>,
+        niftyTech: IndexTechSummary,
+        niftyLevels: Pair<List<Double>, List<Double>>,
+        nowEpochMs: Long
+    ): List<MarketFactorItem> {
+        val list = mutableListOf<MarketFactorItem>()
+
+        // 1. FII/FPI Cash Market Buying & Selling
+        val fiiNet = fiiDiiFlow?.fiiNetCrore
+        list += MarketFactorItem(
+            number = 1, id = "FII_CASH",
+            titleEn = "FII / FPI Cash Flow", titleHi = "FII / FPI कैश प्रवाह",
+            groupId = "INSTITUTIONAL_FLOW",
+            currentValue = fiiNet?.let { "Net ₹${fmtSigned(it)} Cr" } ?: "DATA NOT AVAILABLE",
+            previousValue = fiiDiiFlow?.fiiBuyCrore?.let { "Buy ₹${fmt0(it)} / Sell ₹${fmt0(fiiDiiFlow.fiiSellCrore ?: 0.0)}" } ?: "—",
+            direction = when {
+                fiiNet == null -> MovementDirection.UNKNOWN
+                fiiNet > 100 -> MovementDirection.UP
+                fiiNet < -100 -> MovementDirection.DOWN
+                else -> MovementDirection.FLAT
+            },
+            dataSource = fiiDiiFlow?.source ?: "NSE India Official",
+            lastUpdatedEpochMs = nowEpochMs,
+            dataStatus = if (fiiNet != null) DataStatus.EOD else DataStatus.UNAVAILABLE,
+            impact = when {
+                fiiNet == null -> FactorImpact.NEUTRAL
+                fiiNet > 250 -> FactorImpact.POSITIVE
+                fiiNet < -250 -> FactorImpact.NEGATIVE
+                else -> FactorImpact.NEUTRAL
+            },
+            normalizedScore = fiiNet?.let { (it / 2500.0).coerceIn(-1.0, 1.0) } ?: 0.0,
+            isAvailable = fiiNet != null,
+            detailNote = fiiDiiFlow?.statusNote ?: "Provisional EOD NSE institutional flow unavailable."
+        )
+
+        // 2. DII Cash Market Buying & Selling
+        val diiNet = fiiDiiFlow?.diiNetCrore
+        list += MarketFactorItem(
+            number = 2, id = "DII_CASH",
+            titleEn = "DII Cash Flow", titleHi = "DII कैश प्रवाह",
+            groupId = "INSTITUTIONAL_FLOW",
+            currentValue = diiNet?.let { "Net ₹${fmtSigned(it)} Cr" } ?: "DATA NOT AVAILABLE",
+            previousValue = fiiDiiFlow?.diiBuyCrore?.let { "Buy ₹${fmt0(it)} / Sell ₹${fmt0(fiiDiiFlow.diiSellCrore ?: 0.0)}" } ?: "—",
+            direction = when {
+                diiNet == null -> MovementDirection.UNKNOWN
+                diiNet > 100 -> MovementDirection.UP
+                diiNet < -100 -> MovementDirection.DOWN
+                else -> MovementDirection.FLAT
+            },
+            dataSource = fiiDiiFlow?.source ?: "NSE India Official",
+            lastUpdatedEpochMs = nowEpochMs,
+            dataStatus = if (diiNet != null) DataStatus.EOD else DataStatus.UNAVAILABLE,
+            impact = when {
+                diiNet == null -> FactorImpact.NEUTRAL
+                diiNet > 250 -> FactorImpact.POSITIVE
+                diiNet < -250 -> FactorImpact.NEGATIVE
+                else -> FactorImpact.NEUTRAL
+            },
+            normalizedScore = diiNet?.let { (it / 2500.0).coerceIn(-1.0, 1.0) } ?: 0.0,
+            isAvailable = diiNet != null,
+            detailNote = if (diiNet != null) "Domestic institutional cash absorption (EOD)." else "NSE EOD cash flow unavailable."
+        )
+
+        // 3. GIFT NIFTY
+        val gift = macroById["GIFTNIFTY"]
+        list += MarketFactorItem(
+            number = 3, id = "GIFT_NIFTY",
+            titleEn = "GIFT NIFTY Movement", titleHi = "GIFT निफ्टी चाल",
+            groupId = "GLOBAL_EQUITIES",
+            currentValue = gift?.price?.let { "${fmt2(it)} (${fmtSignedPct(gift.changePercent)})" } ?: "DATA NOT AVAILABLE",
+            previousValue = "NSE IX / GIFT City",
+            direction = directionFromPct(gift?.changePercent),
+            dataSource = gift?.source ?: "NSE IX (Requires authorized feed)",
+            lastUpdatedEpochMs = gift?.lastUpdatedEpochMs ?: 0L,
+            dataStatus = gift?.dataStatus ?: DataStatus.UNAVAILABLE,
+            impact = impactFromPct(gift?.changePercent, 0.25),
+            normalizedScore = gift?.changePercent?.let { (it / 1.5).coerceIn(-1.0, 1.0) } ?: 0.0,
+            isAvailable = gift?.price != null,
+            detailNote = if (gift?.price != null) "Offshore Nifty futures cue." else "Authorized NSE IX / broker feed required for live GIFT NIFTY."
+        )
+
+        // 4. US Markets: Nasdaq, S&P 500, Dow Jones
+        val nasdaq = macroById["NASDAQ"]
+        val sp500 = macroById["SP500"]
+        val dow = macroById["DOW"]
+        val usPcts = listOfNotNull(nasdaq?.changePercent, sp500?.changePercent, dow?.changePercent)
+        val usAvg = usPcts.takeIf { it.isNotEmpty() }?.average()
+        val usDisplay = buildList {
+            nasdaq?.changePercent?.let { add("NDQ ${fmtSignedPct(it)}") }
+            sp500?.changePercent?.let { add("S&P ${fmtSignedPct(it)}") }
+            dow?.changePercent?.let { add("DOW ${fmtSignedPct(it)}") }
+        }.joinToString(" | ").ifBlank { "DATA NOT AVAILABLE" }
+        list += MarketFactorItem(
+            number = 4, id = "US_MARKETS",
+            titleEn = "US Markets (Nasdaq / S&P 500 / Dow)", titleHi = "अमेरिकी बाजार (Nasdaq / S&P / Dow)",
+            groupId = "GLOBAL_EQUITIES",
+            currentValue = usDisplay,
+            previousValue = usAvg?.let { "Composite ${fmtSignedPct(it)}" } ?: "—",
+            direction = directionFromPct(usAvg),
+            dataSource = sp500?.source ?: "Yahoo Finance Global",
+            lastUpdatedEpochMs = sp500?.lastUpdatedEpochMs ?: 0L,
+            dataStatus = sp500?.dataStatus ?: DataStatus.UNAVAILABLE,
+            impact = impactFromPct(usAvg, 0.30),
+            normalizedScore = usAvg?.let { (it / 1.8).coerceIn(-1.0, 1.0) } ?: 0.0,
+            isAvailable = usAvg != null,
+            detailNote = "US equity risk-on/risk-off cue for Nifty IT & FII flows."
+        )
+
+        // 5. India VIX (rising VIX = negative/risk-off for equities)
+        val vix = macroById["INDIAVIX"]
+        val vixScore = vix?.let {
+            val pct = it.changePercent ?: 0.0
+            val levelPenalty = if ((it.price ?: 14.0) > 18.0) -0.35 else if ((it.price ?: 14.0) < 13.0) 0.2 else 0.0
+            ((-pct / 8.0) + levelPenalty).coerceIn(-1.0, 1.0)
+        } ?: 0.0
+        list += MarketFactorItem(
+            number = 5, id = "INDIA_VIX",
+            titleEn = "India VIX (Volatility)", titleHi = "इंडिया VIX (अस्थिरता)",
+            groupId = "VOLATILITY",
+            currentValue = vix?.price?.let { "${fmt2(it)} (${fmtSignedPct(vix.changePercent)})" } ?: "DATA NOT AVAILABLE",
+            previousValue = "Calm <14 | Elevated >18",
+            direction = directionFromPct(vix?.changePercent),
+            dataSource = vix?.source ?: "Yahoo Finance (NSE)",
+            lastUpdatedEpochMs = vix?.lastUpdatedEpochMs ?: 0L,
+            dataStatus = vix?.dataStatus ?: DataStatus.UNAVAILABLE,
+            impact = when {
+                vix?.price == null -> FactorImpact.NEUTRAL
+                (vix.changePercent ?: 0.0) > 4.0 || vix.price > 18.5 -> FactorImpact.NEGATIVE
+                (vix.changePercent ?: 0.0) < -3.0 && vix.price < 15.0 -> FactorImpact.POSITIVE
+                else -> FactorImpact.NEUTRAL
+            },
+            normalizedScore = vixScore,
+            isAvailable = vix?.price != null,
+            detailNote = "Falling VIX supports trend stability; spiking VIX signals hedging fear."
+        )
+
+        // 6. NIFTY & BANK NIFTY Futures OI (Long/Short Buildup & Covering/Unwinding)
+        val futOi = niftyDerivatives?.futuresOi ?: bankNiftyDerivatives?.futuresOi
+        val futOiChg = niftyDerivatives?.futuresOiChangePct ?: bankNiftyDerivatives?.futuresOiChangePct
+        val niftyChg = niftyQuote?.changePercent
+        val (futImpact, futScore, futNote) = when {
+            futOi == null -> Triple(
+                FactorImpact.NEUTRAL,
+                0.0,
+                niftyDerivatives?.statusNote ?: "Requires NSE F&O / Broker WebSocket feed."
+            )
+            futOiChg != null && niftyChg != null && niftyChg > 0.15 && futOiChg > 1.0 ->
+                Triple(FactorImpact.POSITIVE, 0.65, "Long Buildup (Price UP + OI UP)")
+            futOiChg != null && niftyChg != null && niftyChg < -0.15 && futOiChg > 1.0 ->
+                Triple(FactorImpact.NEGATIVE, -0.65, "Short Buildup (Price DOWN + OI UP)")
+            futOiChg != null && niftyChg != null && niftyChg > 0.15 && futOiChg < -1.0 ->
+                Triple(FactorImpact.POSITIVE, 0.30, "Short Covering (Price UP + OI DOWN)")
+            futOiChg != null && niftyChg != null && niftyChg < -0.15 && futOiChg < -1.0 ->
+                Triple(FactorImpact.NEGATIVE, -0.30, "Long Unwinding (Price DOWN + OI DOWN)")
+            else -> Triple(FactorImpact.NEUTRAL, 0.0, niftyDerivatives?.statusNote ?: "Neutral Futures OI positioning.")
+        }
+        list += MarketFactorItem(
+            number = 6, id = "FUTURES_OI",
+            titleEn = "NIFTY & BANK NIFTY Futures OI", titleHi = "निफ्टी / बैंक निफ्टी फ्यूचर्स OI",
+            groupId = "DERIVATIVES",
+            currentValue = futOi?.let { "OI $it (${fmtSignedPct(futOiChg)})" } ?: "DATA NOT AVAILABLE",
+            previousValue = bankNiftyDerivatives?.futuresOi?.let { "BNF OI $it" } ?: "—",
+            direction = directionFromPct(futOiChg),
+            dataSource = niftyDerivatives?.source ?: "NSE Derivatives API",
+            lastUpdatedEpochMs = niftyDerivatives?.lastUpdatedEpochMs ?: 0L,
+            dataStatus = if (futOi != null) niftyDerivatives?.dataStatus ?: DataStatus.DELAYED else DataStatus.UNAVAILABLE,
+            impact = futImpact,
+            normalizedScore = futScore,
+            isAvailable = futOi != null,
+            detailNote = futNote
+        )
+
+        // 7. NIFTY & BANK NIFTY Option Chain, PCR & Max Pain
+        val pcr = niftyDerivatives?.pcr
+        val maxPain = niftyDerivatives?.maxPainStrike
+        val pcrScore = pcr?.let {
+            when {
+                it in 1.05..1.45 -> 0.7
+                it > 1.55 -> -0.25 // overbought
+                it < 0.75 -> -0.75
+                else -> 0.0
+            }
+        } ?: 0.0
+        list += MarketFactorItem(
+            number = 7, id = "OPTION_CHAIN_PCR",
+            titleEn = "Option Chain, PCR & Max Pain", titleHi = "ऑप्शन चेन, PCR और मैक्स पेन",
+            groupId = "DERIVATIVES",
+            currentValue = if (pcr != null) "PCR ${fmt2(pcr)} | Max Pain ${maxPain?.let { fmt0(it) } ?: "—"}" else "DATA NOT AVAILABLE",
+            previousValue = bankNiftyDerivatives?.pcr?.let { "BNF PCR ${fmt2(it)}" } ?: "—",
+            direction = when {
+                pcr == null -> MovementDirection.UNKNOWN
+                pcr > 1.05 -> MovementDirection.UP
+                pcr < 0.85 -> MovementDirection.DOWN
+                else -> MovementDirection.FLAT
+            },
+            dataSource = niftyDerivatives?.source ?: "NSE Option Chain API",
+            lastUpdatedEpochMs = niftyDerivatives?.lastUpdatedEpochMs ?: 0L,
+            dataStatus = if (pcr != null) niftyDerivatives.dataStatus else DataStatus.UNAVAILABLE,
+            impact = when {
+                pcr == null -> FactorImpact.NEUTRAL
+                pcr in 1.05..1.45 -> FactorImpact.POSITIVE
+                pcr < 0.8 -> FactorImpact.NEGATIVE
+                else -> FactorImpact.NEUTRAL
+            },
+            normalizedScore = pcrScore,
+            isAvailable = pcr != null,
+            detailNote = niftyDerivatives?.statusNote ?: "NSE Option Chain blocked on mobile IP or broker feed needed."
+        )
+
+        // 8. Call Writing & Put Writing
+        val callWrite = niftyDerivatives?.callWritingChange
+        val putWrite = niftyDerivatives?.putWritingChange
+        val writingAvail = callWrite != null && putWrite != null
+        val writingScore = if (writingAvail) {
+            val diff = (putWrite!! - callWrite!!).toDouble()
+            val denom = (abs(putWrite) + abs(callWrite)).coerceAtLeast(1L).toDouble()
+            (diff / denom).coerceIn(-1.0, 1.0)
+        } else 0.0
+        list += MarketFactorItem(
+            number = 8, id = "CALL_PUT_WRITING",
+            titleEn = "Call Writing vs Put Writing", titleHi = "कॉल राइटिंग बनाम पुट राइटिंग",
+            groupId = "DERIVATIVES",
+            currentValue = if (writingAvail) "CE Δ$callWrite | PE Δ$putWrite" else "DATA NOT AVAILABLE",
+            previousValue = niftyDerivatives?.highestCallOiStrike?.let { "Res ${fmt0(it)} / Sup ${fmt0(niftyDerivatives.highestPutOiStrike ?: 0.0)}" } ?: "—",
+            direction = when {
+                !writingAvail -> MovementDirection.UNKNOWN
+                writingScore > 0.15 -> MovementDirection.UP
+                writingScore < -0.15 -> MovementDirection.DOWN
+                else -> MovementDirection.FLAT
+            },
+            dataSource = niftyDerivatives?.source ?: "NSE Option Chain API",
+            lastUpdatedEpochMs = niftyDerivatives?.lastUpdatedEpochMs ?: 0L,
+            dataStatus = if (writingAvail) niftyDerivatives!!.dataStatus else DataStatus.UNAVAILABLE,
+            impact = when {
+                !writingAvail -> FactorImpact.NEUTRAL
+                writingScore > 0.2 -> FactorImpact.POSITIVE
+                writingScore < -0.2 -> FactorImpact.NEGATIVE
+                else -> FactorImpact.NEUTRAL
+            },
+            normalizedScore = writingScore,
+            isAvailable = writingAvail,
+            detailNote = if (writingAvail) "Stronger Put writing signals floor support; Call writing caps upside." else "Requires live NSE Option Chain or Broker F&O feed."
+        )
+
+        // 9. NIFTY 50, SENSEX & NIFTY 500 Market Breadth
+        val b50 = breadthByUniverse[MarketUniverse.NIFTY_50]
+        val bS = breadthByUniverse[MarketUniverse.SENSEX_30]
+        val b500 = breadthByUniverse[MarketUniverse.NIFTY_500]
+        val breadthAvail = b50 != null && b50.trackedCount > 0
+        val breadthScore = if (breadthAvail) {
+            ((b50!!.advancingPct - b50.decliningPct) / 60.0).coerceIn(-1.0, 1.0)
+        } else 0.0
+        list += MarketFactorItem(
+            number = 9, id = "MARKET_BREADTH",
+            titleEn = "NIFTY 50, SENSEX & NIFTY 500 Breadth", titleHi = "निफ्टी 50, सेंसेक्स और 500 ब्रेड्थ",
+            groupId = "MARKET_BREADTH",
+            currentValue = if (breadthAvail) "N50 ${b50!!.advancing}↑/${b50.declining}↓ | S30 ${bS?.advancing ?: 0}↑/${bS?.declining ?: 0}↓" else "DATA NOT AVAILABLE",
+            previousValue = b500?.let { "N500 A/D ${fmt2(it.adRatio)} (${fmt1(it.advancingPct)}% UP)" } ?: "—",
+            direction = when {
+                !breadthAvail -> MovementDirection.UNKNOWN
+                b50!!.advancingPct >= 55 -> MovementDirection.UP
+                b50.decliningPct >= 55 -> MovementDirection.DOWN
+                else -> MovementDirection.FLAT
+            },
+            dataSource = b50?.source ?: "Yahoo Finance (NSE)",
+            lastUpdatedEpochMs = b50?.lastUpdatedEpochMs ?: 0L,
+            dataStatus = b50?.dataStatus ?: DataStatus.UNAVAILABLE,
+            impact = when {
+                !breadthAvail -> FactorImpact.NEUTRAL
+                b50!!.advancingPct >= 60 -> FactorImpact.POSITIVE
+                b50.decliningPct >= 60 -> FactorImpact.NEGATIVE
+                else -> FactorImpact.NEUTRAL
+            },
+            normalizedScore = breadthScore,
+            isAvailable = breadthAvail,
+            detailNote = "Broad participation validates index sustainability."
+        )
+
+        // 10. Sector-wise Advancing & Declining Stocks
+        val secAvail = sectorMetrics.isNotEmpty()
+        val upSectors = sectorMetrics.count { it.pctChange > 0.1 }
+        val dnSectors = sectorMetrics.count { it.pctChange < -0.1 }
+        val secScore = if (secAvail) {
+            ((upSectors - dnSectors).toDouble() / sectorMetrics.size.coerceAtLeast(1)).coerceIn(-1.0, 1.0)
+        } else 0.0
+        list += MarketFactorItem(
+            number = 10, id = "SECTOR_BREADTH",
+            titleEn = "15-Sector Advancing vs Declining", titleHi = "15-सेक्टर बढ़त बनाम गिरावट",
+            groupId = "MARKET_BREADTH",
+            currentValue = if (secAvail) "$upSectors Bullish / $dnSectors Bearish Sectors" else "DATA NOT AVAILABLE",
+            previousValue = sectorMetrics.firstOrNull()?.let { "Lead: ${it.sector.shortName} (${fmtSignedPct(it.pctChange)})" } ?: "—",
+            direction = when {
+                !secAvail -> MovementDirection.UNKNOWN
+                upSectors > dnSectors + 2 -> MovementDirection.UP
+                dnSectors > upSectors + 2 -> MovementDirection.DOWN
+                else -> MovementDirection.FLAT
+            },
+            dataSource = "NSE 15-Sector Scanner",
+            lastUpdatedEpochMs = nowEpochMs,
+            dataStatus = if (secAvail) (b50?.dataStatus ?: DataStatus.DELAYED) else DataStatus.UNAVAILABLE,
+            impact = when {
+                !secAvail -> FactorImpact.NEUTRAL
+                upSectors >= 10 -> FactorImpact.POSITIVE
+                dnSectors >= 10 -> FactorImpact.NEGATIVE
+                else -> FactorImpact.NEUTRAL
+            },
+            normalizedScore = secScore,
+            isAvailable = secAvail,
+            detailNote = "Grouped with Market Breadth to avoid double-counting correlated stock moves."
+        )
+
+        // 11. USD/INR Exchange Rate (rising USD/INR = weaker Rupee = mild negative for Indian market)
+        val usdinr = macroById["USDINR"]
+        list += MarketFactorItem(
+            number = 11, id = "USD_INR",
+            titleEn = "USD / INR Exchange Rate", titleHi = "USD / INR विनिमय दर",
+            groupId = "MACRO_FX_CRUDE",
+            currentValue = usdinr?.price?.let { "₹${fmt2(it)} (${fmtSignedPct(usdinr.changePercent)})" } ?: "DATA NOT AVAILABLE",
+            previousValue = "Stronger INR supports FIIs",
+            direction = directionFromPct(usdinr?.changePercent),
+            dataSource = usdinr?.source ?: "Yahoo Finance FX",
+            lastUpdatedEpochMs = usdinr?.lastUpdatedEpochMs ?: 0L,
+            dataStatus = usdinr?.dataStatus ?: DataStatus.UNAVAILABLE,
+            impact = when {
+                usdinr?.changePercent == null -> FactorImpact.NEUTRAL
+                usdinr.changePercent > 0.25 -> FactorImpact.NEGATIVE
+                usdinr.changePercent < -0.25 -> FactorImpact.POSITIVE
+                else -> FactorImpact.NEUTRAL
+            },
+            normalizedScore = usdinr?.changePercent?.let { (-it / 0.8).coerceIn(-1.0, 1.0) } ?: 0.0,
+            isAvailable = usdinr?.price != null,
+            detailNote = "Rapid Rupee depreciation pressures FII flows while benefiting IT exporters."
+        )
+
+        // 12. Crude Oil (Brent) & US 10Y Yield — sharp spike is negative for India
+        val crude = macroById["BRENT"]
+        val ust10y = macroById["UST10Y"]
+        val crudeDisplay = buildList {
+            crude?.price?.let { add("$${fmt2(it)} (${fmtSignedPct(crude.changePercent)})") }
+            ust10y?.price?.let { add("US10Y ${fmt2(it)}%") }
+        }.joinToString(" | ").ifBlank { "DATA NOT AVAILABLE" }
+        list += MarketFactorItem(
+            number = 12, id = "CRUDE_OIL",
+            titleEn = "Brent Crude Oil & US 10Y Yield", titleHi = "ब्रेंट कच्चा तेल व US 10Y यील्ड",
+            groupId = "MACRO_FX_CRUDE",
+            currentValue = crudeDisplay,
+            previousValue = "India net oil importer & FII rate cue",
+            direction = directionFromPct(crude?.changePercent),
+            dataSource = crude?.source ?: ust10y?.source ?: "Yahoo Finance Commodities",
+            lastUpdatedEpochMs = crude?.lastUpdatedEpochMs ?: ust10y?.lastUpdatedEpochMs ?: 0L,
+            dataStatus = crude?.dataStatus ?: ust10y?.dataStatus ?: DataStatus.UNAVAILABLE,
+            impact = when {
+                crude?.changePercent == null && ust10y?.changePercent == null -> FactorImpact.NEUTRAL
+                (crude?.changePercent ?: 0.0) > 1.2 || (ust10y?.changePercent ?: 0.0) > 2.0 -> FactorImpact.NEGATIVE
+                (crude?.changePercent ?: 0.0) < -1.2 -> FactorImpact.POSITIVE
+                else -> FactorImpact.NEUTRAL
+            },
+            normalizedScore = crude?.changePercent?.let { (-it / 3.0).coerceIn(-1.0, 1.0) } ?: 0.0,
+            isAvailable = crude?.price != null || ust10y?.price != null,
+            detailNote = "Lower crude eases Indian inflation & fiscal deficit; rising US 10Y Treasury yields can pressure EM FII flows."
+        )
+
+        // 13. India & US Economic, Government & Corporate News
+        val newsAvail = officialNews.isNotEmpty()
+        val posNews = officialNews.count { it.quickSentiment == NewsSentiment.POSITIVE }
+        val negNews = officialNews.count { it.quickSentiment == NewsSentiment.NEGATIVE }
+        val newsScore = if (newsAvail) {
+            ((posNews - negNews).toDouble() / (posNews + negNews + 4).toDouble()).coerceIn(-1.0, 1.0)
+        } else 0.0
+        list += MarketFactorItem(
+            number = 13, id = "INDIA_US_NEWS",
+            titleEn = "India & US Govt / Macro News", titleHi = "भारत-अमेरिका नीति व समाचार",
+            groupId = "POLICY_NEWS",
+            currentValue = if (newsAvail) "${officialNews.size} headlines ($posNews+ / $negNews-)" else "DATA NOT AVAILABLE",
+            previousValue = "PIB, RBI, SEBI, Fed, White House",
+            direction = when {
+                !newsAvail -> MovementDirection.UNKNOWN
+                posNews > negNews + 1 -> MovementDirection.UP
+                negNews > posNews + 1 -> MovementDirection.DOWN
+                else -> MovementDirection.FLAT
+            },
+            dataSource = "Official RSS Feeds (PIB/RBI/SEBI/Fed)",
+            lastUpdatedEpochMs = officialNews.firstOrNull()?.publishedEpochMs ?: 0L,
+            dataStatus = if (newsAvail) DataStatus.LIVE else DataStatus.UNAVAILABLE,
+            impact = when {
+                !newsAvail -> FactorImpact.NEUTRAL
+                newsScore > 0.18 -> FactorImpact.POSITIVE
+                newsScore < -0.18 -> FactorImpact.NEGATIVE
+                else -> FactorImpact.NEUTRAL
+            },
+            normalizedScore = newsScore,
+            isAvailable = newsAvail,
+            detailNote = "Verified official & macro headline sentiment balance."
+        )
+
+        // 14. EMA 9, EMA 21, RSI 14, MACD & VWAP (on NIFTY 50)
+        val techAvail = niftyTech.isComplete
+        val techScore = computeTechScore(niftyQuote?.price, niftyTech)
+        list += MarketFactorItem(
+            number = 14, id = "INDEX_TECHNICALS",
+            titleEn = "EMA 9/21, RSI 14, MACD & VWAP", titleHi = "EMA 9/21, RSI 14, MACD व VWAP",
+            groupId = "INDEX_TECHNICALS",
+            currentValue = if (techAvail) {
+                "EMA9 ${fmt0(niftyTech.ema9!!)} / EMA21 ${fmt0(niftyTech.ema21!!)} | RSI ${fmt1(niftyTech.rsi14!!)}"
+            } else "DATA NOT AVAILABLE",
+            previousValue = niftyTech.macdHistogram?.let { "MACD Hist ${fmtSigned(it)}" } ?: "—",
+            direction = when {
+                !techAvail -> MovementDirection.UNKNOWN
+                techScore > 0.2 -> MovementDirection.UP
+                techScore < -0.2 -> MovementDirection.DOWN
+                else -> MovementDirection.FLAT
+            },
+            dataSource = niftyQuote?.source ?: "Yahoo Finance (NSE)",
+            lastUpdatedEpochMs = niftyQuote?.lastUpdatedEpochMs ?: 0L,
+            dataStatus = niftyQuote?.dataStatus ?: DataStatus.UNAVAILABLE,
+            impact = when {
+                !techAvail -> FactorImpact.NEUTRAL
+                techScore > 0.25 -> FactorImpact.POSITIVE
+                techScore < -0.25 -> FactorImpact.NEGATIVE
+                else -> FactorImpact.NEUTRAL
+            },
+            normalizedScore = techScore,
+            isAvailable = techAvail,
+            detailNote = "Composite trend & momentum alignment across EMA, RSI, MACD."
+        )
+
+        // 15. Volume Breakout, Price Action, Support & Resistance
+        val paAvail = niftyQuote?.price != null && niftyLevels.first.isNotEmpty() && niftyLevels.second.isNotEmpty()
+        val paScore = if (paAvail) {
+            val price = niftyQuote!!.price!!
+            val sup = niftyLevels.first.first()
+            val res = niftyLevels.second.first()
+            val span = (res - sup).coerceAtLeast(1.0)
+            val posInRange = ((price - sup) / span).coerceIn(0.0, 1.0)
+            ((posInRange - 0.5) * 1.4).coerceIn(-1.0, 1.0)
+        } else 0.0
+        list += MarketFactorItem(
+            number = 15, id = "PRICE_ACTION_SR",
+            titleEn = "Volume, Price Action, Support & Resistance", titleHi = "वॉल्यूम, प्राइस एक्शन, सपोर्ट व रेजिस्टेंस",
+            groupId = "INDEX_TECHNICALS",
+            currentValue = if (paAvail) {
+                "S1 ${fmt0(niftyLevels.first.first())} | R1 ${fmt0(niftyLevels.second.first())}"
+            } else "DATA NOT AVAILABLE",
+            previousValue = niftyBars.lastOrNull()?.let { "Day H/L ${fmt0(it.high)}/${fmt0(it.low)}" } ?: "—",
+            direction = directionFromPct(niftyQuote?.changePercent),
+            dataSource = niftyQuote?.source ?: "NSE Index Candles",
+            lastUpdatedEpochMs = niftyQuote?.lastUpdatedEpochMs ?: 0L,
+            dataStatus = niftyQuote?.dataStatus ?: DataStatus.UNAVAILABLE,
+            impact = when {
+                !paAvail -> FactorImpact.NEUTRAL
+                paScore > 0.25 -> FactorImpact.POSITIVE
+                paScore < -0.25 -> FactorImpact.NEGATIVE
+                else -> FactorImpact.NEUTRAL
+            },
+            normalizedScore = paScore,
+            isAvailable = paAvail,
+            detailNote = "Grouped with Technicals to prevent double-counting correlated price signals."
+        )
+
+        return list
+    }
+
+    private fun computeCalibratedProbabilities(groupScores: Map<String, Double>): Triple<Int, Int, Int> {
+        var weightedSum = 0.0
+        var totalWeight = 0.0
+        var positiveWeight = 0.0
+        var negativeWeight = 0.0
+
+        for ((groupId, score) in groupScores) {
+            val w = GROUP_WEIGHTS[groupId] ?: 0.1
+            weightedSum += score * w
+            totalWeight += w
+            if (score > 0.12) positiveWeight += w
+            else if (score < -0.12) negativeWeight += w
+        }
+
+        val composite = if (totalWeight > 0.0) (weightedSum / totalWeight).coerceIn(-1.0, 1.0) else 0.0
+        // Measure disagreement across independent groups to boost sideways probability honestly
+        val conflictRatio = if (totalWeight > 0.0) {
+            (minOf(positiveWeight, negativeWeight) * 2.0 / totalWeight).coerceIn(0.0, 1.0)
+        } else 1.0
+
+        val rawSideways = (0.14 + (1.0 - abs(composite)) * 0.28 + conflictRatio * 0.28).coerceIn(0.10, 0.72)
+        val directionalPool = 1.0 - rawSideways
+        val bullShare = ((composite + 1.0) / 2.0).coerceIn(0.08, 0.92)
+
+        val bull = (directionalPool * bullShare * 100.0).roundToInt().coerceIn(5, 85)
+        val bear = (directionalPool * (1.0 - bullShare) * 100.0).roundToInt().coerceIn(5, 85)
+        val sideways = (100 - bull - bear).coerceAtLeast(0)
+        // Rebalance strictly to total == 100
+        val adjustedBull = if (bull + bear + sideways != 100) 100 - bear - sideways else bull
+        return Triple(adjustedBull, bear, sideways)
+    }
+
+    /**
+     * Module 2: Strict AI Trading Decision Engine (BUY CE / BUY PE / WAIT).
+     * Never invents option premiums/strikes. Defaults to WAIT whenever data is delayed/EOD/unavailable,
+     * indicators conflict, market is sideways, volume/breakout is unconfirmed, or R:R < 1.5.
+     */
+    private fun buildTradingDecision(
+        instrument: String,
+        quote: IndexQuote?,
+        bars: List<OhlcvBar>,
+        tech: IndexTechSummary,
+        levels: Pair<List<Double>, List<Double>>,
+        derivatives: DerivativesChainSnapshot?,
+        breadth: MarketBreadthSummary?,
+        bullishProb: Int,
+        bearishProb: Int,
+        isInsufficientData: Boolean,
+        nowEpochMs: Long
+    ): TradingDecisionSignal {
+        val spot = quote?.price
+        val status = quote?.dataStatus ?: DataStatus.UNAVAILABLE
+        val dataTs = quote?.lastUpdatedEpochMs ?: 0L
+        val supports = mutableListOf<String>()
+        val conflicts = mutableListOf<String>()
+
+        if (isInsufficientData || spot == null || !tech.isComplete) {
+            return TradingDecisionSignal(
+                instrument = instrument,
+                spotPrice = spot,
+                action = OptionDecisionAction.WAIT,
+                entryConditions = listOf("Await live spot & full EMA 9/21, RSI 14, MACD confirmation"),
+                entryZoneLow = null, entryZoneHigh = null, stopLoss = null, target1 = null, target2 = null,
+                riskRewardRatio = "—",
+                reasonEn = "WAIT: Required technical or market telemetry is unavailable.",
+                reasonHi = "WAIT: आवश्यक तकनीकी या मार्केट डेटा उपलब्ध नहीं है।",
+                supportingIndicators = emptyList(),
+                conflictingIndicators = listOf("Incomplete/Unavailable real-time feed"),
+                signalTimestampEpochMs = nowEpochMs,
+                dataTimestampEpochMs = dataTs,
+                dataStatus = status,
+                optionChainNote = derivatives?.statusNote ?: "Option chain: DATA NOT AVAILABLE (no premiums invented)."
+            )
+        }
+
+        val emaBull = tech.ema9!! > tech.ema21!!
+        val emaBear = tech.ema9 < tech.ema21
+        val rsiBull = tech.rsi14!! > 55.0
+        val rsiBear = tech.rsi14 < 45.0
+        val macdBull = (tech.macdHistogram ?: 0.0) > 0.0 && (tech.macdLine ?: 0.0) > (tech.macdSignal ?: 0.0)
+        val macdBear = (tech.macdHistogram ?: 0.0) < 0.0 && (tech.macdLine ?: 0.0) < (tech.macdSignal ?: 0.0)
+        val priceBull = (quote.changePercent ?: 0.0) > 0.20 && spot > tech.ema9
+        val priceBear = (quote.changePercent ?: 0.0) < -0.20 && spot < tech.ema9
+        val volConfirmed = (tech.relativeVolume ?: 0.0) >= 1.05 || (breadth != null && breadth.trackedCount > 0 && (breadth.advancingPct >= 60.0 || breadth.decliningPct >= 60.0))
+
+        if (emaBull) supports += "EMA 9 (${fmt0(tech.ema9)}) > EMA 21 (${fmt0(tech.ema21)})"
+        if (emaBear) supports += "EMA 9 (${fmt0(tech.ema9)}) < EMA 21 (${fmt0(tech.ema21)})"
+        if (rsiBull) supports += "RSI 14 Bullish (${fmt1(tech.rsi14)})"
+        if (rsiBear) supports += "RSI 14 Bearish (${fmt1(tech.rsi14)})"
+        if (macdBull) supports += "MACD Positive (${fmtSigned(tech.macdHistogram)})"
+        if (macdBear) supports += "MACD Negative (${fmtSigned(tech.macdHistogram)})"
+
+        // Option chain check (if available)
+        val pcr = derivatives?.pcr
+        if (pcr != null) {
+            if (pcr >= 1.05) supports += "Option PCR Bullish (${fmt2(pcr)})"
+            else if (pcr <= 0.85) supports += "Option PCR Bearish (${fmt2(pcr)})"
+            else conflicts += "Option PCR Neutral (${fmt2(pcr)})"
+        }
+
+        val isFreshLive = MarketSessionEngine.isDataFreshForSignal(status, dataTs, nowEpochMs)
+
+        // Strict guard: NEVER emit active BUY CE/PE on delayed/stale/EOD/unavailable feeds
+        if (status != DataStatus.LIVE) {
+            conflicts += "Data status is ${status.labelEn} (not real-time LIVE tick feed)"
+        } else if (!isFreshLive) {
+            conflicts += "Data timestamp is stale (>15 min old) — waiting for fresh LIVE quote"
+        }
+        if (!volConfirmed) {
+            conflicts += "Volume / Breadth breakout confirmation missing"
+        }
+        if (emaBull && (rsiBear || macdBear)) conflicts += "EMA bullish conflicts with RSI/MACD momentum"
+        if (emaBear && (rsiBull || macdBull)) conflicts += "EMA bearish conflicts with RSI/MACD momentum"
+
+        val atrApprox = bars.takeLast(14).map { it.high - it.low }.takeIf { it.isNotEmpty() }?.average()
+            ?: (spot * 0.008)
+        val slDist = (atrApprox * 0.65).coerceAtLeast(spot * 0.0035)
+
+        val bullishConfirmed = isFreshLive &&
+            emaBull && rsiBull && macdBull && priceBull && volConfirmed &&
+            bullishProb >= 55 && (pcr == null || pcr >= 0.95) && conflicts.isEmpty()
+
+        val bearishConfirmed = isFreshLive &&
+            emaBear && rsiBear && macdBear && priceBear && volConfirmed &&
+            bearishProb >= 55 && (pcr == null || pcr <= 1.05) && conflicts.isEmpty()
+
+        return when {
+            bullishConfirmed -> {
+                val entryLow = spot - slDist * 0.15
+                val entryHigh = spot + slDist * 0.15
+                val sl = (levels.first.firstOrNull()?.takeIf { it < spot && (spot - it) <= slDist * 1.5 } ?: (spot - slDist))
+                val risk = (spot - sl).coerceAtLeast(1.0)
+                val t1 = spot + risk * 1.5
+                val t2 = spot + risk * 2.5
+                TradingDecisionSignal(
+                    instrument = instrument,
+                    spotPrice = spot,
+                    action = OptionDecisionAction.BUY_CE,
+                    entryConditions = listOf(
+                        "Spot holding above EMA 9 (${fmt0(tech.ema9)}) & breakout zone",
+                        "Confirm live ATM/ITM Call spread & liquidity on broker terminal"
+                    ),
+                    entryZoneLow = entryLow,
+                    entryZoneHigh = entryHigh,
+                    stopLoss = sl,
+                    target1 = t1,
+                    target2 = t2,
+                    riskRewardRatio = "1 : 2.0",
+                    reasonEn = "BUY CE (Spot Reference): Bullish EMA 9>21, RSI ${fmt1(tech.rsi14)}, MACD positive, breadth/volume confirmed. Option strike & premium must be verified live on broker.",
+                    reasonHi = "BUY CE (स्पॉट संदर्भ): तेजी का EMA 9>21, RSI ${fmt1(tech.rsi14)}, MACD व वॉल्यूम पुष्टि। ऑप्शन प्रीमियम ब्रोकर पर लाइव जांचें।",
+                    supportingIndicators = supports,
+                    conflictingIndicators = emptyList(),
+                    signalTimestampEpochMs = nowEpochMs,
+                    dataTimestampEpochMs = dataTs,
+                    dataStatus = status,
+                    optionChainNote = derivatives?.statusNote ?: "Spot-based levels only — option premiums & strikes are never fabricated."
+                )
+            }
+
+            bearishConfirmed -> {
+                val entryLow = spot - slDist * 0.15
+                val entryHigh = spot + slDist * 0.15
+                val sl = (levels.second.firstOrNull()?.takeIf { it > spot && (it - spot) <= slDist * 1.5 } ?: (spot + slDist))
+                val risk = (sl - spot).coerceAtLeast(1.0)
+                val t1 = spot - risk * 1.5
+                val t2 = spot - risk * 2.5
+                TradingDecisionSignal(
+                    instrument = instrument,
+                    spotPrice = spot,
+                    action = OptionDecisionAction.BUY_PE,
+                    entryConditions = listOf(
+                        "Spot sustaining below EMA 9 (${fmt0(tech.ema9)}) & breakdown zone",
+                        "Confirm live ATM/ITM Put spread & liquidity on broker terminal"
+                    ),
+                    entryZoneLow = entryLow,
+                    entryZoneHigh = entryHigh,
+                    stopLoss = sl,
+                    target1 = t1,
+                    target2 = t2,
+                    riskRewardRatio = "1 : 2.0",
+                    reasonEn = "BUY PE (Spot Reference): Bearish EMA 9<21, RSI ${fmt1(tech.rsi14)}, MACD negative, breadth/volume confirmed. Option strike & premium must be verified live on broker.",
+                    reasonHi = "BUY PE (स्पॉट संदर्भ): मंदी का EMA 9<21, RSI ${fmt1(tech.rsi14)}, MACD व वॉल्यूम पुष्टि। ऑप्शन प्रीमियम ब्रोकर पर लाइव जांचें।",
+                    supportingIndicators = supports,
+                    conflictingIndicators = emptyList(),
+                    signalTimestampEpochMs = nowEpochMs,
+                    dataTimestampEpochMs = dataTs,
+                    dataStatus = status,
+                    optionChainNote = derivatives?.statusNote ?: "Spot-based levels only — option premiums & strikes are never fabricated."
+                )
+            }
+
+            else -> {
+                val waitReasonEn = buildString {
+                    append("WAIT preferred: ")
+                    if (status != DataStatus.LIVE) {
+                        append("Current feed is ${status.labelEn} (live tick confirmation required for options). ")
+                    }
+                    if (!emaBull && !emaBear) append("EMA trend flat. ")
+                    if (!volConfirmed) append("Volume/breadth breakout unconfirmed. ")
+                    if (conflicts.isEmpty()) append("Full trend + momentum + breakout confluence not yet met.")
+                }.trim()
+                val waitReasonHi = if (status != DataStatus.LIVE) {
+                    "WAIT: वर्तमान डेटा ${status.labelHi} है — ऑप्शन एंट्री के लिए लाइव कन्फर्मेशन और सभी इंडिकेटर का मिलान आवश्यक है।"
+                } else {
+                    "WAIT: इंडिकेटर में स्पष्ट कन्फर्मेशन नहीं है या बाजार साइडवेज़ है।"
+                }
+                TradingDecisionSignal(
+                    instrument = instrument,
+                    spotPrice = spot,
+                    action = OptionDecisionAction.WAIT,
+                    entryConditions = listOf(
+                        "Wait for LIVE tick confirmation + EMA 9/21, RSI, MACD & Volume alignment",
+                        "Key Spot Support: ${levels.first.firstOrNull()?.let { fmt0(it) } ?: "—"} | Resistance: ${levels.second.firstOrNull()?.let { fmt0(it) } ?: "—"}"
+                    ),
+                    entryZoneLow = null,
+                    entryZoneHigh = null,
+                    stopLoss = null,
+                    target1 = null,
+                    target2 = null,
+                    riskRewardRatio = "—",
+                    reasonEn = waitReasonEn,
+                    reasonHi = waitReasonHi,
+                    supportingIndicators = supports,
+                    conflictingIndicators = conflicts.ifEmpty { listOf("Sideways / unconfirmed breakout") },
+                    signalTimestampEpochMs = nowEpochMs,
+                    dataTimestampEpochMs = dataTs,
+                    dataStatus = status,
+                    optionChainNote = derivatives?.statusNote ?: "No option premiums or strikes invented. Connect live broker WebSocket for real-time F&O triggers."
+                )
+            }
+        }
+    }
+
+    internal data class IndexTechSummary(
+        val ema9: Double?,
+        val ema21: Double?,
+        val rsi14: Double?,
+        val macdLine: Double?,
+        val macdSignal: Double?,
+        val macdHistogram: Double?,
+        val relativeVolume: Double?
+    ) {
+        val isComplete: Boolean get() = ema9 != null && ema21 != null && rsi14 != null && macdLine != null
+    }
+
+    internal fun computeIndexTechnicals(quote: IndexQuote?, bars: List<OhlcvBar>): IndexTechSummary {
+        if (bars.size < 35) {
+            return IndexTechSummary(null, null, null, null, null, null, null)
+        }
+        val closes = bars.map { it.close }
+        val ema9 = TechnicalIndicatorEngine.calculateEma(closes, 9)
+        val ema21 = TechnicalIndicatorEngine.calculateEma(closes, 21)
+        val rsi = TechnicalIndicatorEngine.calculateRsi(closes, 14)
+        val macd = TechnicalIndicatorEngine.calculateMacd(closes)
+        val lastVol = bars.lastOrNull()?.volume ?: 0L
+        val rvol = TechnicalIndicatorEngine.calculateRelativeVolume(lastVol, bars.dropLast(1).map { it.volume })
+        return IndexTechSummary(ema9, ema21, rsi, macd?.macd, macd?.signal, macd?.histogram, rvol)
+    }
+
+    fun computeSupportResistanceLevels(bars: List<OhlcvBar>, currentPrice: Double?): Pair<List<Double>, List<Double>> {
+        if (bars.size < 5 || currentPrice == null) return emptyList<Double>() to emptyList()
+        val recent = bars.takeLast(30)
+        val last = recent.last()
+        val pivot = (last.high + last.low + last.close) / 3.0
+        val r1 = 2.0 * pivot - last.low
+        val s1 = 2.0 * pivot - last.high
+        val swingHigh = recent.maxOf { it.high }
+        val swingLow = recent.minOf { it.low }
+
+        val supports = listOf(s1, swingLow, pivot)
+            .filter { it < currentPrice }
+            .distinctBy { it.roundToInt() }
+            .sortedDescending()
+            .take(3)
+            .ifEmpty { listOf(swingLow) }
+
+        val resistances = listOf(r1, swingHigh, pivot)
+            .filter { it > currentPrice }
+            .distinctBy { it.roundToInt() }
+            .sorted()
+            .take(3)
+            .ifEmpty { listOf(swingHigh) }
+
+        return supports to resistances
+    }
+
+    private fun computeTechScore(price: Double?, tech: IndexTechSummary): Double {
+        if (!tech.isComplete || price == null) return 0.0
+        var score = 0.0
+        if (tech.ema9!! > tech.ema21!!) score += 0.35 else score -= 0.35
+        if (price > tech.ema9) score += 0.15 else score -= 0.15
+        score += when {
+            tech.rsi14!! >= 60.0 -> 0.25
+            tech.rsi14 <= 40.0 -> -0.25
+            tech.rsi14 >= 53.0 -> 0.12
+            tech.rsi14 <= 47.0 -> -0.12
+            else -> 0.0
+        }
+        score += if ((tech.macdHistogram ?: 0.0) > 0.0) 0.25 else -0.25
+        return score.coerceIn(-1.0, 1.0)
+    }
+
+    private fun buildIndexOutlook(
+        name: String,
+        quote: IndexQuote?,
+        tech: IndexTechSummary,
+        deriv: DerivativesChainSnapshot?
+    ): String {
+        val price = quote?.price ?: return "$name: DATA NOT AVAILABLE"
+        val pct = quote.changePercent ?: 0.0
+        val trend = when {
+            tech.ema9 != null && tech.ema21 != null && tech.ema9 > tech.ema21 && (tech.rsi14 ?: 50.0) > 52 -> "Constructive / Bullish Structure"
+            tech.ema9 != null && tech.ema21 != null && tech.ema9 < tech.ema21 && (tech.rsi14 ?: 50.0) < 48 -> "Weak / Bearish Pressure"
+            else -> "Neutral / Rangebound"
+        }
+        val pcrTxt = deriv?.pcr?.let { " • PCR ${fmt2(it)}" } ?: ""
+        return "${fmt0(price)} (${fmtSignedPct(pct)}) — $trend$pcrTxt"
+    }
+
+    private fun directionFromPct(pct: Double?): MovementDirection = when {
+        pct == null -> MovementDirection.UNKNOWN
+        pct > 0.05 -> MovementDirection.UP
+        pct < -0.05 -> MovementDirection.DOWN
+        else -> MovementDirection.FLAT
+    }
+
+    private fun impactFromPct(pct: Double?, threshold: Double): FactorImpact = when {
+        pct == null -> FactorImpact.NEUTRAL
+        pct >= threshold -> FactorImpact.POSITIVE
+        pct <= -threshold -> FactorImpact.NEGATIVE
+        else -> FactorImpact.NEUTRAL
+    }
+
+    private fun formatIstNow(epochMs: Long): String {
+        val fmt = SimpleDateFormat("dd MMM yyyy, hh:mm a 'IST'", Locale.US)
+        fmt.timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+        return fmt.format(Date(epochMs))
+    }
+
+    private fun fmt0(v: Double) = String.format(Locale.US, "%,.0f", v)
+    private fun fmt1(v: Double) = String.format(Locale.US, "%.1f", v)
+    private fun fmt2(v: Double) = String.format(Locale.US, "%,.2f", v)
+    private fun fmtSigned(v: Double?) = if (v == null) "—" else String.format(Locale.US, "%+,.2f", v)
+    private fun fmtSignedPct(v: Double?) = if (v == null) "—" else String.format(Locale.US, "%+.2f%%", v)
+}

@@ -1,0 +1,6 @@
+{
+  "name": "GlobalMarket IQ",
+  "description": "GLOBALMARKET IQ (Think • Analyse • Trade Smart) — India-US market intelligence & intraday trading assistant with 15-factor AI Decision Maker, 3-stage Trade Confirmation Engine, Live Options Chain, Breakout Scanner, Sector Rotation, Stop Loss Calculator, Economic Calendar, Trading Journal, Smart Alerts, Command Center, and Walk-Forward Backtesting.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
