@@ -217,5 +217,14 @@ data class DailyMarketReport(
     val intradayPlaybook: String,
     val swingPlaybook: String,
     val riskWarnings: List<String>,
-    val language: AppLanguage
+    val language: AppLanguage,
+    val reportType: DailyReportType = DailyReportType.INTRADAY,
+    val generatedAtIst: String = "",
+    val dataSources: List<String> = emptyList(),
+    val missingDataWarnings: List<String> = emptyList(),
+    val bullishProb: Int? = null,
+    val bearishProb: Int? = null,
+    val sidewaysProb: Int? = null,
+    val supportResistanceSummary: String = "",
+    val generatedByLabel: String = "Gemini 3.8 Flash (Firebase AI Logic)"
 )

@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -72,7 +73,8 @@ fun StockScannerScreen(
     state: TerminalUiState,
     onSelectFilter: (StockFilterType) -> Unit,
     onSearchQueryChange: (String) -> Unit,
-    onAddToWatchlist: (StockQuote) -> Unit
+    onAddToWatchlist: (StockQuote) -> Unit,
+    onOpenStockAnalysis: (String) -> Unit = {}
 ) {
     val isHindi = state.language == AppLanguage.HI
     var modeTab by remember { mutableIntStateOf(0) } // 0 = Stock Technicals Scanner, 1 = Intraday Signals Desk
@@ -194,7 +196,12 @@ fun StockScannerScreen(
                 }
             } else {
                 items(filteredStocks, key = { it.symbol }) { stock ->
-                    FullStockTechnicalCard(stock = stock, isHindi = isHindi, onAdd = { onAddToWatchlist(stock) })
+                    FullStockTechnicalCard(
+                        stock = stock,
+                        isHindi = isHindi,
+                        onClick = { onOpenStockAnalysis(stock.symbol) },
+                        onAdd = { onAddToWatchlist(stock) }
+                    )
                 }
             }
         } else {
@@ -226,7 +233,11 @@ fun StockScannerScreen(
                 }
             } else {
                 items(filteredSignals, key = { it.symbol }) { sig ->
-                    IntradaySignalCompactCard(signal = sig, isHindi = isHindi)
+                    IntradaySignalCompactCard(
+                        signal = sig,
+                        isHindi = isHindi,
+                        onClick = { onOpenStockAnalysis(sig.symbol) }
+                    )
                 }
             }
         }
@@ -237,6 +248,7 @@ fun StockScannerScreen(
 private fun FullStockTechnicalCard(
     stock: StockQuote,
     isHindi: Boolean,
+    onClick: () -> Unit = {},
     onAdd: () -> Unit
 ) {
     val isUp = stock.changePercent >= 0
@@ -247,7 +259,9 @@ private fun FullStockTechnicalCard(
         colors = CardDefaults.cardColors(containerColor = CarbonSurface),
         border = BorderStroke(1.dp, HairlineBorder),
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(

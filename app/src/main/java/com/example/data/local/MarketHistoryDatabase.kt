@@ -65,6 +65,47 @@ data class NewsImpactHistoryEntity(
     val savedAtEpochMs: Long
 )
 
+@Entity(tableName = "fii_dii_history")
+data class FiiDiiHistoryEntity(
+    @PrimaryKey val dateStr: String,
+    val fiiBuyCrore: Double?,
+    val fiiSellCrore: Double?,
+    val fiiNetCrore: Double?,
+    val diiBuyCrore: Double?,
+    val diiSellCrore: Double?,
+    val diiNetCrore: Double?,
+    val dataStatus: String,
+    val source: String,
+    val recordedAtEpochMs: Long
+)
+
+@Entity(tableName = "daily_report_history")
+data class DailyReportHistoryEntity(
+    @PrimaryKey val id: String,
+    val reportDate: String,
+    val reportType: String,
+    val title: String,
+    val overallSentiment: String,
+    val confidenceScore: Int,
+    val executiveSummary: String,
+    val policyHighlightsJoined: String,
+    val affectedSectorsJoined: String,
+    val watchStocksJoined: String,
+    val intradayPlaybook: String,
+    val swingPlaybook: String,
+    val riskWarningsJoined: String,
+    val generatedAtIst: String,
+    val dataSourcesJoined: String,
+    val missingDataWarningsJoined: String,
+    val bullishProb: Int?,
+    val bearishProb: Int?,
+    val sidewaysProb: Int?,
+    val supportResistanceSummary: String,
+    val generatedByLabel: String,
+    val languageCode: String,
+    val savedAtEpochMs: Long
+)
+
 @Dao
 interface MarketHistoryDao {
 
@@ -76,6 +117,12 @@ interface MarketHistoryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertNewsImpact(record: NewsImpactHistoryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFiiDiiHistory(entry: FiiDiiHistoryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDailyReportHistory(entry: DailyReportHistoryEntity)
 
     @Query("SELECT * FROM breadth_snapshots WHERE universeId = :universeId AND dateStr = :dateStr ORDER BY timestampEpochMs ASC")
     fun observeBreadthForDate(universeId: String, dateStr: String): Flow<List<BreadthSnapshotEntity>>
@@ -100,15 +147,23 @@ interface MarketHistoryDao {
 
     @Query("SELECT * FROM news_impact_history ORDER BY savedAtEpochMs DESC LIMIT 100")
     fun observeNewsImpactHistory(): Flow<List<NewsImpactHistoryEntity>>
+
+    @Query("SELECT * FROM fii_dii_history ORDER BY recordedAtEpochMs DESC LIMIT 30")
+    fun observeFiiDiiHistory(): Flow<List<FiiDiiHistoryEntity>>
+
+    @Query("SELECT * FROM daily_report_history ORDER BY savedAtEpochMs DESC LIMIT 40")
+    fun observeDailyReportHistory(): Flow<List<DailyReportHistoryEntity>>
 }
 
 @Database(
     entities = [
         BreadthSnapshotEntity::class,
         SectorSnapshotEntity::class,
-        NewsImpactHistoryEntity::class
+        NewsImpactHistoryEntity::class,
+        FiiDiiHistoryEntity::class,
+        DailyReportHistoryEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class MarketHistoryDatabase : RoomDatabase() {

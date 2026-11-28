@@ -1,0 +1,269 @@
+package com.example.domain.model
+
+import com.example.domain.engine.OhlcvBar
+
+enum class FactorImpact(val labelEn: String, val labelHi: String) {
+    POSITIVE("Positive", "सकारात्मक"),
+    NEGATIVE("Negative", "नकारात्मक"),
+    NEUTRAL("Neutral", "तटस्थ")
+}
+
+enum class MovementDirection(val symbol: String, val labelEn: String) {
+    UP("▲", "Rising"),
+    DOWN("▼", "Falling"),
+    FLAT("▬", "Flat"),
+    UNKNOWN("—", "Unavailable")
+}
+
+/**
+ * Single factor row inside the 15-factor AI Market Decision Maker.
+ * Tracks correlation group so correlated indicators are not double-counted.
+ */
+data class MarketFactorItem(
+    val number: Int,
+    val id: String,
+    val titleEn: String,
+    val titleHi: String,
+    val groupId: String,
+    val currentValue: String,
+    val previousValue: String,
+    val direction: MovementDirection,
+    val dataSource: String,
+    val lastUpdatedEpochMs: Long,
+    val dataStatus: DataStatus,
+    val impact: FactorImpact,
+    val normalizedScore: Double, // -1.0 (strongly bearish) .. +1.0 (strongly bullish)
+    val isAvailable: Boolean,
+    val detailNote: String
+)
+
+enum class OptionDecisionAction(val labelEn: String, val labelHi: String) {
+    BUY_CE("BUY CE", "BUY CE (कॉल)"),
+    BUY_PE("BUY PE", "BUY PE (पुट)"),
+    WAIT("WAIT", "WAIT (प्रतीक्षा)")
+}
+
+data class TradingDecisionSignal(
+    val instrument: String, // NIFTY 50, BANK NIFTY, SENSEX
+    val spotPrice: Double?,
+    val action: OptionDecisionAction,
+    val entryConditions: List<String>,
+    val entryZoneLow: Double?,
+    val entryZoneHigh: Double?,
+    val stopLoss: Double?,
+    val target1: Double?,
+    val target2: Double?,
+    val riskRewardRatio: String,
+    val reasonEn: String,
+    val reasonHi: String,
+    val supportingIndicators: List<String>,
+    val conflictingIndicators: List<String>,
+    val signalTimestampEpochMs: Long,
+    val dataTimestampEpochMs: Long,
+    val dataStatus: DataStatus,
+    val optionChainNote: String
+)
+
+data class DerivativesChainSnapshot(
+    val indexName: String, // NIFTY or BANKNIFTY
+    val futuresOi: Long?,
+    val futuresOiChangePct: Double?,
+    val pcr: Double?,
+    val maxPainStrike: Double?,
+    val highestCallOiStrike: Double?,
+    val highestPutOiStrike: Double?,
+    val callWritingChange: Long?,
+    val putWritingChange: Long?,
+    val dataStatus: DataStatus,
+    val source: String,
+    val lastUpdatedEpochMs: Long,
+    val statusNote: String
+)
+
+data class MarketDecisionSnapshot(
+    val isInsufficientData: Boolean,
+    val availableGroupCount: Int,
+    val totalGroupCount: Int,
+    val bullishProbability: Int, // 0..100, always sums to 100 with bearish + sideways when not insufficient
+    val bearishProbability: Int,
+    val sidewaysProbability: Int,
+    val overallSentimentEn: String,
+    val overallSentimentHi: String,
+    val expectedNiftyOpeningBias: String,
+    val intradayMarketDirection: String,
+    val bankNiftyOutlook: String,
+    val sensexOutlook: String,
+    val strongestThreeSectors: List<SectorMetrics>,
+    val weakestThreeSectors: List<SectorMetrics>,
+    val niftySupports: List<Double>,
+    val niftyResistances: List<Double>,
+    val sensexSupports: List<Double>,
+    val sensexResistances: List<Double>,
+    val bullishReasons: List<String>,
+    val bearishReasons: List<String>,
+    val conflictingIndicators: List<String>,
+    val marketRisks: List<String>,
+    val factors: List<MarketFactorItem>,
+    val tradingDecisions: List<TradingDecisionSignal>,
+    val missingDataWarnings: List<String>,
+    val generatedAtIst: String,
+    val lastUpdatedEpochMs: Long
+)
+
+enum class IndexListCategory(
+    val id: String,
+    val titleEn: String,
+    val titleHi: String,
+    val indexSymbol: String,
+    val officialCount: Int
+) {
+    NIFTY_50("NIFTY_50", "NIFTY 50", "निफ्टी 50", "^NSEI", 50),
+    SENSEX_30("SENSEX_30", "SENSEX 30", "सेंसेक्स 30", "^BSESN", 30),
+    BANK_NIFTY("BANK_NIFTY", "NIFTY BANK", "निफ्टी बैंक", "^NSEBANK", 12),
+    NIFTY_NEXT_50("NIFTY_NEXT_50", "NIFTY NEXT 50", "निफ्टी नेक्स्ट 50", "^NSMIDCP", 50),
+    NIFTY_MIDCAP_100("NIFTY_MIDCAP_100", "NIFTY MIDCAP 100", "निफ्टी मिडकैप 100", "^CNXMID", 100),
+    NIFTY_IT("NIFTY_IT", "NIFTY IT", "निफ्टी आईटी", "^CNXIT", 10)
+}
+
+enum class StockSortOption(val labelEn: String, val labelHi: String) {
+    PCT_DESC("Top Gainers (%)", "टॉप बढ़त (%)"),
+    PCT_ASC("Top Losers (%)", "टॉप गिरावट (%)"),
+    VOLUME_DESC("Highest Volume", "अधिकतम वॉल्यूम"),
+    NAME_ASC("A-Z Symbol", "A-Z नाम")
+}
+
+enum class ChartTimeframe(
+    val id: String,
+    val label: String,
+    val yahooRange: String,
+    val yahooInterval: String,
+    val holdingPeriodEn: String
+) {
+    M5("5m", "5 Min", "5d", "5m", "Intraday Scalp (15m–90m)"),
+    M15("15m", "15 Min", "1mo", "15m", "Intraday Session (1–4 hrs)"),
+    H1("1h", "1 Hour", "3mo", "60m", "Short Swing (1–3 days)"),
+    D1("1d", "Daily", "1y", "1d", "Positional Swing (1–3 weeks)")
+}
+
+enum class StockRecommendation(val labelEn: String, val labelHi: String) {
+    BUY_BULLISH("BUY – BULLISH CONFIRMATION", "BUY – तेजी की पुष्टि"),
+    SELL_BEARISH("SELL – BEARISH CONFIRMATION", "SELL – मंदी की पुष्टि"),
+    WAIT("WAIT – NO CLEAR CONFIRMATION", "WAIT – स्पष्ट पुष्टि नहीं")
+}
+
+data class StockDeepAnalysis(
+    val symbol: String,
+    val shortSymbol: String,
+    val name: String,
+    val sectorName: String,
+    val timeframe: ChartTimeframe,
+    val currentPrice: Double,
+    val previousClose: Double,
+    val change: Double,
+    val changePercent: Double,
+    val dayHigh: Double,
+    val dayLow: Double,
+    val volume: Long,
+    val avgVolume20: Long?,
+    val relativeVolume: Double?,
+    val isVolumeBreakout: Boolean,
+    val bars: List<OhlcvBar>,
+    val ema9Series: List<Double>,
+    val ema21Series: List<Double>,
+    val ema9: Double?,
+    val ema21: Double?,
+    val rsi14: Double?,
+    val macdLine: Double?,
+    val macdSignal: Double?,
+    val macdHistogram: Double?,
+    val vwap: Double?,
+    val supports: List<Double>,
+    val resistances: List<Double>,
+    val breakoutLevel: Double?,
+    val breakdownLevel: Double?,
+    val priceActionSummary: String,
+    val deliveryDataNote: String,
+    val fiiDiiStockNote: String,
+    val relatedNews: List<OfficialNewsItem>,
+    val recommendation: StockRecommendation,
+    val reasons: List<String>,
+    val conflictingSignals: List<String>,
+    val entryZoneLow: Double?,
+    val entryZoneHigh: Double?,
+    val stopLoss: Double?,
+    val target1: Double?,
+    val target2: Double?,
+    val riskRewardRatio: String,
+    val suggestedHoldingPeriod: String,
+    val setupExplanation: String,
+    val aiNarrativeExplanation: String? = null,
+    val signalTimestampEpochMs: Long,
+    val dataTimestampEpochMs: Long,
+    val dataStatus: DataStatus,
+    val source: String
+)
+
+enum class FiiDiiPeriod(val labelEn: String, val labelHi: String, val days: Int) {
+    DAILY("Daily", "दैनिक", 1),
+    WEEKLY("Weekly (5D)", "साप्ताहिक", 5),
+    MONTHLY("Monthly (22D)", "मासिक", 22)
+}
+
+data class FiiDiiHistoryPoint(
+    val dateStr: String,
+    val fiiBuyCrore: Double?,
+    val fiiSellCrore: Double?,
+    val fiiNetCrore: Double?,
+    val diiBuyCrore: Double?,
+    val diiSellCrore: Double?,
+    val diiNetCrore: Double?,
+    val dataStatus: DataStatus
+)
+
+data class FiiDiiDerivativesData(
+    val indexFuturesLong: Long?,
+    val indexFuturesShort: Long?,
+    val fiiOptionsSummary: String,
+    val dataStatus: DataStatus,
+    val source: String,
+    val statusNote: String
+)
+
+data class FiiDiiAiInterpretation(
+    val fiiStance: String,
+    val diiStance: String,
+    val institutionalSentiment: String,
+    val indexImpactSummary: String,
+    val generatedByLabel: String,
+    val generatedAtIst: String
+)
+
+enum class DailyReportType(val id: String, val labelEn: String, val labelHi: String, val scheduleHint: String) {
+    PRE_MARKET("PRE_MARKET", "Pre-Market Report", "प्री-मार्केट रिपोर्ट", "Before 9:00 AM IST"),
+    INTRADAY("INTRADAY", "Intraday Report", "इंट्राडे रिपोर्ट", "Every 30 min (9:15–15:30 IST)"),
+    CLOSING("CLOSING", "Closing Report", "क्लोजिंग रिपोर्ट", "After 3:30 PM IST")
+}
+
+data class BacktestValidationResult(
+    val instrument: String,
+    val testedStartDate: String,
+    val testedEndDate: String,
+    val totalObservations: Int,
+    val hasSufficientValidationData: Boolean,
+    val overallPredictionAccuracyPct: Double?,
+    val bullishAccuracyPct: Double?,
+    val bearishAccuracyPct: Double?,
+    val sidewaysAccuracyPct: Double?,
+    val buyCeSignalsCount: Int,
+    val buyCeWinRatePct: Double?,
+    val buyPeSignalsCount: Int,
+    val buyPeWinRatePct: Double?,
+    val waitFrequencyPct: Double,
+    val historicalWinRatePct: Double?,
+    val averageRiskReward: Double?,
+    val maxDrawdownPct: Double?,
+    val netReturnAfterCostsPct: Double?,
+    val estimatedCostPerTradePct: Double,
+    val methodologyNote: String,
+    val disclaimer: String
+)

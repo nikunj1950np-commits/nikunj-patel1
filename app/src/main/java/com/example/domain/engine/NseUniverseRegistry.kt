@@ -1,7 +1,9 @@
 package com.example.domain.engine
 
+import com.example.domain.model.IndexListCategory
 import com.example.domain.model.MarketUniverse
 import com.example.domain.model.NseSector
+import java.util.concurrent.ConcurrentHashMap
 
 data class StockMeta(
     val symbol: String,
@@ -47,7 +49,12 @@ object NseUniverseRegistry {
     )
 
     private val SENSEX_N50 = N50_100_200_500 + MarketUniverse.SENSEX_30
-    private val N100_200_500 = setOf(MarketUniverse.NIFTY_100, MarketUniverse.NIFTY_200, MarketUniverse.NIFTY_500)
+    private val N100_200_500 = setOf(
+        MarketUniverse.NIFTY_NEXT_50,
+        MarketUniverse.NIFTY_100,
+        MarketUniverse.NIFTY_200,
+        MarketUniverse.NIFTY_500
+    )
     private val MID_200_500 = setOf(MarketUniverse.NIFTY_MIDCAP_100, MarketUniverse.NIFTY_200, MarketUniverse.NIFTY_500)
     private val SMALL_500 = setOf(MarketUniverse.NIFTY_SMALLCAP_100, MarketUniverse.NIFTY_500)
 
@@ -177,9 +184,35 @@ object NseUniverseRegistry {
 
     val bySymbol: Map<String, StockMeta> = allStocks.associateBy { it.symbol }
 
+    // Runtime official constituent overrides refreshed automatically when NSE index API is reachable
+    private val dynamicConstituentOverrides = ConcurrentHashMap<IndexListCategory, List<String>>()
+
+    fun updateDynamicConstituents(category: IndexListCategory, nseShortSymbols: List<String>) {
+        val cleaned = nseShortSymbols
+            .map { it.trim().uppercase() }
+            .filter { it.isNotEmpty() && !it.startsWith("NIFTY") && !it.startsWith("SENSEX") }
+            .map { if (it.endsWith(".NS")) it else "$it.NS" }
+            .distinct()
+        if (cleaned.size >= 8) {
+            dynamicConstituentOverrides[category] = cleaned
+        }
+    }
+
     fun symbolsForUniverse(universe: MarketUniverse): List<String> =
         allStocks.filter { universe in it.universes }.map { it.symbol }.distinct()
 
     fun symbolsForSector(sector: NseSector): List<String> =
         allStocks.filter { sector in it.sectors }.map { it.symbol }.distinct()
+
+    fun symbolsForIndexCategory(category: IndexListCategory): List<String> {
+        dynamicConstituentOverrides[category]?.let { if (it.isNotEmpty()) return it }
+        return when (category) {
+            IndexListCategory.NIFTY_50 -> symbolsForUniverse(MarketUniverse.NIFTY_50)
+            IndexListCategory.SENSEX_30 -> symbolsForUniverse(MarketUniverse.SENSEX_30)
+            IndexListCategory.BANK_NIFTY -> symbolsForUniverse(MarketUniverse.BANK_NIFTY)
+            IndexListCategory.NIFTY_NEXT_50 -> symbolsForUniverse(MarketUniverse.NIFTY_NEXT_50)
+            IndexListCategory.NIFTY_MIDCAP_100 -> symbolsForUniverse(MarketUniverse.NIFTY_MIDCAP_100)
+            IndexListCategory.NIFTY_IT -> symbolsForSector(NseSector.NIFTY_IT)
+        }
+    }
 }

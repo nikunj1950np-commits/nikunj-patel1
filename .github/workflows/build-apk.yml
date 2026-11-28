@@ -34,8 +34,8 @@ jobs:
           if [ -n "$GOOGLE_SERVICES_JSON_SECRET" ]; then
             printf '%s' "$GOOGLE_SERVICES_JSON_SECRET" > app/google-services.json
             echo "Using app/google-services.json from GitHub Secret."
-          elif [ ! -f app/google-services.json ]; then
-            echo "app/google-services.json was excluded from GitHub sync; generating CI placeholder so APK compiles cleanly."
+          elif [ ! -f app/google-services.json ] || ! grep -q '"client_type"[[:space:]]*:[[:space:]]*3' app/google-services.json; then
+            echo "app/google-services.json is missing or sanitized without OAuth client_type 3; generating CI placeholder so default_web_client_id resolves cleanly."
             cat <<'EOF' > app/google-services.json
           {
             "project_info": {
@@ -100,7 +100,7 @@ jobs:
           fi
 
       - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx4g -Djava.awt.headless=true -Dfile.encoding=UTF-8"
+        run: gradle :app:assembleDebug --no-build-cache --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx4g -Djava.awt.headless=true -Dfile.encoding=UTF-8"
 
       - name: Upload India-US Watch APK
         uses: actions/upload-artifact@v4

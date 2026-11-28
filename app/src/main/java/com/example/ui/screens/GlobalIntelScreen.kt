@@ -65,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.NewsImpactHistoryEntity
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.DailyMarketReport
+import com.example.domain.model.DailyReportType
 import com.example.domain.model.FiiDiiFlowData
 import com.example.domain.model.NewsCountry
 import com.example.domain.model.NewsImpactAnalysis
@@ -102,9 +103,13 @@ fun GlobalIntelScreen(
     onAnalyzeNews: (OfficialNewsItem) -> Unit,
     onClearNewsAnalysis: () -> Unit,
     onSaveNewsAnalysis: (NewsImpactAnalysis) -> Unit,
-    onGenerateDailyReport: () -> Unit,
+    onGenerateDailyReport: (DailyReportType) -> Unit,
     onSaveDailyReport: (DailyMarketReport) -> Unit,
-    onOpenUrl: (String) -> Unit
+    onOpenUrl: (String) -> Unit,
+    dailyReportHistory: List<DailyMarketReport> = emptyList(),
+    onSelectReportType: (DailyReportType) -> Unit = {},
+    onOpenSavedLocalReport: (DailyMarketReport) -> Unit = {},
+    onOpenFiiDiiDashboard: () -> Unit = {}
 ) {
     val isHindi = state.language == AppLanguage.HI
     var showHistoryArchive by remember { mutableStateOf(false) }
@@ -161,22 +166,27 @@ fun GlobalIntelScreen(
             )
         }
 
-        // Daily AI Market Intelligence Report Card
+        // Daily AI Market Intelligence Report Card (Pre-Market, Intraday 30m, Closing + Local History)
         item {
             DailyAiReportCard(
                 reportState = state.dailyReportState,
+                selectedType = state.selectedReportType,
+                reportHistory = dailyReportHistory,
                 isHindi = isHindi,
-                onGenerate = onGenerateDailyReport,
-                onSave = onSaveDailyReport
+                onSelectType = onSelectReportType,
+                onGenerate = { onGenerateDailyReport(state.selectedReportType) },
+                onSave = onSaveDailyReport,
+                onOpenPrevious = onOpenSavedLocalReport
             )
         }
 
-        // FII / DII Activity Monitoring Card
+        // FII / DII Activity Monitoring Card + Full Dashboard Launcher
         item {
             FiiDiiActivityCard(
                 flow = state.fiiDiiFlow,
                 isHindi = isHindi,
-                onVerifyNse = { onOpenUrl("https://www.nseindia.com/reports/fii-dii") }
+                onVerifyNse = { onOpenUrl("https://www.nseindia.com/reports/fii-dii") },
+                onOpenDashboard = onOpenFiiDiiDashboard
             )
         }
 
@@ -565,10 +575,16 @@ fun GlobalIntelScreen(
 @Composable
 private fun DailyAiReportCard(
     reportState: AsyncPanelState<DailyMarketReport>,
+    selectedType: DailyReportType,
+    reportHistory: List<DailyMarketReport>,
     isHindi: Boolean,
+    onSelectType: (DailyReportType) -> Unit,
     onGenerate: () -> Unit,
-    onSave: (DailyMarketReport) -> Unit
+    onSave: (DailyMarketReport) -> Unit,
+    onOpenPrevious: (DailyMarketReport) -> Unit
 ) {
+    var showPreviousReports by remember { mutableStateOf(false) }
+
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateCard),
         border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.55f)),
@@ -581,7 +597,7 @@ private fun DailyAiReportCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = TelemetryCyan, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
@@ -605,13 +621,41 @@ private fun DailyAiReportCard(
                 }
             }
 
+            // Pre-Market / Intraday (30m) / Closing Report Type Chips
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(DailyReportType.entries) { type ->
+                    FilterChip(
+                        selected = type == selectedType,
+                        onClick = { onSelectType(type) },
+                        label = {
+                            Text(
+                                text = if (isHindi) type.labelHi else type.labelEn,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TelemetryCyanBg,
+                            selectedLabelColor = TelemetryCyan,
+                            containerColor = CarbonSurface
+                        ),
+                        modifier = Modifier.testTag("report_type_${type.id}")
+                    )
+                }
+            }
+
+            Text(
+                text = "Schedule: ${selectedType.scheduleHint} • Auto-saves to device history",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
             when (reportState) {
                 is AsyncPanelState.Idle -> {
                     Text(
                         text = if (isHindi) {
-                            "निफ्टी ब्रेड्थ, सेक्टर रोटेशन, DXY/USDINR/क्रूड और ताज़ा भारत-अमेरिका नीतिगत खबरों का एकीकृत Gemini AI ब्रीफिंग प्राप्त करें।"
+                            "US/एशियाई बाजार, GIFT NIFTY, India VIX, FII/DII, F&O, ब्रेड्थ, सेक्टर, क्रूड, गोल्ड/सिल्वर, USD/INR और ताज़ा नीतिगत खबरों का एकीकृत ब्रीफिंग प्राप्त करें।"
                         } else {
-                            "Synthesize Nifty breadth, sector rotation, DXY/USDINR/Crude, and official India-US policy headlines into an institutional daily trader briefing."
+                            "Covers US & Asian markets, GIFT NIFTY, India VIX, FII/DII, F&O, breadth, sectors, Crude, Gold & Silver, USD/INR, RBI/govt/corporate news, S&R, and direction probabilities."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -622,7 +666,7 @@ private fun DailyAiReportCard(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = TelemetryCyan)
                         Text(
-                            text = if (isHindi) "Gemini 3.8 Flash दैनिक रिपोर्ट तैयार कर रहा है..." else "Synthesizing live breadth & India-US policy briefing...",
+                            text = if (isHindi) "${selectedType.labelHi} तैयार हो रही है..." else "Generating ${selectedType.labelEn} from live telemetry...",
                             style = MaterialTheme.typography.bodySmall,
                             color = TelemetryCyan
                         )
@@ -646,13 +690,37 @@ private fun DailyAiReportCard(
                     ) {
                         SentimentPill(r.overallSentiment, isHindi)
                         Text(
-                            text = "${r.reportDate} • Conf ${r.confidenceScore}%",
+                            text = r.generatedAtIst.ifBlank { r.reportDate },
                             style = MaterialTheme.typography.labelSmall,
                             color = TelemetryCyan
                         )
                     }
                     Text(text = r.title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground)
+
+                    if (r.bullishProb != null && r.bearishProb != null && r.sidewaysProb != null) {
+                        Surface(color = CarbonSurface, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Bullish ${r.bullishProb}%", style = MaterialTheme.typography.labelSmall, color = BullishEmerald, fontWeight = FontWeight.Bold)
+                                Text("Sideways ${r.sidewaysProb}%", style = MaterialTheme.typography.labelSmall, color = SaffronAmber, fontWeight = FontWeight.Bold)
+                                Text("Bearish ${r.bearishProb}%", style = MaterialTheme.typography.labelSmall, color = BearishCrimson, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+
                     Text(text = r.executiveSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+
+                    if (r.supportResistanceSummary.isNotBlank()) {
+                        Text(
+                            text = "Key S/R: ${r.supportResistanceSummary}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TelemetryCyan
+                        )
+                    }
                     if (r.indiaUsPolicyHighlights.isNotEmpty()) {
                         Text(
                             text = r.indiaUsPolicyHighlights.joinToString("\n") { "• $it" },
@@ -670,6 +738,25 @@ private fun DailyAiReportCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = TelemetryCyan
                     )
+                    if (r.missingDataWarnings.isNotEmpty()) {
+                        Text(
+                            text = "Data Warnings: ${r.missingDataWarnings.take(2).joinToString(" | ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SaffronAmber
+                        )
+                    }
+                    if (r.dataSources.isNotEmpty()) {
+                        Text(
+                            text = "Sources: ${r.dataSources.joinToString(" • ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = "Engine: ${r.generatedByLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     OutlinedButton(
                         onClick = { onSave(r) },
                         modifier = Modifier
@@ -682,6 +769,61 @@ private fun DailyAiReportCard(
                     }
                 }
             }
+
+            // Local Previous Reports History Viewer
+            if (reportHistory.isNotEmpty()) {
+                HorizontalDivider(color = HairlineBorder)
+                TextButton(
+                    onClick = { showPreviousReports = !showPreviousReports },
+                    contentPadding = PaddingValues(0.dp),
+                    modifier = Modifier.testTag("toggle_previous_reports_btn")
+                ) {
+                    Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(15.dp), tint = TelemetryCyan)
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = if (showPreviousReports) "Hide Previous Reports (${reportHistory.size})" else "View Previous Reports (${reportHistory.size})",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = TelemetryCyan
+                    )
+                }
+                if (showPreviousReports) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        reportHistory.take(8).forEach { saved ->
+                            Surface(
+                                color = CarbonSurface,
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                onClick = { onOpenPrevious(saved) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${saved.reportType.labelEn} • ${saved.generatedAtIst.ifBlank { saved.reportDate }}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = TelemetryCyan
+                                        )
+                                        Text(
+                                            text = saved.title,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    SentimentPill(saved.overallSentiment, isHindi)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -690,7 +832,8 @@ private fun DailyAiReportCard(
 private fun FiiDiiActivityCard(
     flow: FiiDiiFlowData?,
     isHindi: Boolean,
-    onVerifyNse: () -> Unit
+    onVerifyNse: () -> Unit,
+    onOpenDashboard: () -> Unit
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = CarbonSurface),
@@ -743,13 +886,26 @@ private fun FiiDiiActivityCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            TextButton(
-                onClick = onVerifyNse,
-                contentPadding = PaddingValues(0.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp), tint = TelemetryCyan)
-                Spacer(Modifier.width(4.dp))
-                Text("Verify Official NSE FII/DII Report", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
+                TextButton(
+                    onClick = onVerifyNse,
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(14.dp), tint = TelemetryCyan)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Verify on NSE", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
+                }
+                TextButton(
+                    onClick = onOpenDashboard,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.testTag("open_fiidii_dashboard_btn")
+                ) {
+                    Text(if (isHindi) "FII/DII डैशबोर्ड →" else "Full FII/DII Intel →", style = MaterialTheme.typography.labelMedium, color = SaffronAmber)
+                }
             }
         }
     }

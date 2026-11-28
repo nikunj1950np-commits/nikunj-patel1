@@ -68,6 +68,7 @@ import com.example.ui.theme.TelemetryCyanBg
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 fun formatInrPrice(value: Double?): String {
     if (value == null || value.isNaN()) return "—"
@@ -98,6 +99,13 @@ fun formatEpochTimestamp(epochMs: Long): String {
     return SimpleDateFormat("dd MMM, hh:mm a", Locale.US).format(Date(epochMs))
 }
 
+fun formatIstTimestamp(epochMs: Long = System.currentTimeMillis()): String {
+    if (epochMs <= 0L) return "Not synced"
+    val fmt = SimpleDateFormat("dd MMM yyyy, hh:mm a 'IST'", Locale.US)
+    fmt.timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+    return fmt.format(Date(epochMs))
+}
+
 @Composable
 fun DataStatusBadge(
     status: DataStatus,
@@ -107,6 +115,7 @@ fun DataStatusBadge(
     val (bg, fg) = when (status) {
         DataStatus.LIVE -> BullishEmeraldBg to BullishEmerald
         DataStatus.DELAYED -> SaffronAmberBg to SaffronAmber
+        DataStatus.EOD -> TelemetryCyanBg to TelemetryCyan
         DataStatus.HISTORICAL -> TelemetryCyanBg to TelemetryCyan
         DataStatus.DEMO -> Color(0xFF2A1E3D) to Color(0xFFC084FC)
         DataStatus.UNAVAILABLE -> BearishCrimsonBg to BearishCrimson

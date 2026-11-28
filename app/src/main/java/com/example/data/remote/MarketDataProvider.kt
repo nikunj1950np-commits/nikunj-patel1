@@ -7,8 +7,12 @@ import com.example.domain.engine.OhlcvBar
 import com.example.domain.engine.StockMeta
 import com.example.domain.engine.TechnicalIndicatorEngine
 import com.example.domain.model.ApiConnectionStatus
+import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.DataStatus
+import com.example.domain.model.DerivativesChainSnapshot
+import com.example.domain.model.FiiDiiDerivativesData
 import com.example.domain.model.FiiDiiFlowData
+import com.example.domain.model.IndexListCategory
 import com.example.domain.model.IndexQuote
 import com.example.domain.model.MacroQuote
 import com.example.domain.model.StockQuote
@@ -16,17 +20,20 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 data class MarketFeedBundle(
     val indices: Map<String, IndexQuote>,
@@ -36,7 +43,25 @@ data class MarketFeedBundle(
     val connectionStatus: ApiConnectionStatus,
     val activeProviderName: String,
     val lastSyncEpochMs: Long,
-    val statusDetail: String
+    val statusDetail: String,
+    val indexDailyBars: Map<String, List<OhlcvBar>> = emptyMap(),
+    val niftyDerivatives: DerivativesChainSnapshot? = null,
+    val bankNiftyDerivatives: DerivativesChainSnapshot? = null,
+    val fiiDiiDerivatives: FiiDiiDerivativesData? = null
+)
+
+data class ParsedStockTimeframe(
+    val symbol: String,
+    val timeframe: ChartTimeframe,
+    val regularMarketPrice: Double,
+    val previousClose: Double,
+    val dayHigh: Double,
+    val dayLow: Double,
+    val regularMarketVolume: Long,
+    val marketTimeMs: Long,
+    val exchangeName: String,
+    val dataStatus: DataStatus,
+    val bars: List<OhlcvBar>
 )
 
 /**
@@ -48,18 +73,20 @@ interface MarketDataProvider {
     val requiresCredentials: Boolean
     fun isConfigured(): Boolean
     suspend fun fetchFullMarketSnapshot(): MarketFeedBundle
+    suspend fun fetchStockTimeframeBars(symbol: String, timeframe: ChartTimeframe): ParsedStockTimeframe? = null
 }
 
 /**
- * Primary zero-budget adapter backed by Yahoo Finance public v8 chart endpoints (NSE/BSE/Global FX/Crude)
- * and official NSE public FII/DII JSON check (with transparent UNAVAILABLE fallback if NSE blocks bots).
- * NEVER fabricates prices or stock counts.
+ * Primary zero-budget adapter backed by Yahoo Finance public v8 chart endpoints
+ * (NSE/BSE/US/Asia/Commodities/FX/VIX) and official NSE public JSON checks
+ * (FII/DII, Option Chain, Index Constituents) with transparent UNAVAILABLE fallback
+ * when NSE Akamai WAF blocks mobile IPs. NEVER fabricates prices, OI, or FII/DII numbers.
  */
 class FreePublicMarketDataProvider(
     private val httpClient: OkHttpClient = defaultMarketHttpClient()
 ) : MarketDataProvider {
 
-    override val providerName: String = "Yahoo Finance Public NSE/BSE + NSE FII/DII Check"
+    override val providerName: String = "Yahoo Finance Public NSE/BSE/Global + NSE Official Check"
     override val requiresCredentials: Boolean = false
     override fun isConfigured(): Boolean = true
 
@@ -75,22 +102,33 @@ class FreePublicMarketDataProvider(
             Triple("^CRSLDX", "Nifty 500", "निफ्टी 500"),
             Triple("^CNX100", "Nifty 100", "निफ्टी 100"),
             Triple("^CNX200", "Nifty 200", "निफ्टी 200"),
+            Triple("^NSMIDCP", "Nifty Next 50", "निफ्टी नेक्स्ट 50"),
             Triple("^CNXMID", "Nifty Midcap 100", "निफ्टी मिडकैप 100"),
-            Triple("^CNXSMALLCAP", "Nifty Smallcap 100", "निफ्टी स्मॉलकैप 100")
+            Triple("^CNXSMALLCAP", "Nifty Smallcap 100", "निफ्टी स्मॉलकैप 100"),
+            Triple("^CNXIT", "Nifty IT", "निफ्टी आईटी")
         )
 
         val macroSpecs = listOf(
             MacroSpec("DXY", "DX-Y.NYB", "US Dollar Index (DXY)", "डॉलर इंडेक्स (DXY)", ""),
             MacroSpec("USDINR", "USDINR=X", "USD / INR", "डॉलर / रुपया", "₹"),
             MacroSpec("BRENT", "BZ=F", "Brent Crude Oil", "ब्रेंट कच्चा तेल", "$"),
+            MacroSpec("GOLD", "GC=F", "Gold Futures", "सोना (Gold)", "$"),
+            MacroSpec("SILVER", "SI=F", "Silver Futures", "चांदी (Silver)", "$"),
             MacroSpec("INDIAVIX", "^INDIAVIX", "India VIX", "इंडिया VIX", ""),
-            MacroSpec("SP500", "^GSPC", "S&P 500 (US)", "एस एंड पी 500 (US)", "")
+            MacroSpec("NASDAQ", "^IXIC", "Nasdaq Composite", "नैस्डैक (US)", ""),
+            MacroSpec("SP500", "^GSPC", "S&P 500 (US)", "एस एंड पी 500 (US)", ""),
+            MacroSpec("DOW", "^DJI", "Dow Jones (US)", "डाओ जोन्स (US)", ""),
+            MacroSpec("NIKKEI", "^N225", "Nikkei 225 (Japan)", "निक्केई 225 (जापान)", ""),
+            MacroSpec("HANGSENG", "^HSI", "Hang Seng (HK)", "हैंग सेंग (HK)", "")
         )
 
-        val (indicesMap, macroList, stocksMap, fiiDii) = coroutineScope {
+        val resultBundle = coroutineScope {
             val idxDeferred = indexSpecs.map { (sym, en, hi) ->
                 async {
-                    sym to fetchIndexQuote(sym, en, hi)
+                    // Fetch 1-year daily bars for Nifty 50, Sensex, and Bank Nifty to power
+                    // Module 1 Technicals/S&R and Module 8 Out-of-Sample Walk-Forward Backtesting
+                    val useOneYear = sym == "^NSEI" || sym == "^BSESN" || sym == "^NSEBANK"
+                    sym to fetchIndexQuoteAndBars(sym, en, hi, oneYear = useOneYear)
                 }
             }
             val macroDeferred = macroSpecs.map { spec ->
@@ -99,19 +137,42 @@ class FreePublicMarketDataProvider(
             val stockDeferred = NseUniverseRegistry.allStocks.map { meta ->
                 async { fetchStockWithTechnicals(meta) }
             }
-            val fiiDiiDeferred = async { fetchOfficialNseFiiDii() }
+            val nseSessionDeferred = async { fetchNseDirectBundle(now) }
 
-            val idxResult = idxDeferred.awaitAll().toMap()
-            val macroResult = macroDeferred.awaitAll()
+            val idxPairs = idxDeferred.awaitAll()
+            val idxMap = idxPairs.associate { (sym, pair) -> sym to pair.first }
+            val indexBarsMap = idxPairs.mapNotNull { (sym, pair) ->
+                pair.second.takeIf { it.isNotEmpty() }?.let { sym to it }
+            }.toMap()
+
+            val macroList = macroDeferred.awaitAll() + MacroQuote(
+                id = "GIFTNIFTY",
+                symbol = "GIFTNIFTY",
+                labelEn = "GIFT NIFTY (NSE IX)",
+                labelHi = "GIFT निफ्टी (NSE IX)",
+                unit = "",
+                price = null,
+                changePercent = null,
+                dataStatus = DataStatus.UNAVAILABLE,
+                source = "NSE IX (Authorized Feed Required)",
+                lastUpdatedEpochMs = now
+            )
+
             val stockResult = stockDeferred.awaitAll().filterNotNull().associateBy { it.symbol }
-            val fiiResult = fiiDiiDeferred.await()
+            val nseDirect = nseSessionDeferred.await()
 
-            Quad(idxResult, macroResult, stockResult, fiiResult)
+            NseSyncResult(
+                indices = idxMap,
+                indexBars = indexBarsMap,
+                macroQuotes = macroList,
+                stocks = stockResult,
+                nseDirect = nseDirect
+            )
         }
 
-        val liveIdxCount = indicesMap.values.count { it.price != null }
+        val liveIdxCount = resultBundle.indices.values.count { it.price != null }
         val totalRequestedStocks = NseUniverseRegistry.allStocks.size
-        val fetchedStocks = stocksMap.size
+        val fetchedStocks = resultBundle.stocks.size
 
         val connectionStatus = when {
             liveIdxCount == 0 && fetchedStocks == 0 -> ApiConnectionStatus.OFFLINE
@@ -130,19 +191,57 @@ class FreePublicMarketDataProvider(
         }
 
         MarketFeedBundle(
-            indices = indicesMap,
-            macroQuotes = macroList,
-            stockQuotes = stocksMap,
-            fiiDiiFlow = fiiDii,
+            indices = resultBundle.indices,
+            macroQuotes = resultBundle.macroQuotes,
+            stockQuotes = resultBundle.stocks,
+            fiiDiiFlow = resultBundle.nseDirect.fiiDiiFlow,
             connectionStatus = connectionStatus,
             activeProviderName = providerName,
             lastSyncEpochMs = now,
-            statusDetail = statusDetail
+            statusDetail = statusDetail,
+            indexDailyBars = resultBundle.indexBars,
+            niftyDerivatives = resultBundle.nseDirect.niftyDerivatives,
+            bankNiftyDerivatives = resultBundle.nseDirect.bankNiftyDerivatives,
+            fiiDiiDerivatives = resultBundle.nseDirect.fiiDiiDerivatives
         )
     }
 
-    private suspend fun fetchIndexQuote(symbol: String, nameEn: String, nameHi: String): IndexQuote {
-        val chart = fetchYahooChart(symbol, range = "5d", interval = "1d")
+    override suspend fun fetchStockTimeframeBars(
+        symbol: String,
+        timeframe: ChartTimeframe
+    ): ParsedStockTimeframe? = withContext(Dispatchers.IO) {
+        val chart = fetchYahooChart(
+            symbol = symbol,
+            range = timeframe.yahooRange,
+            interval = timeframe.yahooInterval
+        ) ?: return@withContext null
+
+        ParsedStockTimeframe(
+            symbol = symbol,
+            timeframe = timeframe,
+            regularMarketPrice = chart.regularMarketPrice,
+            previousClose = chart.previousClose,
+            dayHigh = chart.dayHigh,
+            dayLow = chart.dayLow,
+            regularMarketVolume = chart.regularMarketVolume,
+            marketTimeMs = chart.marketTimeMs,
+            exchangeName = chart.exchangeName,
+            dataStatus = chart.dataStatus,
+            bars = chart.bars
+        )
+    }
+
+    private suspend fun fetchIndexQuoteAndBars(
+        symbol: String,
+        nameEn: String,
+        nameHi: String,
+        oneYear: Boolean
+    ): Pair<IndexQuote, List<OhlcvBar>> {
+        val chart = fetchYahooChart(
+            symbol = symbol,
+            range = if (oneYear) "1y" else "5d",
+            interval = "1d"
+        )
         val now = System.currentTimeMillis()
         if (chart == null) {
             return IndexQuote(
@@ -158,11 +257,11 @@ class FreePublicMarketDataProvider(
                 dataStatus = DataStatus.UNAVAILABLE,
                 source = "Yahoo Finance (NSE/BSE)",
                 lastUpdatedEpochMs = now
-            )
+            ) to emptyList()
         }
         val change = chart.regularMarketPrice - chart.previousClose
         val pct = if (chart.previousClose > 0.0) (change / chart.previousClose) * 100.0 else 0.0
-        return IndexQuote(
+        val quote = IndexQuote(
             symbol = symbol,
             nameEn = nameEn,
             nameHi = nameHi,
@@ -176,6 +275,7 @@ class FreePublicMarketDataProvider(
             source = "Yahoo Finance (${chart.exchangeName})",
             lastUpdatedEpochMs = chart.marketTimeMs
         )
+        return quote to chart.bars
     }
 
     private suspend fun fetchMacroQuote(spec: MacroSpec): MacroQuote {
@@ -213,10 +313,6 @@ class FreePublicMarketDataProvider(
     }
 
     private suspend fun fetchStockWithTechnicals(meta: StockMeta): StockQuote? {
-        // Fetch 3mo daily candles for true EMA 9, EMA 21, RSI 14, MACD(12,26,9) & 20-day avg volume
-        // Plus intraday 15m bars (5d) when available for intraday VWAP!
-        // To keep mobile latency crisp across 105 stocks, fetch 3mo daily in 1 fast call per stock
-        // and use 5d/15m on top Nifty 50 / Bank Nifty / Defence stocks for exact intraday VWAP.
         val dailyChart = fetchYahooChart(meta.symbol, range = "3mo", interval = "1d") ?: return null
         val intradayBars = if (meta.shortSymbol in HIGH_PRIORITY_INTRADAY_SET) {
             fetchYahooChart(meta.symbol, range = "1d", interval = "5m")?.bars ?: emptyList()
@@ -261,24 +357,35 @@ class FreePublicMarketDataProvider(
 
     private suspend fun fetchYahooChart(symbol: String, range: String, interval: String): ParsedYahooChart? {
         return semaphore.withPermit {
-            try {
-                val encoded = URLEncoder.encode(symbol, "UTF-8")
-                val url = "https://query1.finance.yahoo.com/v8/finance/chart/$encoded?range=$range&interval=$interval&includePrePost=false"
-                val request = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
-                    .header("Accept", "application/json")
-                    .build()
+            for (attempt in 0..1) {
+                try {
+                    val encoded = URLEncoder.encode(symbol, "UTF-8")
+                    val host = if (attempt == 0) "query1.finance.yahoo.com" else "query2.finance.yahoo.com"
+                    val url = "https://$host/v8/finance/chart/$encoded?range=$range&interval=$interval&includePrePost=false"
+                    val request = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
+                        .header("Accept", "application/json")
+                        .build()
 
-                httpClient.newCall(request).execute().use { response ->
-                    if (!response.isSuccessful) return@withPermit null
-                    val body = response.body?.string() ?: return@withPermit null
-                    parseYahooChartJson(body)
+                    httpClient.newCall(request).execute().use { response ->
+                        if (response.code == 429 && attempt == 0) {
+                            delay(400L)
+                            return@use
+                        }
+                        if (!response.isSuccessful) return@withPermit null
+                        val body = response.body?.string() ?: return@withPermit null
+                        return@withPermit parseYahooChartJson(body)
+                    }
+                } catch (e: Exception) {
+                    if (attempt == 1) {
+                        Log.w(TAG, "Chart fetch failed for $symbol: ${e.message}")
+                    } else {
+                        delay(300L)
+                    }
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Chart fetch failed for $symbol: ${e.message}")
-                null
             }
+            null
         }
     }
 
@@ -320,7 +427,6 @@ class FreePublicMarketDataProvider(
             }
         }
 
-        // Compute true previous session close (second-to-last daily bar when range is multi-month)
         val previousClose = when {
             !prevCloseMeta.isNaN() && prevCloseMeta > 0.0 -> prevCloseMeta
             bars.size >= 2 -> bars[bars.size - 2].close
@@ -345,7 +451,7 @@ class FreePublicMarketDataProvider(
         val dataDelayMin = meta.optInt("exchangeDataDelayedBy", 15)
 
         val status = when {
-            ageMs > 6L * 60L * 60L * 1000L -> DataStatus.HISTORICAL
+            ageMs > 6L * 60L * 60L * 1000L -> DataStatus.EOD
             dataDelayMin == 0 && ageMs <= 5L * 60L * 1000L -> DataStatus.LIVE
             else -> DataStatus.DELAYED
         }
@@ -364,37 +470,77 @@ class FreePublicMarketDataProvider(
     }
 
     /**
-     * Attempts official NSE India public FII/DII JSON endpoint.
-     * If NSE Akamai WAF blocks mobile client session, returns transparent UNAVAILABLE
-     * status — NEVER fabricates FII/DII crores.
+     * Acquires an official NSE session cookie once per sync and attempts:
+     * 1. Official NSE FII/DII cash market JSON (`fiidiiTradeReact`)
+     * 2. Official NSE Option Chain (`option-chain-indices` for NIFTY & BANKNIFTY)
+     * 3. Dynamic index constituent refresh (`equity-stockIndices?index=NIFTY%2050`)
+     * If NSE Akamai WAF blocks mobile client IP, every field returns honest UNAVAILABLE — NEVER fake numbers.
      */
-    private fun fetchOfficialNseFiiDii(): FiiDiiFlowData {
-        val today = SimpleDateFormat("dd-MMM-yyyy", Locale.US).format(Date())
-        return try {
+    private fun fetchNseDirectBundle(nowMs: Long): NseDirectBundle {
+        val today = SimpleDateFormat("dd-MMM-yyyy", Locale.US).format(Date(nowMs))
+        val fiiDiiDerivatives = FiiDiiDerivativesData(
+            indexFuturesLong = null,
+            indexFuturesShort = null,
+            fiiOptionsSummary = "DATA NOT AVAILABLE — Participant-wise Index Futures Long/Short & Options OI requires NSE EOD CSV / authorized derivatives subscription.",
+            dataStatus = DataStatus.UNAVAILABLE,
+            source = "NSE Participant-Wise OI Report",
+            statusNote = "No fabricated F&O institutional numbers are shown. Verify on nseindia.com/all-reports-derivatives."
+        )
+
+        val cookies = mutableListOf<String>()
+        try {
             val initReq = Request.Builder()
                 .url("https://www.nseindia.com/")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36")
+                .header("User-Agent", NSE_USER_AGENT)
                 .header("Accept", "text/html,application/xhtml+xml")
                 .header("Accept-Language", "en-US,en;q=0.9")
                 .build()
 
-            val cookies = mutableListOf<String>()
             httpClient.newCall(initReq).execute().use { resp ->
                 resp.headers("Set-Cookie").forEach { cookie ->
                     cookies.add(cookie.substringBefore(";"))
                 }
             }
+        } catch (e: Exception) {
+            Log.w(TAG, "NSE homepage session check blocked/failed: ${e.message}")
+        }
 
-            if (cookies.isEmpty()) {
-                return unavailableFiiDii(today, "Official NSE session cookie restricted on mobile IP. Verify on nseindia.com or connect broker feed.")
-            }
+        if (cookies.isEmpty()) {
+            return NseDirectBundle(
+                fiiDiiFlow = unavailableFiiDii(
+                    today,
+                    "Official NSE session cookie restricted on mobile IP. Verify on nseindia.com or connect broker feed."
+                ),
+                niftyDerivatives = unavailableDerivatives("NIFTY", nowMs, "NSE Option Chain session restricted on mobile IP. Connect broker F&O feed for live OI/PCR."),
+                bankNiftyDerivatives = unavailableDerivatives("BANKNIFTY", nowMs, "NSE Option Chain session restricted on mobile IP."),
+                fiiDiiDerivatives = fiiDiiDerivatives
+            )
+        }
 
+        val cookieHeader = cookies.joinToString("; ")
+        val fiiDii = fetchOfficialNseFiiDii(cookieHeader, today)
+        val niftyChain = fetchNseOptionChain("NIFTY", cookieHeader, nowMs)
+        val bankChain = fetchNseOptionChain("BANKNIFTY", cookieHeader, nowMs)
+        // Best-effort dynamic constituent sync for NIFTY 50 & NIFTY BANK when NSE allows session
+        tryRefreshNseIndexConstituents("NIFTY 50", IndexListCategory.NIFTY_50, cookieHeader)
+        tryRefreshNseIndexConstituents("NIFTY BANK", IndexListCategory.BANK_NIFTY, cookieHeader)
+
+        return NseDirectBundle(
+            fiiDiiFlow = fiiDii,
+            niftyDerivatives = niftyChain,
+            bankNiftyDerivatives = bankChain,
+            fiiDiiDerivatives = fiiDiiDerivatives
+        )
+    }
+
+    private fun fetchOfficialNseFiiDii(cookieHeader: String, today: String): FiiDiiFlowData {
+        return try {
             val apiReq = Request.Builder()
                 .url("https://www.nseindia.com/api/fiidiiTradeReact")
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36")
+                .header("User-Agent", NSE_USER_AGENT)
                 .header("Accept", "application/json")
                 .header("Referer", "https://www.nseindia.com/reports/fii-dii")
-                .header("Cookie", cookies.joinToString("; "))
+                .header("Cookie", cookieHeader)
                 .build()
 
             httpClient.newCall(apiReq).execute().use { resp ->
@@ -402,7 +548,7 @@ class FreePublicMarketDataProvider(
                     return unavailableFiiDii(today, "NSE FII/DII API returned HTTP ${resp.code}. No demo values substituted.")
                 }
                 val body = resp.body?.string().orEmpty()
-                val arr = org.json.JSONArray(body)
+                val arr = JSONArray(body)
                 var fiiBuy: Double? = null
                 var fiiSell: Double? = null
                 var fiiNet: Double? = null
@@ -413,7 +559,7 @@ class FreePublicMarketDataProvider(
 
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
-                    val cat = obj.optString("category", "").uppercase()
+                    val cat = obj.optString("category", "").uppercase(Locale.US)
                     dateLabel = obj.optString("date", dateLabel)
                     val buy = obj.optString("buyValue").replace(",", "").toDoubleOrNull()
                     val sell = obj.optString("sellValue").replace(",", "").toDoubleOrNull()
@@ -437,7 +583,7 @@ class FreePublicMarketDataProvider(
                     diiBuyCrore = diiBuy,
                     diiSellCrore = diiSell,
                     diiNetCrore = diiNet,
-                    dataStatus = DataStatus.HISTORICAL,
+                    dataStatus = DataStatus.EOD,
                     source = "NSE India Official (fiidiiTradeReact)",
                     statusNote = "Provisional EOD cash segment institutional activity (₹ Crore)."
                 )
@@ -451,6 +597,124 @@ class FreePublicMarketDataProvider(
         }
     }
 
+    private fun fetchNseOptionChain(indexName: String, cookieHeader: String, nowMs: Long): DerivativesChainSnapshot {
+        return try {
+            val req = Request.Builder()
+                .url("https://www.nseindia.com/api/option-chain-indices?symbol=$indexName")
+                .header("User-Agent", NSE_USER_AGENT)
+                .header("Accept", "application/json")
+                .header("Referer", "https://www.nseindia.com/option-chain")
+                .header("Cookie", cookieHeader)
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return unavailableDerivatives(indexName, nowMs, "NSE Option Chain HTTP ${resp.code}. Requires authorized broker/NSE feed.")
+                }
+                val body = resp.body?.string().orEmpty()
+                val root = JSONObject(body)
+                val filtered = root.optJSONObject("filtered") ?: return unavailableDerivatives(indexName, nowMs, "Option chain payload incomplete.")
+                val ceTotOi = filtered.optJSONObject("CE")?.optLong("totOI", 0L) ?: 0L
+                val peTotOi = filtered.optJSONObject("PE")?.optLong("totOI", 0L) ?: 0L
+                val pcr = if (ceTotOi > 0L) peTotOi.toDouble() / ceTotOi.toDouble() else null
+
+                val dataArr = filtered.optJSONArray("data")
+                var maxCallOi = -1L
+                var maxCallStrike: Double? = null
+                var maxPutOi = -1L
+                var maxPutStrike: Double? = null
+                var totalCallChgOi = 0L
+                var totalPutChgOi = 0L
+                val strikeOiPairs = mutableListOf<Triple<Double, Long, Long>>() // strike, ceOi, peOi
+
+                if (dataArr != null) {
+                    for (i in 0 until dataArr.length()) {
+                        val row = dataArr.getJSONObject(i)
+                        val strike = row.optDouble("strikePrice", Double.NaN)
+                        if (strike.isNaN()) continue
+                        val ce = row.optJSONObject("CE")
+                        val pe = row.optJSONObject("PE")
+                        val cOi = ce?.optLong("openInterest", 0L) ?: 0L
+                        val pOi = pe?.optLong("openInterest", 0L) ?: 0L
+                        totalCallChgOi += ce?.optLong("changeinOpenInterest", 0L) ?: 0L
+                        totalPutChgOi += pe?.optLong("changeinOpenInterest", 0L) ?: 0L
+                        if (cOi > maxCallOi) {
+                            maxCallOi = cOi; maxCallStrike = strike
+                        }
+                        if (pOi > maxPutOi) {
+                            maxPutOi = pOi; maxPutStrike = strike
+                        }
+                        strikeOiPairs += Triple(strike, cOi, pOi)
+                    }
+                }
+
+                // Real Max Pain calculation across listed expiry strikes
+                val maxPain = strikeOiPairs.takeIf { it.isNotEmpty() }?.minByOrNull { (expiryStrike, _, _) ->
+                    strikeOiPairs.sumOf { (s, cOi, pOi) ->
+                        val callLoss = if (expiryStrike > s) (expiryStrike - s) * cOi else 0.0
+                        val putLoss = if (s > expiryStrike) (s - expiryStrike) * pOi else 0.0
+                        callLoss + putLoss
+                    }
+                }?.first
+
+                DerivativesChainSnapshot(
+                    indexName = indexName,
+                    futuresOi = null, // Futures OI comes from NSE futures quote endpoint / broker feed
+                    futuresOiChangePct = null,
+                    pcr = pcr,
+                    maxPainStrike = maxPain,
+                    highestCallOiStrike = maxCallStrike,
+                    highestPutOiStrike = maxPutStrike,
+                    callWritingChange = totalCallChgOi,
+                    putWritingChange = totalPutChgOi,
+                    dataStatus = if (pcr != null) DataStatus.DELAYED else DataStatus.UNAVAILABLE,
+                    source = "NSE India Official Option Chain",
+                    lastUpdatedEpochMs = nowMs,
+                    statusNote = "Computed from NSE nearest-expiry option chain (3–5 min exchange delay)."
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Option chain $indexName unavailable: ${e.message}")
+            unavailableDerivatives(indexName, nowMs, "NSE Option Chain blocked/unavailable. Connect broker F&O feed.")
+        }
+    }
+
+    private fun tryRefreshNseIndexConstituents(
+        nseIndexParam: String,
+        category: IndexListCategory,
+        cookieHeader: String
+    ) {
+        try {
+            val encoded = URLEncoder.encode(nseIndexParam, "UTF-8").replace("+", "%20")
+            val req = Request.Builder()
+                .url("https://www.nseindia.com/api/equity-stockIndices?index=$encoded")
+                .header("User-Agent", NSE_USER_AGENT)
+                .header("Accept", "application/json")
+                .header("Referer", "https://www.nseindia.com/market-data/live-equity-market")
+                .header("Cookie", cookieHeader)
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return
+                val root = JSONObject(resp.body?.string().orEmpty())
+                val arr = root.optJSONArray("data") ?: return
+                val symbols = mutableListOf<String>()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.getJSONObject(i)
+                    val sym = obj.optString("symbol", "")
+                    if (sym.isNotBlank() && !sym.equals(nseIndexParam, ignoreCase = true)) {
+                        symbols += "$sym.NS"
+                    }
+                }
+                if (symbols.size >= 10) {
+                    NseUniverseRegistry.updateDynamicConstituents(category, symbols)
+                }
+            }
+        } catch (_: Exception) {
+            // Silently retain verified built-in constituent list
+        }
+    }
+
     private fun unavailableFiiDii(dateStr: String, note: String) = FiiDiiFlowData(
         dateStr = dateStr,
         fiiBuyCrore = null,
@@ -461,6 +725,22 @@ class FreePublicMarketDataProvider(
         diiNetCrore = null,
         dataStatus = DataStatus.UNAVAILABLE,
         source = "NSE India Official (Direct Check)",
+        statusNote = note
+    )
+
+    private fun unavailableDerivatives(indexName: String, nowMs: Long, note: String) = DerivativesChainSnapshot(
+        indexName = indexName,
+        futuresOi = null,
+        futuresOiChangePct = null,
+        pcr = null,
+        maxPainStrike = null,
+        highestCallOiStrike = null,
+        highestPutOiStrike = null,
+        callWritingChange = null,
+        putWritingChange = null,
+        dataStatus = DataStatus.UNAVAILABLE,
+        source = "NSE Derivatives Official Check",
+        lastUpdatedEpochMs = nowMs,
         statusNote = note
     )
 
@@ -484,12 +764,26 @@ class FreePublicMarketDataProvider(
         val bars: List<OhlcvBar>
     )
 
-    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+    private data class NseDirectBundle(
+        val fiiDiiFlow: FiiDiiFlowData,
+        val niftyDerivatives: DerivativesChainSnapshot,
+        val bankNiftyDerivatives: DerivativesChainSnapshot,
+        val fiiDiiDerivatives: FiiDiiDerivativesData
+    )
+
+    private data class NseSyncResult(
+        val indices: Map<String, IndexQuote>,
+        val indexBars: Map<String, List<OhlcvBar>>,
+        val macroQuotes: List<MacroQuote>,
+        val stocks: Map<String, StockQuote>,
+        val nseDirect: NseDirectBundle
+    )
 
     companion object {
         private const val TAG = "FreeMarketProvider"
+        private const val NSE_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36"
 
-        // Top 30 highest-liquidity Nifty/Bank/Defence equities fetch 5-minute intraday candles for exact VWAP
         private val HIGH_PRIORITY_INTRADAY_SET = setOf(
             "RELIANCE", "TCS", "HDFCBANK", "ICICIBANK", "INFY", "SBIN", "BHARTIARTL", "ITC",
             "LT", "KOTAKBANK", "AXISBANK", "BAJFINANCE", "MARUTI", "M&M", "SUNPHARMA",
@@ -513,13 +807,13 @@ class ConfigurableBrokerAdapter : MarketDataProvider {
     override val providerName: String = "Broker Real-Time Feed Adapter (Upstox / Kite / Angel One)"
     override val requiresCredentials: Boolean = true
 
+    private val freeProvider = FreePublicMarketDataProvider()
+
     override fun isConfigured(): Boolean {
         return BuildConfig.BROKER_API_KEY.isNotBlank() && BuildConfig.BROKER_API_KEY != "UNSET"
     }
 
     override suspend fun fetchFullMarketSnapshot(): MarketFeedBundle {
-        // Falls back cleanly to FreePublicMarketDataProvider while reporting adapter readiness
-        val freeProvider = FreePublicMarketDataProvider()
         val bundle = freeProvider.fetchFullMarketSnapshot()
         return bundle.copy(
             activeProviderName = if (isConfigured()) {
@@ -528,5 +822,9 @@ class ConfigurableBrokerAdapter : MarketDataProvider {
                 freeProvider.providerName
             }
         )
+    }
+
+    override suspend fun fetchStockTimeframeBars(symbol: String, timeframe: ChartTimeframe): ParsedStockTimeframe? {
+        return freeProvider.fetchStockTimeframeBars(symbol, timeframe)
     }
 }

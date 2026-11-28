@@ -3,6 +3,7 @@ package com.example.domain.model
 enum class DataStatus(val labelEn: String, val labelHi: String) {
     LIVE("LIVE", "लाइव"),
     DELAYED("DELAYED", "विलंबित"),
+    EOD("EOD", "ईओडी"),
     HISTORICAL("HISTORICAL", "ऐतिहासिक"),
     DEMO("DEMO", "डेमो"),
     UNAVAILABLE("UNAVAILABLE", "अनुपलब्ध")
@@ -25,6 +26,7 @@ enum class MarketUniverse(
     NIFTY_50("NIFTY_50", "Nifty 50", "निफ्टी 50", "^NSEI", 50),
     SENSEX_30("SENSEX_30", "Sensex 30", "सेंसेक्स 30", "^BSESN", 30),
     BANK_NIFTY("BANK_NIFTY", "Bank Nifty", "बैंक निफ्टी", "^NSEBANK", 12),
+    NIFTY_NEXT_50("NIFTY_NEXT_50", "Nifty Next 50", "निफ्टी नेक्स्ट 50", "^NSMIDCP", 50),
     NIFTY_100("NIFTY_100", "Nifty 100", "निफ्टी 100", "^CNX100", 100),
     NIFTY_200("NIFTY_200", "Nifty 200", "निफ्टी 200", "^CNX200", 200),
     NIFTY_500("NIFTY_500", "Nifty 500", "निफ्टी 500", "^CRSLDX", 500),

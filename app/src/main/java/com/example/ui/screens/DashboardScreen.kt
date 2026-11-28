@@ -48,11 +48,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.HistoricalBreadthPoint
+import com.example.domain.model.IndexListCategory
 import com.example.domain.model.IndexQuote
 import com.example.domain.model.IntradaySignal
 import com.example.domain.model.MacroQuote
+import com.example.domain.model.MarketDecisionSnapshot
 import com.example.domain.model.MarketUniverse
 import com.example.domain.model.OfficialNewsItem
+import com.example.domain.model.OptionDecisionAction
 import com.example.domain.model.SectorMetrics
 import com.example.domain.model.SignalAction
 import com.example.domain.model.StockQuote
@@ -66,6 +69,8 @@ import com.example.ui.components.SentimentPill
 import com.example.ui.components.formatCompactVolume
 import com.example.ui.components.formatInrPrice
 import com.example.ui.components.formatSignedPct
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.draw.clip
 import com.example.ui.theme.BearishCrimson
 import com.example.ui.theme.BearishCrimsonBg
 import com.example.ui.theme.BullishEmerald
@@ -103,7 +108,11 @@ fun DashboardScreen(
     onNavigateToTab: (Int) -> Unit,
     onAnalyzeNews: (OfficialNewsItem) -> Unit,
     onOpenUrl: (String) -> Unit,
-    onAddToWatchlist: (StockQuote) -> Unit
+    onAddToWatchlist: (StockQuote) -> Unit,
+    onOpenIndexConstituents: (IndexListCategory) -> Unit = {},
+    onOpenMarketDecision: (Int) -> Unit = {},
+    onOpenFiiDii: () -> Unit = {},
+    onOpenStockAnalysis: (String) -> Unit = {}
 ) {
     val isHindi = state.language == AppLanguage.HI
     var showGainers by remember { mutableStateOf(true) }
@@ -143,7 +152,7 @@ fun DashboardScreen(
         item {
             SectionHeader(
                 title = if (isHindi) "1. प्रमुख भारतीय इंडेक्स" else "1. Core Indian Indices",
-                subtitle = "Nifty 50 • Sensex • Bank Nifty • Nifty 500"
+                subtitle = if (isHindi) "सभी शेयर देखने के लिए किसी भी इंडेक्स कार्ड पर टैप करें" else "Tap Nifty 50, Sensex or Bank Nifty to view live constituent stocks"
             )
             Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -151,23 +160,97 @@ fun DashboardScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    IndexTerminalTile(primaryIndices.getOrNull(0), "Nifty 50", isHindi, Modifier.weight(1f))
-                    IndexTerminalTile(primaryIndices.getOrNull(1), "Sensex 30", isHindi, Modifier.weight(1f))
+                    IndexTerminalTile(
+                        quote = primaryIndices.getOrNull(0),
+                        fallbackName = "Nifty 50",
+                        isHindi = isHindi,
+                        onClick = { onOpenIndexConstituents(IndexListCategory.NIFTY_50) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("index_card_nifty50")
+                    )
+                    IndexTerminalTile(
+                        quote = primaryIndices.getOrNull(1),
+                        fallbackName = "Sensex 30",
+                        isHindi = isHindi,
+                        onClick = { onOpenIndexConstituents(IndexListCategory.SENSEX_30) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("index_card_sensex30")
+                    )
                 }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    IndexTerminalTile(primaryIndices.getOrNull(2), "Bank Nifty", isHindi, Modifier.weight(1f))
-                    IndexTerminalTile(primaryIndices.getOrNull(3), "Nifty 500", isHindi, Modifier.weight(1f))
+                    IndexTerminalTile(
+                        quote = primaryIndices.getOrNull(2),
+                        fallbackName = "Bank Nifty",
+                        isHindi = isHindi,
+                        onClick = { onOpenIndexConstituents(IndexListCategory.BANK_NIFTY) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("index_card_banknifty")
+                    )
+                    IndexTerminalTile(
+                        quote = primaryIndices.getOrNull(3),
+                        fallbackName = "Nifty 500",
+                        isHindi = isHindi,
+                        onClick = { onNavigateToTab(1) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("index_card_nifty500")
+                    )
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
+            // Quick-access index constituent lists: Nifty Next 50, Midcap 100, Nifty IT
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(
+                    listOf(
+                        IndexListCategory.NIFTY_NEXT_50,
+                        IndexListCategory.NIFTY_MIDCAP_100,
+                        IndexListCategory.NIFTY_IT
+                    )
+                ) { extraCat ->
+                    FilterChip(
+                        selected = false,
+                        onClick = { onOpenIndexConstituents(extraCat) },
+                        label = {
+                            Text(
+                                text = "${if (isHindi) extraCat.titleHi else extraCat.titleEn} Stocks →",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TelemetryCyan
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(containerColor = CarbonSurface),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = false,
+                            borderColor = TelemetryCyan.copy(alpha = 0.4f)
+                        ),
+                        modifier = Modifier.testTag("quick_index_${extraCat.id}")
+                    )
+                }
+            }
+            Spacer(Modifier.height(8.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(state.macroQuotes, key = { it.id }) { macro ->
                     MacroStripChip(macro, isHindi)
                 }
             }
+        }
+
+        // NEW UPGRADE MODULE: AI MARKET DECISION MAKER & TRADING ENGINE SUMMARY
+        item {
+            AiMarketDecisionSummaryCard(
+                decision = state.marketDecision,
+                isHindi = isHindi,
+                onOpenDecision = { onOpenMarketDecision(0) },
+                onOpenFactors = { onOpenMarketDecision(1) },
+                onOpenBacktest = { onOpenMarketDecision(2) },
+                onOpenFiiDii = onOpenFiiDii
+            )
         }
 
         // SECTION 2: TOTAL UP vs DOWN STOCKS + MARKET STRENGTH & DIVERGENCE ALERT
@@ -353,7 +436,11 @@ fun DashboardScreen(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listToShow.forEach { stock ->
-                        CompactMoverRow(stock = stock, onAdd = { onAddToWatchlist(stock) })
+                        CompactMoverRow(
+                            stock = stock,
+                            onClick = { onOpenStockAnalysis(stock.symbol) },
+                            onAdd = { onAddToWatchlist(stock) }
+                        )
                     }
                 }
             }
@@ -406,7 +493,11 @@ fun DashboardScreen(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     previewSignals.forEach { sig ->
-                        IntradaySignalCompactCard(sig, isHindi)
+                        IntradaySignalCompactCard(
+                            signal = sig,
+                            isHindi = isHindi,
+                            onClick = { onOpenStockAnalysis(sig.symbol) }
+                        )
                     }
                 }
             }
@@ -451,6 +542,7 @@ private fun IndexTerminalTile(
     quote: IndexQuote?,
     fallbackName: String,
     isHindi: Boolean,
+    onClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val pct = quote?.changePercent
@@ -463,7 +555,7 @@ private fun IndexTerminalTile(
         colors = CardDefaults.cardColors(containerColor = CarbonSurface),
         border = BorderStroke(1.dp, HairlineBorder),
         shape = RoundedCornerShape(14.dp),
-        modifier = modifier
+        modifier = modifier.clickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.padding(12.dp)) {
             Row(
@@ -627,6 +719,7 @@ private fun SectorHeatmapGrid(
 @Composable
 private fun CompactMoverRow(
     stock: StockQuote,
+    onClick: () -> Unit = {},
     onAdd: () -> Unit
 ) {
     val isUp = stock.changePercent >= 0
@@ -635,7 +728,9 @@ private fun CompactMoverRow(
         color = CarbonSurface,
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, HairlineBorder),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
     ) {
         Row(
             modifier = Modifier
@@ -689,7 +784,8 @@ private fun CompactMoverRow(
 @Composable
 fun IntradaySignalCompactCard(
     signal: IntradaySignal,
-    isHindi: Boolean
+    isHindi: Boolean,
+    onClick: (() -> Unit)? = null
 ) {
     val (bg, accent) = when (signal.action) {
         SignalAction.BUY -> BullishEmeraldBg to BullishEmerald
@@ -700,7 +796,9 @@ fun IntradaySignalCompactCard(
         colors = CardDefaults.cardColors(containerColor = CarbonSurface),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.5f)),
         shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
     ) {
         Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(
@@ -851,6 +949,144 @@ private fun DashboardNewsCard(
                         Text(if (isHindi) "AI विश्लेषण" else "AI Impact", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiMarketDecisionSummaryCard(
+    decision: MarketDecisionSnapshot?,
+    isHindi: Boolean,
+    onOpenDecision: () -> Unit,
+    onOpenFactors: () -> Unit,
+    onOpenBacktest: () -> Unit,
+    onOpenFiiDii: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
+        border = BorderStroke(1.2.dp, TelemetryCyan.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenDecision)
+            .testTag("dashboard_ai_decision_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = TelemetryCyan, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Column {
+                        Text(
+                            text = if (isHindi) "AI मार्केट डिसीजन मेकर" else "AI MARKET DECISION MAKER",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = TelemetryCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = decision?.generatedAtIst ?: "15 Factors • BUY CE / BUY PE / WAIT • Backtest",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                TextButton(
+                    onClick = onOpenDecision,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("open_full_decision_maker_btn")
+                ) {
+                    Text(if (isHindi) "पूर्ण विश्लेषण →" else "Full View →", color = SaffronAmber, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            if (decision == null) {
+                Text(
+                    text = "Computing 15-factor Indian & global weighted direction probabilities for NIFTY 50, BANK NIFTY & SENSEX...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else if (decision.isInsufficientData) {
+                Text(
+                    text = "INSUFFICIENT DATA (${decision.availableGroupCount}/${decision.totalGroupCount} factor groups synced). Tap Refresh or open to view factor status.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = SaffronAmber
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(CarbonSurface)
+                ) {
+                    if (decision.bullishProbability > 0) {
+                        Box(Modifier.weight(decision.bullishProbability.toFloat()).fillMaxHeight().background(BullishEmerald))
+                    }
+                    if (decision.sidewaysProbability > 0) {
+                        Box(Modifier.weight(decision.sidewaysProbability.toFloat()).fillMaxHeight().background(SaffronAmber))
+                    }
+                    if (decision.bearishProbability > 0) {
+                        Box(Modifier.weight(decision.bearishProbability.toFloat()).fillMaxHeight().background(BearishCrimson))
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Bullish ${decision.bullishProbability}%", style = MaterialTheme.typography.labelMedium, color = BullishEmerald, fontWeight = FontWeight.Bold)
+                    Text("Sideways ${decision.sidewaysProbability}%", style = MaterialTheme.typography.labelMedium, color = SaffronAmber, fontWeight = FontWeight.Bold)
+                    Text("Bearish ${decision.bearishProbability}%", style = MaterialTheme.typography.labelMedium, color = BearishCrimson, fontWeight = FontWeight.Bold)
+                }
+
+                // Compact BUY CE / BUY PE / WAIT strip
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    decision.tradingDecisions.forEach { sig ->
+                        val (bg, fg) = when (sig.action) {
+                            OptionDecisionAction.BUY_CE -> BullishEmeraldBg to BullishEmerald
+                            OptionDecisionAction.BUY_PE -> BearishCrimsonBg to BearishCrimson
+                            OptionDecisionAction.WAIT -> SaffronAmberBg to SaffronAmber
+                        }
+                        Surface(
+                            color = bg,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, fg.copy(alpha = 0.5f)),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                Text(sig.instrument, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1)
+                                Text(sig.action.labelEn, style = MaterialTheme.typography.labelMedium, color = fg, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Quick-action bar to all new upgrade modules
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenFactors,
+                    label = { Text("15 Factors", style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("quick_15_factors_btn")
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenFiiDii,
+                    label = { Text("FII / DII", style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("quick_fiidii_btn")
+                )
+                FilterChip(
+                    selected = false,
+                    onClick = onOpenBacktest,
+                    label = { Text("Backtest", style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("quick_backtest_btn")
+                )
             }
         }
     }

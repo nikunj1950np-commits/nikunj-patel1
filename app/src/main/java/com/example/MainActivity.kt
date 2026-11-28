@@ -70,11 +70,16 @@ import com.example.data.firebase.UserCloudRepository
 import com.example.data.firebase.configureAppCheck
 import com.example.data.local.MarketHistoryDatabase
 import com.example.domain.model.AppLanguage
+import com.example.domain.model.IndexListCategory
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.performGoogleSignOut
 import com.example.ui.screens.BreadthAndSectorsScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.FiiDiiIntelligenceScreen
 import com.example.ui.screens.GlobalIntelScreen
+import com.example.ui.screens.IndexConstituentsScreen
+import com.example.ui.screens.MarketDecisionMakerScreen
+import com.example.ui.screens.StockDeepAnalysisScreen
 import com.example.ui.screens.StockScannerScreen
 import com.example.ui.screens.WatchlistAndSettingsScreen
 import com.example.ui.theme.CarbonSurface
@@ -161,6 +166,13 @@ private val terminalTabs = listOf(
     TerminalTab(4, "Watch", "वॉचलिस्ट", Icons.Default.Bookmark, "nav_watchlist")
 )
 
+private sealed interface TerminalOverlay {
+    data class IndexConstituents(val category: IndexListCategory) : TerminalOverlay
+    data class StockAnalysis(val symbol: String) : TerminalOverlay
+    data class MarketDecision(val initialSubTab: Int = 0) : TerminalOverlay
+    data object FiiDiiIntel : TerminalOverlay
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun IndiaUsWatchTerminalHost(
@@ -201,13 +213,34 @@ private fun IndiaUsWatchTerminalHost(
     val historyPoints by viewModel.historicalBreadthPoints.collectAsStateWithLifecycle()
     val availableDates by viewModel.availableBreadthDates.collectAsStateWithLifecycle()
     val historicalNews by viewModel.historicalNewsImpact.collectAsStateWithLifecycle()
+    val fiiDiiHistory by viewModel.fiiDiiHistory.collectAsStateWithLifecycle()
+    val dailyReportHistory by viewModel.dailyReportHistory.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var overlayStack by remember { mutableStateOf<List<TerminalOverlay>>(emptyList()) }
+    val activeOverlay = overlayStack.lastOrNull()
     val snackbarHostState = remember { SnackbarHostState() }
     val isHindi = uiState.language == AppLanguage.HI
 
-    BackHandler(enabled = selectedTab != 0) {
-        selectedTab = 0
+    fun pushOverlay(overlay: TerminalOverlay) {
+        if (overlay is TerminalOverlay.StockAnalysis) {
+            viewModel.loadStockDeepAnalysis(overlay.symbol)
+        }
+        overlayStack = overlayStack + overlay
+    }
+
+    fun popOverlay() {
+        if (overlayStack.isNotEmpty()) {
+            overlayStack = overlayStack.dropLast(1)
+        }
+    }
+
+    BackHandler(enabled = overlayStack.isNotEmpty() || selectedTab != 0) {
+        if (overlayStack.isNotEmpty()) {
+            popOverlay()
+        } else {
+            selectedTab = 0
+        }
     }
 
     LaunchedEffect(uiState.userMessage) {
@@ -280,8 +313,11 @@ private fun IndiaUsWatchTerminalHost(
                     ) {
                         terminalTabs.forEach { tab ->
                             NavigationBarItem(
-                                selected = selectedTab == tab.index,
-                                onClick = { selectedTab = tab.index },
+                                selected = activeOverlay == null && selectedTab == tab.index,
+                                onClick = {
+                                    overlayStack = emptyList()
+                                    selectedTab = tab.index
+                                },
                                 icon = { Icon(tab.icon, contentDescription = tab.labelEn) },
                                 label = {
                                     Text(
@@ -313,8 +349,11 @@ private fun IndiaUsWatchTerminalHost(
                     ) {
                         terminalTabs.forEach { tab ->
                             NavigationRailItem(
-                                selected = selectedTab == tab.index,
-                                onClick = { selectedTab = tab.index },
+                                selected = activeOverlay == null && selectedTab == tab.index,
+                                onClick = {
+                                    overlayStack = emptyList()
+                                    selectedTab = tab.index
+                                },
                                 icon = { Icon(tab.icon, contentDescription = tab.labelEn) },
                                 label = { Text(if (isHindi) tab.labelHi else tab.labelEn, style = MaterialTheme.typography.labelSmall) },
                                 modifier = Modifier.testTag(tab.tag)
@@ -331,7 +370,52 @@ private fun IndiaUsWatchTerminalHost(
                     contentAlignment = Alignment.TopCenter
                 ) {
                     Box(modifier = Modifier.widthIn(max = 860.dp).fillMaxSize()) {
-                        when (selectedTab) {
+                        if (activeOverlay != null) {
+                            when (activeOverlay) {
+                                is TerminalOverlay.IndexConstituents -> IndexConstituentsScreen(
+                                    state = uiState,
+                                    initialCategory = activeOverlay.category,
+                                    onBack = ::popOverlay,
+                                    onRefresh = { viewModel.refreshMarketData(context) },
+                                    onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
+                                    onAddToWatchlist = { stock ->
+                                        viewModel.addStockToWatchlist(
+                                            symbol = stock.symbol,
+                                            displayName = stock.name,
+                                            sector = stock.primarySector.titleEn
+                                        )
+                                    }
+                                )
+
+                                is TerminalOverlay.StockAnalysis -> StockDeepAnalysisScreen(
+                                    state = uiState,
+                                    symbol = activeOverlay.symbol,
+                                    onBack = ::popOverlay,
+                                    onSelectTimeframe = { tf -> viewModel.loadStockDeepAnalysis(activeOverlay.symbol, tf) },
+                                    onRefresh = { viewModel.loadStockDeepAnalysis(activeOverlay.symbol, uiState.selectedStockTimeframe) },
+                                    onAddToWatchlist = { sym, name, sec ->
+                                        viewModel.addStockToWatchlist(sym, name, sec)
+                                    },
+                                    onOpenUrl = ::openExternalUrl
+                                )
+
+                                is TerminalOverlay.MarketDecision -> MarketDecisionMakerScreen(
+                                    state = uiState,
+                                    initialSubTab = activeOverlay.initialSubTab,
+                                    onBack = ::popOverlay,
+                                    onRefresh = { viewModel.refreshAllData(context) }
+                                )
+
+                                TerminalOverlay.FiiDiiIntel -> FiiDiiIntelligenceScreen(
+                                    state = uiState,
+                                    history = fiiDiiHistory,
+                                    onBack = ::popOverlay,
+                                    onRefresh = { viewModel.refreshMarketData(context) },
+                                    onGenerateAiInterpretation = viewModel::generateFiiDiiInterpretation,
+                                    onOpenUrl = ::openExternalUrl
+                                )
+                            }
+                        } else when (selectedTab) {
                             0 -> DashboardScreen(
                                 state = uiState,
                                 historyPoints = historyPoints,
@@ -351,7 +435,11 @@ private fun IndiaUsWatchTerminalHost(
                                         displayName = stock.name,
                                         sector = stock.primarySector.titleEn
                                     )
-                                }
+                                },
+                                onOpenIndexConstituents = { cat -> pushOverlay(TerminalOverlay.IndexConstituents(cat)) },
+                                onOpenMarketDecision = { subTab -> pushOverlay(TerminalOverlay.MarketDecision(subTab)) },
+                                onOpenFiiDii = { pushOverlay(TerminalOverlay.FiiDiiIntel) },
+                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) }
                             )
 
                             1 -> BreadthAndSectorsScreen(
@@ -372,7 +460,8 @@ private fun IndiaUsWatchTerminalHost(
                                         displayName = stock.name,
                                         sector = stock.primarySector.titleEn
                                     )
-                                }
+                                },
+                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) }
                             )
 
                             3 -> GlobalIntelScreen(
@@ -389,7 +478,11 @@ private fun IndiaUsWatchTerminalHost(
                                 onSaveNewsAnalysis = viewModel::saveCurrentNewsAnalysisToCloud,
                                 onGenerateDailyReport = viewModel::generateDailyAiReport,
                                 onSaveDailyReport = viewModel::saveDailyReportToCloud,
-                                onOpenUrl = ::openExternalUrl
+                                onOpenUrl = ::openExternalUrl,
+                                dailyReportHistory = dailyReportHistory,
+                                onSelectReportType = viewModel::selectReportType,
+                                onOpenSavedLocalReport = viewModel::openSavedLocalReport,
+                                onOpenFiiDiiDashboard = { pushOverlay(TerminalOverlay.FiiDiiIntel) }
                             )
 
                             else -> WatchlistAndSettingsScreen(

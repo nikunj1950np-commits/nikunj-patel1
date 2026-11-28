@@ -10,6 +10,8 @@ import com.example.data.firebase.UserCloudRepository
 import com.example.data.firebase.WatchlistStockDoc
 import com.example.data.firebase.toSafeLanguage
 import com.example.data.local.BreadthSnapshotEntity
+import com.example.data.local.DailyReportHistoryEntity
+import com.example.data.local.FiiDiiHistoryEntity
 import com.example.data.local.MarketHistoryDao
 import com.example.data.local.NewsImpactHistoryEntity
 import com.example.data.local.SectorSnapshotEntity
@@ -17,31 +19,47 @@ import com.example.data.remote.ConfigurableBrokerAdapter
 import com.example.data.remote.FreePublicMarketDataProvider
 import com.example.data.remote.MarketDataProvider
 import com.example.data.remote.OfficialNewsRssService
+import com.example.domain.engine.BacktestValidationEngine
 import com.example.domain.engine.MarketAnalyticsEngine
+import com.example.domain.engine.MarketDecisionEngine
+import com.example.domain.engine.OhlcvBar
+import com.example.domain.engine.StockDeepAnalysisEngine
 import com.example.domain.model.ApiConnectionStatus
 import com.example.domain.model.AppLanguage
+import com.example.domain.model.BacktestValidationResult
+import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.DailyMarketReport
+import com.example.domain.model.DailyReportType
 import com.example.domain.model.DataStatus
+import com.example.domain.model.DerivativesChainSnapshot
+import com.example.domain.model.FiiDiiAiInterpretation
+import com.example.domain.model.FiiDiiDerivativesData
 import com.example.domain.model.FiiDiiFlowData
+import com.example.domain.model.FiiDiiHistoryPoint
 import com.example.domain.model.HistoricalBreadthPoint
 import com.example.domain.model.IndexQuote
 import com.example.domain.model.IntradaySignal
 import com.example.domain.model.MacroQuote
 import com.example.domain.model.MarketBreadthSummary
 import com.example.domain.model.MarketCondition
+import com.example.domain.model.MarketDecisionSnapshot
 import com.example.domain.model.MarketStrengthAssessment
 import com.example.domain.model.MarketUniverse
 import com.example.domain.model.NewsCountry
 import com.example.domain.model.NewsImpactAnalysis
+import com.example.domain.model.NewsSentiment
 import com.example.domain.model.NseSector
 import com.example.domain.model.OfficialNewsItem
 import com.example.domain.model.SectorMetrics
 import com.example.domain.model.SectorRotationSummary
+import com.example.domain.model.StockDeepAnalysis
 import com.example.domain.model.StockFilterType
 import com.example.domain.model.StockQuote
 import com.example.domain.model.TrackingDimension
 import com.example.util.BreakingNewsNotifier
 import com.google.firebase.firestore.FirebaseFirestoreException
+import java.util.Calendar
+import java.util.TimeZone
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
@@ -121,6 +139,19 @@ data class TerminalUiState(
     // AI States
     val newsAnalysisState: AsyncPanelState<NewsImpactAnalysis> = AsyncPanelState.Idle,
     val dailyReportState: AsyncPanelState<DailyMarketReport> = AsyncPanelState.Idle,
+    val selectedReportType: DailyReportType = MarketTerminalViewModel.defaultReportTypeForIstClock(),
+
+    // Master Upgrade Modules 1, 2, 4, 5, 8
+    val marketDecision: MarketDecisionSnapshot? = null,
+    val indexDailyBars: Map<String, List<OhlcvBar>> = emptyMap(),
+    val niftyDerivatives: DerivativesChainSnapshot? = null,
+    val bankNiftyDerivatives: DerivativesChainSnapshot? = null,
+    val fiiDiiDerivatives: FiiDiiDerivativesData? = null,
+    val fiiDiiInterpretationState: AsyncPanelState<FiiDiiAiInterpretation> = AsyncPanelState.Idle,
+    val backtestResults: Map<String, BacktestValidationResult> = emptyMap(),
+    val activeStockSymbol: String? = null,
+    val selectedStockTimeframe: ChartTimeframe = ChartTimeframe.M15,
+    val stockAnalysisState: AsyncPanelState<StockDeepAnalysis> = AsyncPanelState.Idle,
 
     // Alert Preferences
     val breakingAlertsEnabled: Boolean = true,
@@ -220,16 +251,41 @@ class MarketTerminalViewModel(
         historyDao.observeNewsImpactHistory()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    val fiiDiiHistory: StateFlow<List<FiiDiiHistoryPoint>> =
+        historyDao.observeFiiDiiHistory()
+            .map { rows ->
+                rows.map { r ->
+                    FiiDiiHistoryPoint(
+                        dateStr = r.dateStr,
+                        fiiBuyCrore = r.fiiBuyCrore,
+                        fiiSellCrore = r.fiiSellCrore,
+                        fiiNetCrore = r.fiiNetCrore,
+                        diiBuyCrore = r.diiBuyCrore,
+                        diiSellCrore = r.diiSellCrore,
+                        diiNetCrore = r.diiNetCrore,
+                        dataStatus = DataStatus.entries.firstOrNull { it.name == r.dataStatus } ?: DataStatus.EOD
+                    )
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val dailyReportHistory: StateFlow<List<DailyMarketReport>> =
+        historyDao.observeDailyReportHistory()
+            .map { rows -> rows.map { it.toDomainReport() } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
     private var openingLeaderSector: NseSector? = null
     private var previousSectorPctMap: Map<NseSector, Double> = emptyMap()
     private var lastBreadthSnapshotSavedMs: Long = 0L
     private var lastSectorSnapshotSavedMs: Long = 0L
     private var lastAlertedDivergenceState: MarketCondition? = null
+    private var lastAutoIntradayReportMs: Long = 0L
 
     init {
         observeUserPreferences()
         refreshAllData()
         startAutoRefreshLoop()
+        startIntradayReportScheduler()
     }
 
     private fun observeUserPreferences() {
@@ -261,8 +317,23 @@ class MarketTerminalViewModel(
     private fun startAutoRefreshLoop() {
         viewModelScope.launch {
             while (isActive) {
-                delay(5L * 60L * 1000L) // Refresh breadth every 5 minutes during session
+                delay(5L * 60L * 1000L) // Refresh breadth & quotes every 5 minutes during session
                 refreshMarketData()
+            }
+        }
+    }
+
+    private fun startIntradayReportScheduler() {
+        viewModelScope.launch {
+            while (isActive) {
+                delay(30L * 60L * 1000L) // Every 30 minutes during Indian market hours (9:15–15:30 IST)
+                if (isIndianMarketHoursIst() && _uiState.value.indices.isNotEmpty()) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastAutoIntradayReportMs >= 29L * 60L * 1000L) {
+                        lastAutoIntradayReportMs = now
+                        generateDailyAiReport(DailyReportType.INTRADAY)
+                    }
+                }
             }
         }
     }
@@ -363,6 +434,51 @@ class MarketTerminalViewModel(
                     lastAlertedDivergenceState = assessment.condition
                 }
 
+                // Persist real EOD FII/DII data into local Room history whenever available
+                if (bundle.fiiDiiFlow.fiiNetCrore != null || bundle.fiiDiiFlow.diiNetCrore != null) {
+                    historyDao.insertFiiDiiHistory(
+                        FiiDiiHistoryEntity(
+                            dateStr = bundle.fiiDiiFlow.dateStr,
+                            fiiBuyCrore = bundle.fiiDiiFlow.fiiBuyCrore,
+                            fiiSellCrore = bundle.fiiDiiFlow.fiiSellCrore,
+                            fiiNetCrore = bundle.fiiDiiFlow.fiiNetCrore,
+                            diiBuyCrore = bundle.fiiDiiFlow.diiBuyCrore,
+                            diiSellCrore = bundle.fiiDiiFlow.diiSellCrore,
+                            diiNetCrore = bundle.fiiDiiFlow.diiNetCrore,
+                            dataStatus = bundle.fiiDiiFlow.dataStatus.name,
+                            source = bundle.fiiDiiFlow.source,
+                            recordedAtEpochMs = bundle.lastSyncEpochMs
+                        )
+                    )
+                }
+
+                // Module 1 & 2: Compute 15-Factor AI Market Decision Maker & BUY CE / BUY PE / WAIT signals
+                val decisionSnapshot = MarketDecisionEngine.computeDecisionSnapshot(
+                    indices = bundle.indices,
+                    indexDailyBars = bundle.indexDailyBars,
+                    macroQuotes = bundle.macroQuotes,
+                    fiiDiiFlow = bundle.fiiDiiFlow,
+                    niftyDerivatives = bundle.niftyDerivatives,
+                    bankNiftyDerivatives = bundle.bankNiftyDerivatives,
+                    breadthByUniverse = breadthMap,
+                    sectorMetrics = sectors,
+                    officialNews = _uiState.value.officialNews,
+                    nowEpochMs = bundle.lastSyncEpochMs
+                )
+
+                // Module 8: Out-of-Sample Walk-Forward Historical Backtest on real 1y daily bars
+                val backtests = buildMap {
+                    bundle.indexDailyBars["^NSEI"]?.let {
+                        put("NIFTY 50", BacktestValidationEngine.runOutOfSampleBacktest("NIFTY 50", it))
+                    }
+                    bundle.indexDailyBars["^NSEBANK"]?.let {
+                        put("BANK NIFTY", BacktestValidationEngine.runOutOfSampleBacktest("BANK NIFTY", it))
+                    }
+                    bundle.indexDailyBars["^BSESN"]?.let {
+                        put("SENSEX", BacktestValidationEngine.runOutOfSampleBacktest("SENSEX", it))
+                    }
+                }
+
                 _uiState.update {
                     it.copy(
                         isRefreshingMarket = false,
@@ -380,7 +496,13 @@ class MarketTerminalViewModel(
                         intradaySignals = signals,
                         fiiDiiFlow = bundle.fiiDiiFlow,
                         openingBreadthToday = openingSnap,
-                        previousDayBreadth = prevDaySnap
+                        previousDayBreadth = prevDaySnap,
+                        indexDailyBars = bundle.indexDailyBars,
+                        niftyDerivatives = bundle.niftyDerivatives,
+                        bankNiftyDerivatives = bundle.bankNiftyDerivatives,
+                        fiiDiiDerivatives = bundle.fiiDiiDerivatives,
+                        marketDecision = decisionSnapshot,
+                        backtestResults = backtests
                     )
                 }
             } catch (e: CancellationException) {
@@ -480,13 +602,27 @@ class MarketTerminalViewModel(
                     )
                 }
 
-                _uiState.update {
-                    it.copy(
+                _uiState.update { st ->
+                    val updatedDecision = if (st.indices.isNotEmpty()) {
+                        MarketDecisionEngine.computeDecisionSnapshot(
+                            indices = st.indices,
+                            indexDailyBars = st.indexDailyBars,
+                            macroQuotes = st.macroQuotes,
+                            fiiDiiFlow = st.fiiDiiFlow,
+                            niftyDerivatives = st.niftyDerivatives,
+                            bankNiftyDerivatives = st.bankNiftyDerivatives,
+                            breadthByUniverse = st.breadthByUniverse,
+                            sectorMetrics = st.sectorMetrics,
+                            officialNews = result.items
+                        )
+                    } else st.marketDecision
+                    st.copy(
                         isRefreshingNews = false,
                         officialNews = result.items,
                         newsActiveSources = result.activeSourceCount,
                         newsTotalSources = result.totalSourceCount,
-                        newsError = result.errorSummary
+                        newsError = result.errorSummary,
+                        marketDecision = updatedDecision
                     )
                 }
             } catch (e: CancellationException) {
@@ -651,9 +787,27 @@ class MarketTerminalViewModel(
         }
     }
 
-    fun generateDailyAiReport() {
+    fun selectReportType(reportType: DailyReportType) {
+        _uiState.update { it.copy(selectedReportType = reportType) }
+    }
+
+    fun openSavedLocalReport(report: DailyMarketReport) {
+        _uiState.update {
+            it.copy(
+                selectedReportType = report.reportType,
+                dailyReportState = AsyncPanelState.Success(report)
+            )
+        }
+    }
+
+    fun generateDailyAiReport(reportType: DailyReportType = _uiState.value.selectedReportType) {
         viewModelScope.launch {
-            _uiState.update { it.copy(dailyReportState = AsyncPanelState.Loading) }
+            _uiState.update {
+                it.copy(
+                    selectedReportType = reportType,
+                    dailyReportState = AsyncPanelState.Loading
+                )
+            }
             val state = _uiState.value
             val primaryIndices = listOfNotNull(
                 state.indices["^NSEI"],
@@ -669,9 +823,20 @@ class MarketTerminalViewModel(
                 topSectors = state.sectorMetrics.take(5),
                 weakSectors = state.sectorMetrics.takeLast(5),
                 topNews = state.officialNews.take(10),
-                language = state.language
+                language = state.language,
+                reportType = reportType,
+                decisionSnapshot = state.marketDecision,
+                fiiDiiFlow = state.fiiDiiFlow,
+                niftyDerivatives = state.niftyDerivatives,
+                bankNiftyDerivatives = state.bankNiftyDerivatives
             )
             result.onSuccess { report ->
+                // Always persist generated report locally in Room so users can view previous reports
+                try {
+                    historyDao.insertDailyReportHistory(report.toHistoryEntity())
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to persist local report history", e)
+                }
                 _uiState.update { it.copy(dailyReportState = AsyncPanelState.Success(report)) }
             }.onFailure { err ->
                 _uiState.update {
@@ -682,6 +847,109 @@ class MarketTerminalViewModel(
                     )
                 }
             }
+        }
+    }
+
+    /**
+     * Module 4: Loads real multi-timeframe candles (5m, 15m, 1h, Daily) and computes
+     * the 15-point stock analysis with numbered BUY/SELL/WAIT reasoning + optional Gemini commentary.
+     */
+    fun loadStockDeepAnalysis(
+        symbol: String,
+        timeframe: ChartTimeframe = _uiState.value.selectedStockTimeframe
+    ) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    activeStockSymbol = symbol,
+                    selectedStockTimeframe = timeframe,
+                    stockAnalysisState = AsyncPanelState.Loading
+                )
+            }
+            try {
+                val state = _uiState.value
+                val cachedQuote = state.allStockQuotes[symbol]
+                val parsed = marketProvider.fetchStockTimeframeBars(symbol, timeframe)
+                if (parsed == null) {
+                    if (cachedQuote != null) {
+                        val fallbackAnalysis = StockDeepAnalysisEngine.analyzeStock(
+                            symbol = symbol,
+                            fallbackQuote = cachedQuote,
+                            timeframe = timeframe,
+                            bars = emptyList(),
+                            currentPrice = cachedQuote.price,
+                            previousClose = cachedQuote.previousClose,
+                            dayHigh = cachedQuote.dayHigh,
+                            dayLow = cachedQuote.dayLow,
+                            volume = cachedQuote.volume,
+                            dataStatus = cachedQuote.dataStatus,
+                            source = cachedQuote.source,
+                            dataTimestampEpochMs = cachedQuote.lastUpdatedEpochMs,
+                            allNews = state.officialNews
+                        )
+                        _uiState.update { it.copy(stockAnalysisState = AsyncPanelState.Success(fallbackAnalysis)) }
+                    } else {
+                        _uiState.update {
+                            it.copy(stockAnalysisState = AsyncPanelState.Error("Unable to load real chart data for $symbol (${timeframe.label}). Check connection and retry."))
+                        }
+                    }
+                    return@launch
+                }
+
+                val analysis = StockDeepAnalysisEngine.analyzeStock(
+                    symbol = symbol,
+                    fallbackQuote = cachedQuote,
+                    timeframe = timeframe,
+                    bars = parsed.bars,
+                    currentPrice = parsed.regularMarketPrice,
+                    previousClose = parsed.previousClose,
+                    dayHigh = parsed.dayHigh,
+                    dayLow = parsed.dayLow,
+                    volume = parsed.regularMarketVolume,
+                    dataStatus = parsed.dataStatus,
+                    source = "Yahoo Finance (${parsed.exchangeName})",
+                    dataTimestampEpochMs = parsed.marketTimeMs,
+                    allNews = state.officialNews
+                )
+                _uiState.update { it.copy(stockAnalysisState = AsyncPanelState.Success(analysis)) }
+
+                // Enrich with concise AI setup explanation asynchronously without blocking UI
+                val aiNote = aiService.explainStockSetup(analysis, state.language)
+                _uiState.update { current ->
+                    val currSuccess = current.stockAnalysisState as? AsyncPanelState.Success
+                    if (currSuccess != null && currSuccess.data.symbol == symbol && currSuccess.data.timeframe == timeframe) {
+                        current.copy(stockAnalysisState = AsyncPanelState.Success(currSuccess.data.copy(aiNarrativeExplanation = aiNote)))
+                    } else current
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "Stock deep analysis failed for $symbol", e)
+                _uiState.update {
+                    it.copy(stockAnalysisState = AsyncPanelState.Error(e.localizedMessage ?: "Failed to analyze $symbol."))
+                }
+            }
+        }
+    }
+
+    /**
+     * Module 5: Generates AI institutional interpretation of FII/DII cash activity.
+     */
+    fun generateFiiDiiInterpretation() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(fiiDiiInterpretationState = AsyncPanelState.Loading) }
+            val state = _uiState.value
+            val recent = fiiDiiHistory.value.take(5)
+            val weeklyFii = recent.mapNotNull { it.fiiNetCrore }.takeIf { it.isNotEmpty() }?.sum()
+            val weeklyDii = recent.mapNotNull { it.diiNetCrore }.takeIf { it.isNotEmpty() }?.sum()
+            val interp = aiService.interpretFiiDii(
+                flow = state.fiiDiiFlow,
+                weeklyFiiNet = weeklyFii,
+                weeklyDiiNet = weeklyDii,
+                niftyQuote = state.indices["^NSEI"],
+                language = state.language
+            )
+            _uiState.update { it.copy(fiiDiiInterpretationState = AsyncPanelState.Success(interp)) }
         }
     }
 
@@ -825,6 +1093,79 @@ class MarketTerminalViewModel(
 
     companion object {
         private const val TAG = "MarketTerminalVM"
+        private const val LIST_SEP = "|||"
         private fun todayDateStr(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
+        fun defaultReportTypeForIstClock(): DailyReportType {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata"))
+            val mins = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+            return when {
+                mins < 9 * 60 -> DailyReportType.PRE_MARKET
+                mins <= 15 * 60 + 30 -> DailyReportType.INTRADAY
+                else -> DailyReportType.CLOSING
+            }
+        }
+
+        private fun isIndianMarketHoursIst(): Boolean {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata"))
+            val dow = cal.get(Calendar.DAY_OF_WEEK)
+            if (dow == Calendar.SATURDAY || dow == Calendar.SUNDAY) return false
+            val mins = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+            return mins in (9 * 60 + 15)..(15 * 60 + 30)
+        }
+
+        private fun DailyMarketReport.toHistoryEntity(): DailyReportHistoryEntity =
+            DailyReportHistoryEntity(
+                id = "${reportDate}_${reportType.id}_${System.currentTimeMillis()}",
+                reportDate = reportDate,
+                reportType = reportType.id,
+                title = title,
+                overallSentiment = overallSentiment.name,
+                confidenceScore = confidenceScore,
+                executiveSummary = executiveSummary,
+                policyHighlightsJoined = indiaUsPolicyHighlights.joinToString(LIST_SEP),
+                affectedSectorsJoined = keyAffectedSectors.joinToString(LIST_SEP),
+                watchStocksJoined = keyWatchStocks.joinToString(LIST_SEP),
+                intradayPlaybook = intradayPlaybook,
+                swingPlaybook = swingPlaybook,
+                riskWarningsJoined = riskWarnings.joinToString(LIST_SEP),
+                generatedAtIst = generatedAtIst,
+                dataSourcesJoined = dataSources.joinToString(LIST_SEP),
+                missingDataWarningsJoined = missingDataWarnings.joinToString(LIST_SEP),
+                bullishProb = bullishProb,
+                bearishProb = bearishProb,
+                sidewaysProb = sidewaysProb,
+                supportResistanceSummary = supportResistanceSummary,
+                generatedByLabel = generatedByLabel,
+                languageCode = language.code,
+                savedAtEpochMs = System.currentTimeMillis()
+            )
+
+        private fun DailyReportHistoryEntity.toDomainReport(): DailyMarketReport {
+            fun splitSafe(s: String) = if (s.isBlank()) emptyList() else s.split(LIST_SEP).filter { it.isNotBlank() }
+            return DailyMarketReport(
+                reportDate = reportDate,
+                title = title,
+                overallSentiment = NewsSentiment.entries.firstOrNull { it.name == overallSentiment } ?: NewsSentiment.NEUTRAL,
+                confidenceScore = confidenceScore,
+                executiveSummary = executiveSummary,
+                indiaUsPolicyHighlights = splitSafe(policyHighlightsJoined),
+                keyAffectedSectors = splitSafe(affectedSectorsJoined),
+                keyWatchStocks = splitSafe(watchStocksJoined),
+                intradayPlaybook = intradayPlaybook,
+                swingPlaybook = swingPlaybook,
+                riskWarnings = splitSafe(riskWarningsJoined),
+                language = if (languageCode == AppLanguage.HI.code) AppLanguage.HI else AppLanguage.EN,
+                reportType = DailyReportType.entries.firstOrNull { it.id == reportType } ?: DailyReportType.INTRADAY,
+                generatedAtIst = generatedAtIst,
+                dataSources = splitSafe(dataSourcesJoined),
+                missingDataWarnings = splitSafe(missingDataWarningsJoined),
+                bullishProb = bullishProb,
+                bearishProb = bearishProb,
+                sidewaysProb = sidewaysProb,
+                supportResistanceSummary = supportResistanceSummary,
+                generatedByLabel = generatedByLabel
+            )
+        }
     }
 }
