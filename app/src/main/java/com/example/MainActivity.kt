@@ -7,23 +7,33 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CandlestickChart
 import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -55,10 +65,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
@@ -74,15 +88,21 @@ import com.example.domain.model.IndexListCategory
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.performGoogleSignOut
 import com.example.ui.screens.BreadthAndSectorsScreen
+import com.example.ui.screens.BreakoutAndCalculatorScreen
+import com.example.ui.screens.CommandCenterScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.EconomicCalendarAndJournalScreen
 import com.example.ui.screens.FiiDiiIntelligenceScreen
 import com.example.ui.screens.GlobalIntelScreen
 import com.example.ui.screens.IndexConstituentsScreen
 import com.example.ui.screens.MarketDecisionMakerScreen
 import com.example.ui.screens.StockDeepAnalysisScreen
 import com.example.ui.screens.StockScannerScreen
+import com.example.ui.screens.TradeConfirmationAndOptionsScreen
 import com.example.ui.screens.WatchlistAndSettingsScreen
+import com.example.ui.theme.BullishEmerald
 import com.example.ui.theme.CarbonSurface
+import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.IndiaUsWatchTheme
 import com.example.ui.theme.ObsidianCanvas
 import com.example.ui.theme.SaffronAmber
@@ -93,6 +113,7 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -108,8 +129,74 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = ObsidianCanvas
                 ) {
-                    AppAuthGate()
+                    var showSplash by rememberSaveable { mutableStateOf(true) }
+                    if (showSplash) {
+                        GlobalMarketIqSplashScreen(onFinished = { showSplash = false })
+                    } else {
+                        AppAuthGate()
+                    }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlobalMarketIqSplashScreen(onFinished: () -> Unit) {
+    LaunchedEffect(Unit) {
+        delay(1100L)
+        onFinished()
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianCanvas)
+            .clickable(onClick = onFinished)
+            .testTag("globalmarket_iq_splash"),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(24.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.5.dp, TelemetryCyan.copy(alpha = 0.65f)),
+                color = CarbonSurface
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.img_globalmarket_iq_logo_1795860898359),
+                    contentDescription = "GLOBALMARKET IQ Logo",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(108.dp)
+                        .clip(RoundedCornerShape(24.dp))
+                )
+            }
+            Text(
+                text = "GLOBALMARKET IQ",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+                fontWeight = FontWeight.ExtraBold
+            )
+            Text(
+                text = "Think • Analyse • Trade Smart",
+                style = MaterialTheme.typography.titleSmall,
+                color = TelemetryCyan,
+                fontWeight = FontWeight.SemiBold
+            )
+            Surface(
+                color = CarbonSurface,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, HairlineBorder)
+            ) {
+                Text(
+                    text = "Real-Time India & Global Market Intelligence",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = BullishEmerald,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
             }
         }
     }
@@ -171,6 +258,10 @@ private sealed interface TerminalOverlay {
     data class StockAnalysis(val symbol: String) : TerminalOverlay
     data class MarketDecision(val initialSubTab: Int = 0) : TerminalOverlay
     data object FiiDiiIntel : TerminalOverlay
+    data object CommandCenter : TerminalOverlay
+    data class TradeConfirmOrOptions(val initialTab: Int = 0) : TerminalOverlay
+    data class BreakoutOrCalc(val initialTab: Int = 0) : TerminalOverlay
+    data class CalendarJournalAlerts(val initialTab: Int = 0) : TerminalOverlay
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -215,6 +306,9 @@ private fun IndiaUsWatchTerminalHost(
     val historicalNews by viewModel.historicalNewsImpact.collectAsStateWithLifecycle()
     val fiiDiiHistory by viewModel.fiiDiiHistory.collectAsStateWithLifecycle()
     val dailyReportHistory by viewModel.dailyReportHistory.collectAsStateWithLifecycle()
+    val tradingJournalEntries by viewModel.tradingJournalEntries.collectAsStateWithLifecycle()
+    val tradingJournalAnalytics by viewModel.tradingJournalAnalytics.collectAsStateWithLifecycle()
+    val smartAlerts by viewModel.smartAlerts.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var overlayStack by remember { mutableStateOf<List<TerminalOverlay>>(emptyList()) }
@@ -273,20 +367,57 @@ private fun IndiaUsWatchTerminalHost(
                         titleContentColor = MaterialTheme.colorScheme.onSurface
                     ),
                     title = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "India-US Watch",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .clickable {
+                                    overlayStack = emptyList()
+                                    selectedTab = 0
+                                }
+                                .padding(vertical = 4.dp)
+                                .testTag("brand_logo_home_btn")
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.img_globalmarket_iq_logo_1795860898359),
+                                contentDescription = "GLOBALMARKET IQ — Tap to return to main dashboard",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(RoundedCornerShape(9.dp))
                             )
-                            Text(
-                                text = "  2.0",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = SaffronAmber
-                            )
+                            Spacer(Modifier.width(9.dp))
+                            Column {
+                                Text(
+                                    text = "GLOBALMARKET IQ",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Think • Analyse • Trade Smart",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SaffronAmber,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     },
                     actions = {
+                        IconButton(
+                            onClick = { pushOverlay(TerminalOverlay.CommandCenter) },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("top_command_center_btn")
+                        ) {
+                            Icon(
+                                Icons.Default.GridView,
+                                contentDescription = "Open Intraday AI Market Command Center",
+                                tint = SaffronAmber
+                            )
+                        }
                         IconButton(
                             onClick = {
                                 val next = if (uiState.language == AppLanguage.EN) AppLanguage.HI else AppLanguage.EN
@@ -414,6 +545,68 @@ private fun IndiaUsWatchTerminalHost(
                                     onGenerateAiInterpretation = viewModel::generateFiiDiiInterpretation,
                                     onOpenUrl = ::openExternalUrl
                                 )
+
+                                TerminalOverlay.CommandCenter -> CommandCenterScreen(
+                                    state = uiState,
+                                    onBack = ::popOverlay,
+                                    onRefresh = { viewModel.refreshAllData(context) },
+                                    onOpenIndexConstituents = { cat -> pushOverlay(TerminalOverlay.IndexConstituents(cat)) },
+                                    onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
+                                    onOpenTradeConfirmation = { pushOverlay(TerminalOverlay.TradeConfirmOrOptions(0)) },
+                                    onOpenOptionsChain = { pushOverlay(TerminalOverlay.TradeConfirmOrOptions(1)) },
+                                    onOpenBreakoutScanner = { pushOverlay(TerminalOverlay.BreakoutOrCalc(0)) },
+                                    onOpenStopLossCalc = { pushOverlay(TerminalOverlay.BreakoutOrCalc(1)) },
+                                    onOpenEconomicCalendar = { pushOverlay(TerminalOverlay.CalendarJournalAlerts(0)) },
+                                    onOpenTradingJournal = { pushOverlay(TerminalOverlay.CalendarJournalAlerts(1)) },
+                                    onOpenSmartAlerts = { pushOverlay(TerminalOverlay.CalendarJournalAlerts(2)) },
+                                    onOpenDecisionMaker = { pushOverlay(TerminalOverlay.MarketDecision(0)) },
+                                    onOpenFiiDii = { pushOverlay(TerminalOverlay.FiiDiiIntel) }
+                                )
+
+                                is TerminalOverlay.TradeConfirmOrOptions -> TradeConfirmationAndOptionsScreen(
+                                    state = uiState,
+                                    initialTab = activeOverlay.initialTab,
+                                    onBack = ::popOverlay,
+                                    onRefresh = { viewModel.refreshMarketData(context) },
+                                    onOpenUrl = ::openExternalUrl
+                                )
+
+                                is TerminalOverlay.BreakoutOrCalc -> BreakoutAndCalculatorScreen(
+                                    state = uiState,
+                                    initialTab = activeOverlay.initialTab,
+                                    onBack = ::popOverlay,
+                                    onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) }
+                                )
+
+                                is TerminalOverlay.CalendarJournalAlerts -> EconomicCalendarAndJournalScreen(
+                                    state = uiState,
+                                    journalEntries = tradingJournalEntries,
+                                    journalAnalytics = tradingJournalAnalytics,
+                                    smartAlerts = smartAlerts,
+                                    initialTab = activeOverlay.initialTab,
+                                    onBack = ::popOverlay,
+                                    onOpenUrl = ::openExternalUrl,
+                                    onAddJournalTrade = { inst, side, entry, exit, sl, target, qty, date, strat, reason ->
+                                        viewModel.addTradingJournalEntry(
+                                            instrument = inst,
+                                            side = side,
+                                            entryPrice = entry,
+                                            exitPrice = exit,
+                                            stopLoss = sl,
+                                            targetPrice = target,
+                                            quantity = qty,
+                                            tradeDate = date,
+                                            strategy = strat,
+                                            tradeReason = reason
+                                        )
+                                    },
+                                    onDeleteJournalTrade = viewModel::deleteTradingJournalEntry,
+                                    onAddSmartAlert = { inst, rule, threshold ->
+                                        viewModel.addSmartAlert(inst, rule, threshold, context)
+                                    },
+                                    onToggleSmartAlert = viewModel::toggleSmartAlert,
+                                    onDeleteSmartAlert = viewModel::deleteSmartAlert
+                                )
                             }
                         } else when (selectedTab) {
                             0 -> DashboardScreen(
@@ -439,7 +632,15 @@ private fun IndiaUsWatchTerminalHost(
                                 onOpenIndexConstituents = { cat -> pushOverlay(TerminalOverlay.IndexConstituents(cat)) },
                                 onOpenMarketDecision = { subTab -> pushOverlay(TerminalOverlay.MarketDecision(subTab)) },
                                 onOpenFiiDii = { pushOverlay(TerminalOverlay.FiiDiiIntel) },
-                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) }
+                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
+                                onOpenCommandCenter = { pushOverlay(TerminalOverlay.CommandCenter) },
+                                onOpenTradeConfirmation = { pushOverlay(TerminalOverlay.TradeConfirmOrOptions(0)) },
+                                onOpenOptionsChain = { pushOverlay(TerminalOverlay.TradeConfirmOrOptions(1)) },
+                                onOpenBreakoutScanner = { pushOverlay(TerminalOverlay.BreakoutOrCalc(0)) },
+                                onOpenStopLossCalc = { pushOverlay(TerminalOverlay.BreakoutOrCalc(1)) },
+                                onOpenEconomicCalendar = { pushOverlay(TerminalOverlay.CalendarJournalAlerts(0)) },
+                                onOpenTradingJournal = { pushOverlay(TerminalOverlay.CalendarJournalAlerts(1)) },
+                                onOpenSmartAlerts = { pushOverlay(TerminalOverlay.CalendarJournalAlerts(2)) }
                             )
 
                             1 -> BreadthAndSectorsScreen(
@@ -447,7 +648,8 @@ private fun IndiaUsWatchTerminalHost(
                                 historyPoints = historyPoints,
                                 availableDates = availableDates,
                                 onSelectUniverse = viewModel::selectUniverse,
-                                onSelectHistoryDate = viewModel::selectHistoryDate
+                                onSelectHistoryDate = viewModel::selectHistoryDate,
+                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) }
                             )
 
                             2 -> StockScannerScreen(
@@ -509,7 +711,9 @@ private fun IndiaUsWatchTerminalHost(
                                         scope = scope,
                                         onSignOutComplete = onSignedOut
                                     )
-                                }
+                                },
+                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
+                                onOpenSmartAlerts = { pushOverlay(TerminalOverlay.CalendarJournalAlerts(2)) }
                             )
                         }
                     }

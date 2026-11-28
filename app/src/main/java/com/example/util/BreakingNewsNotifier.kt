@@ -13,7 +13,7 @@ import com.example.R
 
 object BreakingNewsNotifier {
     private const val CHANNEL_ID = "india_us_breaking_alerts"
-    private const val CHANNEL_NAME = "Breaking India-US & Divergence Alerts"
+    private const val CHANNEL_NAME = "GLOBALMARKET IQ Alerts"
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -22,7 +22,7 @@ object BreakingNewsNotifier {
                 CHANNEL_NAME,
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "High-priority alerts for India-US policy moves and Nifty market breadth divergence."
+                description = "High-priority GLOBALMARKET IQ price, technical, divergence, and India-US policy alerts."
             }
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.createNotificationChannel(channel)

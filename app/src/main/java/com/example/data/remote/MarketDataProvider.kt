@@ -2,6 +2,7 @@ package com.example.data.remote
 
 import android.util.Log
 import com.example.BuildConfig
+import com.example.domain.engine.IntradaySuiteEngine
 import com.example.domain.engine.NseUniverseRegistry
 import com.example.domain.engine.OhlcvBar
 import com.example.domain.engine.StockMeta
@@ -15,7 +16,9 @@ import com.example.domain.model.FiiDiiFlowData
 import com.example.domain.model.IndexListCategory
 import com.example.domain.model.IndexQuote
 import com.example.domain.model.MacroQuote
+import com.example.domain.model.OptionChainStrikeRow
 import com.example.domain.model.StockQuote
+import com.example.domain.model.UnusualOiAlert
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -618,6 +621,10 @@ class FreePublicMarketDataProvider(
                 val peTotOi = filtered.optJSONObject("PE")?.optLong("totOI", 0L) ?: 0L
                 val pcr = if (ceTotOi > 0L) peTotOi.toDouble() / ceTotOi.toDouble() else null
 
+                val records = root.optJSONObject("records")
+                val underlyingValue = records?.optDouble("underlyingValue", Double.NaN)?.takeIf { !it.isNaN() }
+                val expiryDate = records?.optJSONArray("expiryDates")?.optString(0)?.takeIf { it.isNotBlank() }
+
                 val dataArr = filtered.optJSONArray("data")
                 var maxCallOi = -1L
                 var maxCallStrike: Double? = null
@@ -626,6 +633,7 @@ class FreePublicMarketDataProvider(
                 var totalCallChgOi = 0L
                 var totalPutChgOi = 0L
                 val strikeOiPairs = mutableListOf<Triple<Double, Long, Long>>() // strike, ceOi, peOi
+                val parsedRows = mutableListOf<OptionChainStrikeRow>()
 
                 if (dataArr != null) {
                     for (i in 0 until dataArr.length()) {
@@ -636,8 +644,19 @@ class FreePublicMarketDataProvider(
                         val pe = row.optJSONObject("PE")
                         val cOi = ce?.optLong("openInterest", 0L) ?: 0L
                         val pOi = pe?.optLong("openInterest", 0L) ?: 0L
-                        totalCallChgOi += ce?.optLong("changeinOpenInterest", 0L) ?: 0L
-                        totalPutChgOi += pe?.optLong("changeinOpenInterest", 0L) ?: 0L
+                        val cChgOi = ce?.optLong("changeinOpenInterest", 0L) ?: 0L
+                        val pChgOi = pe?.optLong("changeinOpenInterest", 0L) ?: 0L
+                        val cLtp = ce?.optDouble("lastPrice", Double.NaN)?.takeIf { !it.isNaN() }
+                        val pLtp = pe?.optDouble("lastPrice", Double.NaN)?.takeIf { !it.isNaN() }
+                        val cChg = ce?.optDouble("change", Double.NaN)?.takeIf { !it.isNaN() }
+                        val pChg = pe?.optDouble("change", Double.NaN)?.takeIf { !it.isNaN() }
+                        val cVol = ce?.optLong("totalTradedVolume", 0L)
+                        val pVol = pe?.optLong("totalTradedVolume", 0L)
+                        val cIv = ce?.optDouble("impliedVolatility", Double.NaN)?.takeIf { !it.isNaN() && it > 0.0 }
+                        val pIv = pe?.optDouble("impliedVolatility", Double.NaN)?.takeIf { !it.isNaN() && it > 0.0 }
+
+                        totalCallChgOi += cChgOi
+                        totalPutChgOi += pChgOi
                         if (cOi > maxCallOi) {
                             maxCallOi = cOi; maxCallStrike = strike
                         }
@@ -645,6 +664,72 @@ class FreePublicMarketDataProvider(
                             maxPutOi = pOi; maxPutStrike = strike
                         }
                         strikeOiPairs += Triple(strike, cOi, pOi)
+                        parsedRows += OptionChainStrikeRow(
+                            strikePrice = strike,
+                            ceLtp = cLtp,
+                            ceChange = cChg,
+                            ceOi = cOi,
+                            ceChangeInOi = cChgOi,
+                            ceVolume = cVol,
+                            ceIv = cIv,
+                            ceBuildup = IntradaySuiteEngine.classifyOptionBuildup(cChg, cChgOi),
+                            peLtp = pLtp,
+                            peChange = pChg,
+                            peOi = pOi,
+                            peChangeInOi = pChgOi,
+                            peVolume = pVol,
+                            peIv = pIv,
+                            peBuildup = IntradaySuiteEngine.classifyOptionBuildup(pChg, pChgOi)
+                        )
+                    }
+                }
+
+                // Focus display rows around ATM (±10 strikes) while keeping full chain for Max Pain & Unusual OI
+                val atmStrike = underlyingValue?.let { u ->
+                    parsedRows.minByOrNull { abs(it.strikePrice - u) }?.strikePrice
+                }
+                val atmIdx = parsedRows.indexOfFirst { it.strikePrice == atmStrike }
+                val focusedRows = if (atmIdx >= 0) {
+                    val from = (atmIdx - 8).coerceAtLeast(0)
+                    val to = (atmIdx + 9).coerceAtMost(parsedRows.size)
+                    parsedRows.subList(from, to).map { r -> r.copy(isAtm = r.strikePrice == atmStrike) }
+                } else {
+                    parsedRows.take(17)
+                }
+
+                // Identify unusual OI activity (>= 2.5x average absolute strike OI change)
+                val avgAbsChg = parsedRows.flatMap { listOf(abs(it.ceChangeInOi ?: 0L), abs(it.peChangeInOi ?: 0L)) }
+                    .filter { it > 0L }
+                    .takeIf { it.isNotEmpty() }?.average() ?: 0.0
+                val unusualAlerts = mutableListOf<UnusualOiAlert>()
+                if (avgAbsChg > 0.0) {
+                    for (r in focusedRows) {
+                        val cChg = r.ceChangeInOi ?: 0L
+                        if (abs(cChg) >= avgAbsChg * 2.5) {
+                            unusualAlerts += UnusualOiAlert(
+                                indexName = indexName,
+                                strikePrice = r.strikePrice,
+                                side = "CE",
+                                changeInOi = cChg,
+                                totalOi = r.ceOi ?: 0L,
+                                buildup = r.ceBuildup,
+                                explanation = if (cChg > 0) "Heavy Call OI addition (${r.ceBuildup.labelEn}) creating active resistance zone."
+                                else "Sharp Call OI unwinding (${r.ceBuildup.labelEn}) easing upside resistance."
+                            )
+                        }
+                        val pChg = r.peChangeInOi ?: 0L
+                        if (abs(pChg) >= avgAbsChg * 2.5) {
+                            unusualAlerts += UnusualOiAlert(
+                                indexName = indexName,
+                                strikePrice = r.strikePrice,
+                                side = "PE",
+                                changeInOi = pChg,
+                                totalOi = r.peOi ?: 0L,
+                                buildup = r.peBuildup,
+                                explanation = if (pChg > 0) "Heavy Put OI addition (${r.peBuildup.labelEn}) strengthening downside floor."
+                                else "Sharp Put OI unwinding (${r.peBuildup.labelEn}) weakening support."
+                            )
+                        }
                     }
                 }
 
@@ -670,7 +755,11 @@ class FreePublicMarketDataProvider(
                     dataStatus = if (pcr != null) DataStatus.DELAYED else DataStatus.UNAVAILABLE,
                     source = "NSE India Official Option Chain",
                     lastUpdatedEpochMs = nowMs,
-                    statusNote = "Computed from NSE nearest-expiry option chain (3–5 min exchange delay)."
+                    statusNote = "Computed from NSE nearest-expiry option chain (3–5 min exchange delay).",
+                    expiryDate = expiryDate,
+                    underlyingPrice = underlyingValue,
+                    strikeRows = focusedRows,
+                    unusualOiAlerts = unusualAlerts.sortedByDescending { abs(it.changeInOi) }.take(6)
                 )
             }
         } catch (e: Exception) {

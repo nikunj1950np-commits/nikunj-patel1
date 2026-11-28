@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "IndiaUSWatch"
+rootProject.name = "GlobalMarketIQ"
 
 include(":app")

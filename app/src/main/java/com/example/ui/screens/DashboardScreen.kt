@@ -22,8 +22,17 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.GridView
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Verified
+import androidx.compose.material.icons.filled.VerifiedUser
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
@@ -112,7 +121,15 @@ fun DashboardScreen(
     onOpenIndexConstituents: (IndexListCategory) -> Unit = {},
     onOpenMarketDecision: (Int) -> Unit = {},
     onOpenFiiDii: () -> Unit = {},
-    onOpenStockAnalysis: (String) -> Unit = {}
+    onOpenStockAnalysis: (String) -> Unit = {},
+    onOpenCommandCenter: () -> Unit = {},
+    onOpenTradeConfirmation: () -> Unit = {},
+    onOpenOptionsChain: () -> Unit = {},
+    onOpenBreakoutScanner: () -> Unit = {},
+    onOpenStopLossCalc: () -> Unit = {},
+    onOpenEconomicCalendar: () -> Unit = {},
+    onOpenTradingJournal: () -> Unit = {},
+    onOpenSmartAlerts: () -> Unit = {}
 ) {
     val isHindi = state.language == AppLanguage.HI
     var showGainers by remember { mutableStateOf(true) }
@@ -250,6 +267,22 @@ fun DashboardScreen(
                 onOpenFactors = { onOpenMarketDecision(1) },
                 onOpenBacktest = { onOpenMarketDecision(2) },
                 onOpenFiiDii = onOpenFiiDii
+            )
+        }
+
+        // GLOBALMARKET IQ ADVANCED INTRADAY SUITE (MODULES 11–19)
+        item {
+            IntradaySuiteLauncherCard(
+                state = state,
+                isHindi = isHindi,
+                onOpenCommandCenter = onOpenCommandCenter,
+                onOpenTradeConfirmation = onOpenTradeConfirmation,
+                onOpenOptionsChain = onOpenOptionsChain,
+                onOpenBreakoutScanner = onOpenBreakoutScanner,
+                onOpenStopLossCalc = onOpenStopLossCalc,
+                onOpenEconomicCalendar = onOpenEconomicCalendar,
+                onOpenTradingJournal = onOpenTradingJournal,
+                onOpenSmartAlerts = onOpenSmartAlerts
             )
         }
 
@@ -1088,6 +1121,174 @@ private fun AiMarketDecisionSummaryCard(
                     modifier = Modifier.testTag("quick_backtest_btn")
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun IntradaySuiteLauncherCard(
+    state: TerminalUiState,
+    isHindi: Boolean,
+    onOpenCommandCenter: () -> Unit,
+    onOpenTradeConfirmation: () -> Unit,
+    onOpenOptionsChain: () -> Unit,
+    onOpenBreakoutScanner: () -> Unit,
+    onOpenStopLossCalc: () -> Unit,
+    onOpenEconomicCalendar: () -> Unit,
+    onOpenTradingJournal: () -> Unit,
+    onOpenSmartAlerts: () -> Unit
+) {
+    val cc = state.commandCenter
+    val breakoutsCount = state.breakoutItems.size
+    val confirmedCount = state.tradeConfirmations.count { it.stage == com.example.domain.model.TradeConfirmationStage.CONFIRMED }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("intraday_suite_launcher_card")
+    ) {
+        Column(modifier = Modifier.padding(13.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isHindi) "GLOBALMARKET IQ इंट्राडे सूट" else "GLOBALMARKET IQ INTRADAY SUITE",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = SaffronAmber,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = cc?.let {
+                            "${if (isHindi) it.status.labelHi else it.status.labelEn} • $breakoutsCount breakouts • $confirmedCount confirmed"
+                        } ?: "Command Center • Options Chain • Breakouts • Journal",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                TextButton(
+                    onClick = onOpenCommandCenter,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.testTag("suite_open_cockpit_btn")
+                ) {
+                    Text(if (isHindi) "कॉकपिट →" else "Cockpit →", color = TelemetryCyan, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SuiteActionTile(
+                    icon = Icons.Default.GridView,
+                    label = if (isHindi) "कमांड सेंटर" else "Command",
+                    accent = SaffronAmber,
+                    tag = "tile_command_center",
+                    onClick = onOpenCommandCenter,
+                    modifier = Modifier.weight(1f)
+                )
+                SuiteActionTile(
+                    icon = Icons.Default.VerifiedUser,
+                    label = if (isHindi) "कन्फर्मेशन" else "Confirm",
+                    accent = BullishEmerald,
+                    tag = "tile_trade_confirm",
+                    onClick = onOpenTradeConfirmation,
+                    modifier = Modifier.weight(1f)
+                )
+                SuiteActionTile(
+                    icon = Icons.Default.TableChart,
+                    label = if (isHindi) "ऑप्शन चेन" else "Options",
+                    accent = TelemetryCyan,
+                    tag = "tile_options_chain",
+                    onClick = onOpenOptionsChain,
+                    modifier = Modifier.weight(1f)
+                )
+                SuiteActionTile(
+                    icon = Icons.Default.Bolt,
+                    label = if (isHindi) "ब्रेकआउट" else "Breakouts",
+                    accent = BullishEmerald,
+                    tag = "tile_breakout_scanner",
+                    onClick = onOpenBreakoutScanner,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                SuiteActionTile(
+                    icon = Icons.Default.Calculate,
+                    label = if (isHindi) "SL कैल्क" else "SL Calc",
+                    accent = TelemetryCyan,
+                    tag = "tile_sl_calc",
+                    onClick = onOpenStopLossCalc,
+                    modifier = Modifier.weight(1f)
+                )
+                SuiteActionTile(
+                    icon = Icons.Default.CalendarMonth,
+                    label = if (isHindi) "कैलेंडर" else "Calendar",
+                    accent = SaffronAmber,
+                    tag = "tile_econ_calendar",
+                    onClick = onOpenEconomicCalendar,
+                    modifier = Modifier.weight(1f)
+                )
+                SuiteActionTile(
+                    icon = Icons.Default.MenuBook,
+                    label = if (isHindi) "जर्नल" else "Journal",
+                    accent = BullishEmerald,
+                    tag = "tile_trading_journal",
+                    onClick = onOpenTradingJournal,
+                    modifier = Modifier.weight(1f)
+                )
+                SuiteActionTile(
+                    icon = Icons.Default.NotificationsActive,
+                    label = if (isHindi) "स्मार्ट अलर्ट" else "Alerts",
+                    accent = BearishCrimson,
+                    tag = "tile_smart_alerts",
+                    onClick = onOpenSmartAlerts,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SuiteActionTile(
+    icon: ImageVector,
+    label: String,
+    accent: Color,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = SlateCard,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.35f)),
+        modifier = modifier
+            .height(58.dp)
+            .clickable(onClick = onClick)
+            .testTag(tag)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(icon, contentDescription = label, tint = accent, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

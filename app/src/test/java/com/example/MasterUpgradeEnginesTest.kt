@@ -1,14 +1,18 @@
 package com.example
 
 import com.example.domain.engine.BacktestValidationEngine
+import com.example.domain.engine.IntradaySuiteEngine
 import com.example.domain.engine.MarketAnalyticsEngine
 import com.example.domain.engine.MarketDecisionEngine
 import com.example.domain.engine.NseUniverseRegistry
 import com.example.domain.engine.OhlcvBar
 import com.example.domain.engine.StockDeepAnalysisEngine
+import com.example.domain.model.BreakoutFilterType
 import com.example.domain.model.ChartTimeframe
+import com.example.domain.model.CommandCenterStatus
 import com.example.domain.model.DataStatus
 import com.example.domain.model.DerivativesChainSnapshot
+import com.example.domain.model.FactorImpact
 import com.example.domain.model.FiiDiiFlowData
 import com.example.domain.model.IndexListCategory
 import com.example.domain.model.IndexQuote
@@ -17,11 +21,17 @@ import com.example.domain.model.MarketUniverse
 import com.example.domain.model.NewsCountry
 import com.example.domain.model.NewsSentiment
 import com.example.domain.model.OfficialNewsItem
+import com.example.domain.model.OptionBuildupType
 import com.example.domain.model.OptionDecisionAction
+import com.example.domain.model.SmartAlertItem
+import com.example.domain.model.SmartAlertRuleType
 import com.example.domain.model.StockQuote
 import com.example.domain.model.StockRecommendation
 import com.example.domain.model.StockTechnicals
 import com.example.domain.model.TrackingDimension
+import com.example.domain.model.TradeConfirmationStage
+import com.example.domain.model.TradingJournalItem
+import com.example.domain.model.UnusualOiAlert
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -361,5 +371,222 @@ class MasterUpgradeEnginesTest {
         assertNotNull(longResult.maxDrawdownPct)
         assertNotNull(longResult.netReturnAfterCostsPct)
         assertEquals(0.12, longResult.estimatedCostPerTradePct, 0.001)
+    }
+
+    @Test
+    fun `module 11 trade confirmation blocks single-indicator and delayed setups and confirms aligned LIVE confluence`() {
+        val now = System.currentTimeMillis()
+        val quotes = buildQuotesWithTrend(bullish = true)
+        val niftyBars = buildBreakoutBars(22000.0, direction = 1)
+        val liveIndices = mapOf(
+            "^NSEI" to IndexQuote("^NSEI", "Nifty 50", "निफ्टी 50", niftyBars.last().close, 210.0, 0.9, niftyBars.last().close - 210.0, niftyBars.last().high, niftyBars.last().low, DataStatus.LIVE, "Test", now)
+        )
+        val macros = listOf(
+            MacroQuote("INDIAVIX", "^INDIAVIX", "India VIX", "VIX", "", 13.2, -3.5, DataStatus.LIVE, "Test", now)
+        )
+        val deriv = DerivativesChainSnapshot("NIFTY", 1_500_000L, 4.0, 1.28, 24000.0, 24500.0, 23800.0, 100_000L, 450_000L, DataStatus.LIVE, "NSE", now, "Live")
+        val breadth = MarketUniverse.entries.associateWith { MarketAnalyticsEngine.computeUniverseBreadth(it, quotes, liveIndices) }
+
+        val liveConfirms = IntradaySuiteEngine.computeTradeConfirmations(
+            indices = liveIndices,
+            indexDailyBars = mapOf("^NSEI" to niftyBars),
+            macroQuotes = macros,
+            niftyDerivatives = deriv,
+            bankNiftyDerivatives = null,
+            breadthByUniverse = breadth,
+            nowEpochMs = now
+        )
+        val niftyLive = liveConfirms.first { it.instrument == "NIFTY 50" }
+        assertEquals(TradeConfirmationStage.CONFIRMED, niftyLive.stage)
+        assertEquals(OptionDecisionAction.BUY_CE, niftyLive.action)
+        assertTrue(niftyLive.passedCount >= 5)
+
+        // Same setup with DELAYED feed must never become CONFIRMED
+        val delayedIndices = liveIndices.mapValues { (_, q) -> q.copy(dataStatus = DataStatus.DELAYED) }
+        val delayedConfirms = IntradaySuiteEngine.computeTradeConfirmations(
+            indices = delayedIndices,
+            indexDailyBars = mapOf("^NSEI" to niftyBars),
+            macroQuotes = macros,
+            niftyDerivatives = deriv,
+            bankNiftyDerivatives = null,
+            breadthByUniverse = breadth,
+            nowEpochMs = now
+        )
+        val niftyDelayed = delayedConfirms.first { it.instrument == "NIFTY 50" }
+        assertFalse(niftyDelayed.stage == TradeConfirmationStage.CONFIRMED)
+        assertEquals(OptionDecisionAction.WAIT, niftyDelayed.action)
+    }
+
+    @Test
+    fun `module 12 classifies all four option buildup states accurately`() {
+        assertEquals(OptionBuildupType.LONG_BUILDUP, IntradaySuiteEngine.classifyOptionBuildup(12.5, 50_000L))
+        assertEquals(OptionBuildupType.SHORT_BUILDUP, IntradaySuiteEngine.classifyOptionBuildup(-8.2, 42_000L))
+        assertEquals(OptionBuildupType.LONG_UNWINDING, IntradaySuiteEngine.classifyOptionBuildup(-5.0, -30_000L))
+        assertEquals(OptionBuildupType.SHORT_COVERING, IntradaySuiteEngine.classifyOptionBuildup(9.0, -25_000L))
+        assertEquals(OptionBuildupType.NEUTRAL, IntradaySuiteEngine.classifyOptionBuildup(null, 10_000L))
+    }
+
+    @Test
+    fun `module 13 breakout scanner filters bullish breakouts, bearish breakdowns, high volume and search`() {
+        val bullQuote = buildQuotesWithTrend(bullish = true).values.first().copy(
+            price = 1024.0,
+            dayHigh = 1025.0,
+            changePercent = 2.6,
+            technicals = StockTechnicals(1005.0, 1018.0, 1004.0, 66.0, 3.5, 1.5, 2.0, 2.4, isEma921BullishCross = true)
+        )
+        val bearQuote = buildQuotesWithTrend(bullish = false).values.last().copy(
+            price = 976.0,
+            dayLow = 975.0,
+            changePercent = -2.5,
+            technicals = StockTechnicals(995.0, 982.0, 996.0, 34.0, -3.5, -1.5, -2.0, 1.9, isEma921BearishCross = true)
+        )
+        val list = listOf(bullQuote, bearQuote)
+
+        val all = IntradaySuiteEngine.scanBreakoutsAndBreakdowns(list, BreakoutFilterType.ALL)
+        assertEquals(2, all.size)
+        val bullish = IntradaySuiteEngine.scanBreakoutsAndBreakdowns(list, BreakoutFilterType.BULLISH)
+        assertEquals(1, bullish.size)
+        assertEquals(FactorImpact.POSITIVE, bullish.first().direction)
+        val breakdowns = IntradaySuiteEngine.scanBreakoutsAndBreakdowns(list, BreakoutFilterType.BREAKDOWN)
+        assertEquals(1, breakdowns.size)
+        assertTrue(breakdowns.first().isBreakdown)
+        val highVol = IntradaySuiteEngine.scanBreakoutsAndBreakdowns(list, BreakoutFilterType.HIGH_VOLUME)
+        assertEquals(2, highVol.size)
+    }
+
+    @Test
+    fun `module 14 sector rotation intelligence ranks sectors by relative strength vs Nifty 50`() {
+        val quotes = buildQuotesWithTrend(bullish = true)
+        val sectors = MarketAnalyticsEngine.computeSectorScanner(quotes)
+        val nifty = IndexQuote("^NSEI", "Nifty 50", "निफ्टी 50", 24200.0, 120.0, 0.5, 24080.0, 24250.0, 24050.0, DataStatus.LIVE, "Test", System.currentTimeMillis())
+
+        val intel = IntradaySuiteEngine.computeSectorRotationIntelligence(sectors, nifty)
+        assertTrue(intel.rankedSectors.isNotEmpty())
+        assertEquals(3, intel.strongestThree.size)
+        assertEquals(3, intel.weakestThree.size)
+        assertEquals(0.5, intel.niftyChangePct!!, 0.001)
+        // Since all mock stocks are +2.0% and Nifty is +0.5%, RS should be ~ +1.5%
+        assertEquals(1.5, intel.rankedSectors.first().relativeStrengthVsNifty, 0.05)
+    }
+
+    @Test
+    fun `module 15 stop loss and position sizing calculator computes exact risk, qty and 1_5x 2_5x targets`() {
+        val res = IntradaySuiteEngine.calculateSmartStopLossAndTarget(
+            symbolLabel = "RELIANCE",
+            isLong = true,
+            capitalInr = 100_000.0,
+            riskPercent = 2.0, // ₹2,000 max risk
+            entryPrice = 1000.0,
+            customStopLoss = 980.0, // ₹20 risk per share -> 100 shares (capped by 100k/1000 = 100)
+            stockQuote = null
+        )
+        assertNotNull(res)
+        assertEquals(100, res!!.positionQuantity)
+        assertEquals(20.0, res.perUnitRiskInr, 0.01)
+        assertEquals(2000.0, res.riskAmountInr, 0.01)
+        assertEquals(1030.0, res.target1, 0.01) // 1000 + 20 * 1.5
+        assertEquals(1050.0, res.target2, 0.01) // 1000 + 20 * 2.5
+
+        // Invalid input returns null
+        assertNull(IntradaySuiteEngine.calculateSmartStopLossAndTarget("TCS", true, 0.0, 1.0, 1000.0))
+    }
+
+    @Test
+    fun `module 16 economic calendar builds India and US events in IST and links official RSS headlines`() {
+        val now = System.currentTimeMillis()
+        val news = listOf(
+            OfficialNewsItem("r1", "RBI Monetary Policy Committee keeps repo rate unchanged", "Liquidity update", "RBI", "https://rbi.org.in", true, NewsCountry.INDIA, TrackingDimension.RBI_POLICY, "10:15 AM IST", now, "2026-11-28", DataStatus.LIVE, NewsSentiment.NEUTRAL),
+            OfficialNewsItem("f1", "Federal Reserve FOMC statement signals data-dependent stance", "Rates", "Federal Reserve", "https://federalreserve.gov", true, NewsCountry.USA, TrackingDimension.US_FED_FOMC, "11:30 PM IST", now, "2026-11-28", DataStatus.LIVE, NewsSentiment.NEUTRAL)
+        )
+        val events = IntradaySuiteEngine.buildEconomicCalendar(news, emptyList())
+        assertTrue(events.size >= 7)
+        val rbi = events.first { it.id == "rbi_mpc" }
+        assertEquals(DataStatus.LIVE, rbi.dataStatus)
+        assertNotNull(rbi.linkedHeadline)
+        assertTrue(rbi.linkedHeadline!!.contains("RBI"))
+    }
+
+    @Test
+    fun `module 17 trading journal computes win rate, drawdown, strategy stats and detects SL discipline mistakes`() {
+        val trades = listOf(
+            TradingJournalItem(1L, "NIFTY 50", "BUY CE", 100.0, 130.0, 85.0, 130.0, 50, 1500.0, 2.0, "2026-11-26", "VWAP Breakout", "Strong VWAP & PCR confluence", 1000L),
+            TradingJournalItem(2L, "BANK NIFTY", "BUY PE", 200.0, 140.0, 180.0, 240.0, 30, -1800.0, -3.0, "2026-11-27", "Reversal", "Bad", 2000L),
+            TradingJournalItem(3L, "RELIANCE", "BUY", 1000.0, 960.0, 985.0, 1030.0, 20, -800.0, -2.67, "2026-11-28", "Reversal", "No", 3000L)
+        )
+        val stats = IntradaySuiteEngine.analyzeTradingJournal(trades)
+        assertEquals(3, stats.totalTrades)
+        assertEquals(1, stats.winningTrades)
+        assertEquals(2, stats.losingTrades)
+        assertEquals(33.33, stats.winRatePct, 0.2)
+        assertEquals(-1100.0, stats.totalPnlInr, 0.01)
+        assertEquals(2600.0, stats.maxDrawdownInr, 0.01) // Peak 1500 -> trough -1100 = 2600 drawdown
+        assertTrue("Should detect SL discipline breach", stats.detectedMistakes.any { it.contains("Stop-Loss Discipline") })
+        assertTrue("Should detect undocumented impulse entries", stats.detectedMistakes.any { it.contains("Undocumented") })
+    }
+
+    @Test
+    fun `module 18 smart alert evaluator triggers on price and OI spikes and suppresses duplicates within 30 mins`() {
+        val now = 1_700_000_000_000L
+        val indices = mapOf(
+            "^NSEI" to IndexQuote("^NSEI", "Nifty 50", "निफ्टी 50", 24550.0, 150.0, 0.6, 24400.0, 24560.0, 24390.0, DataStatus.LIVE, "Test", now)
+        )
+        val deriv = DerivativesChainSnapshot(
+            indexName = "NIFTY",
+            futuresOi = 1_500_000L,
+            futuresOiChangePct = 3.0,
+            pcr = 1.2,
+            maxPainStrike = 24500.0,
+            highestCallOiStrike = 24700.0,
+            highestPutOiStrike = 24300.0,
+            callWritingChange = 100_000L,
+            putWritingChange = 300_000L,
+            dataStatus = DataStatus.LIVE,
+            source = "NSE",
+            lastUpdatedEpochMs = now,
+            statusNote = "Live",
+            unusualOiAlerts = listOf(
+                UnusualOiAlert("NIFTY", 24500.0, "PE", 250_000L, 1_200_000L, OptionBuildupType.SHORT_BUILDUP, "Put writing surge")
+            )
+        )
+
+        val activeAlert = SmartAlertItem(1L, "NIFTY 50", "NIFTY 50", SmartAlertRuleType.PRICE_ABOVE, 24500.0, true, 0L, "", now - 60_000L)
+        val cooldownAlert = SmartAlertItem(2L, "NIFTY 50", "NIFTY 50", SmartAlertRuleType.PRICE_ABOVE, 24500.0, true, now - 5 * 60_000L, "Recently fired", now - 60_000L)
+        val oiAlert = SmartAlertItem(3L, "NIFTY 50", "NIFTY 50", SmartAlertRuleType.UNUSUAL_OI, null, true, 0L, "", now - 60_000L)
+
+        val hits = IntradaySuiteEngine.evaluateSmartAlerts(
+            alerts = listOf(activeAlert, cooldownAlert, oiAlert),
+            indices = indices,
+            stocks = emptyMap(),
+            niftyDerivatives = deriv,
+            bankNiftyDerivatives = null,
+            nowEpochMs = now
+        )
+        assertEquals(2, hits.size)
+        assertTrue(hits.any { it.alert.id == 1L })
+        assertTrue(hits.any { it.alert.id == 3L })
+        assertFalse("Cooldown alert must be suppressed", hits.any { it.alert.id == 2L })
+    }
+
+    @Test
+    fun `module 19 command center flags high volatility when VIX spikes`() {
+        val now = System.currentTimeMillis()
+        val highVixMacros = listOf(
+            MacroQuote("INDIAVIX", "^INDIAVIX", "India VIX", "VIX", "", 21.4, 8.5, DataStatus.LIVE, "Test", now)
+        )
+        val cc = IntradaySuiteEngine.buildCommandCenterSnapshot(
+            indices = emptyMap(),
+            macroQuotes = highVixMacros,
+            fiiDiiFlow = null,
+            niftyDerivatives = null,
+            breadth = null,
+            decision = null,
+            sectorRotationIntel = IntradaySuiteEngine.computeSectorRotationIntelligence(emptyList(), null),
+            breakoutItems = emptyList(),
+            tradeConfirmations = emptyList(),
+            economicEvents = emptyList(),
+            nowEpochMs = now
+        )
+        assertEquals(CommandCenterStatus.HIGH_VOLATILITY, cc.status)
+        assertTrue(cc.vixValueText.contains("21.40"))
     }
 }

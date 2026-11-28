@@ -253,7 +253,7 @@ fun AuthScreen(
             ) {
                 Image(
                     painter = painterResource(id = R.drawable.img_terminal_hero_1795837853892),
-                    contentDescription = "India-US Global Market Intelligence Command Center",
+                    contentDescription = "GLOBALMARKET IQ Market Intelligence Command Center",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -264,7 +264,7 @@ fun AuthScreen(
                             Brush.verticalGradient(
                                 listOf(
                                     Color.Transparent,
-                                    ObsidianCanvas.copy(alpha = 0.88f)
+                                    ObsidianCanvas.copy(alpha = 0.90f)
                                 )
                             )
                         )
@@ -280,23 +280,39 @@ fun AuthScreen(
                         border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.5f))
                     ) {
                         Text(
-                            text = "INDIA-US WATCH 2.0 • TERMINAL",
+                            text = "THINK • ANALYSE • TRADE SMART",
                             style = MaterialTheme.typography.labelSmall,
                             color = SaffronAmber,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        text = "India-US Market Intelligence",
-                        style = MaterialTheme.typography.displaySmall,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    Text(
-                        text = "Nifty Breadth • 15 NSE Sectors • 20 Policy Dimensions • Gemini AI",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_globalmarket_iq_logo_1795860898359),
+                            contentDescription = "GLOBALMARKET IQ Official Logo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(11.dp))
+                        )
+                        Column {
+                            Text(
+                                text = "GLOBALMARKET IQ",
+                                style = MaterialTheme.typography.headlineSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = "AI Decision Maker • Options Chain • 19-Module Intraday Suite",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
                 }
             }
 

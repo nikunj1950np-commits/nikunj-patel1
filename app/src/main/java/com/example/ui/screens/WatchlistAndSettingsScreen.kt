@@ -5,7 +5,9 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -53,10 +55,14 @@ import androidx.compose.runtime.setValue
 import androidx.credentials.CredentialManager
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.R
 import com.example.data.firebase.SavedAiReportDoc
 import com.example.data.firebase.WatchlistStockDoc
 import com.example.data.firebase.toSafeSentiment
@@ -95,7 +101,9 @@ fun WatchlistAndSettingsScreen(
     onUpdateAlertSettings: (breaking: Boolean, divergence: Boolean) -> Unit,
     onSendTestAlert: () -> Unit,
     onSignInSuccess: () -> Unit,
-    onSignOut: () -> Unit
+    onSignOut: () -> Unit,
+    onOpenStockAnalysis: (String) -> Unit = {},
+    onOpenSmartAlerts: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -253,7 +261,9 @@ fun WatchlistAndSettingsScreen(
                             colors = CardDefaults.cardColors(containerColor = CarbonSurface),
                             border = BorderStroke(1.dp, HairlineBorder),
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenStockAnalysis(doc.symbol) }
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(
@@ -465,6 +475,76 @@ fun WatchlistAndSettingsScreen(
                         Spacer(Modifier.width(8.dp))
                         Text(if (isHindi) "ब्रेकिंग अलर्ट नोटिफिकेशन टेस्ट करें" else "Enable & Test Breaking Alert Notification")
                     }
+                    OutlinedButton(
+                        onClick = onOpenSmartAlerts,
+                        border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.5f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_open_smart_alerts_btn")
+                    ) {
+                        Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(18.dp), tint = TelemetryCyan)
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (isHindi) "स्मार्ट प्राइस, तकनीकी और OI अलर्ट प्रबंधित करें" else "Manage Smart Price, Technical & OI Alerts",
+                            color = TelemetryCyan
+                        )
+                    }
+                }
+            }
+        }
+
+        // About GLOBALMARKET IQ
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = SlateCard),
+                border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.45f)),
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("about_globalmarket_iq_card")
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.img_globalmarket_iq_logo_1795860898359),
+                            contentDescription = "GLOBALMARKET IQ Logo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(50.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                        )
+                        Column {
+                            Text(
+                                text = "GLOBALMARKET IQ",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "Think • Analyse • Trade Smart",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = SaffronAmber,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Text(
+                        text = if (isHindi) {
+                            "19-मॉड्यूल भारतीय और वैश्विक मार्केट इंटेलिजेंस टर्मिनल: AI मार्केट डिसीजन मेकर, 3-स्टेज ट्रेड कन्फर्मेशन, लाइव ऑप्शन चेन, ब्रेकआउट स्कैनर, सेक्टर रोटेशन RS, स्टॉप लॉस कैलकुलेटर, इकोनॉमिक कैलेंडर, ट्रेडिंग जर्नल और स्मार्ट अलर्ट।"
+                        } else {
+                            "19-Module Indian & Global Market Intelligence Terminal: AI Market Decision Maker, 3-Stage Trade Confirmation, Options Chain Intelligence, Breakout Scanner, Sector Rotation RS, Stop Loss & Position Sizing Calculator, Economic Calendar, AI Trading Journal & Smart Alerts."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Data Integrity Policy: Zero fabricated prices, zero mock OI or option premiums. Every metric shows LIVE, DELAYED, EOD, or UNAVAILABLE with verified timestamps.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = BullishEmerald
+                    )
                 }
             }
         }
@@ -480,11 +560,12 @@ fun WatchlistAndSettingsScreen(
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("API & Data Provider Status", style = MaterialTheme.typography.titleSmall, color = TelemetryCyan)
                     Text("• NSE/BSE Indices & Equities: Yahoo Finance Public v8 API (Free / Zero-Budget, Delayed or EOD Historical)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                    Text("• NSE Options Chain & FII/DII Cash: NSE India Public Endpoints (Subject to NSE anti-bot session rules; labels UNAVAILABLE if blocked)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text("• India & US Govt News: Official PIB, RBI, SEBI, Federal Reserve & White House RSS (Free / Live)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                    Text("• Gemini AI Impact & Daily Report: Firebase AI Logic (gemini-3.8-flash, Zero API Key)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                    Text("• Gemini AI Impact & Daily Report: Firebase AI Logic (Zero API Key)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text("• Cloud Watchlist & Reports: Cloud Firestore Enterprise (Google Sign-In)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text(
-                        text = "• Optional Broker Real-Time Tick Adapter (2,000+ NSE All Listed): ${if (state.brokerAdapterConfigured) "BROKER_API_KEY Detected" else "Not configured — add BROKER_API_KEY in AI Studio Secrets for full tick-by-tick NSE all-listed breadth"}",
+                        text = "• Optional Broker Real-Time Tick Adapter (NSE All Listed & Tick-by-Tick Options): ${if (state.brokerAdapterConfigured) "BROKER_API_KEY Detected" else "Not configured — add BROKER_API_KEY in AI Studio Secrets for real-time tick-by-tick feeds"}",
                         style = MaterialTheme.typography.bodySmall,
                         color = SaffronAmber
                     )

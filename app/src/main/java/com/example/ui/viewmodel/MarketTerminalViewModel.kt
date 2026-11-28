@@ -15,11 +15,14 @@ import com.example.data.local.FiiDiiHistoryEntity
 import com.example.data.local.MarketHistoryDao
 import com.example.data.local.NewsImpactHistoryEntity
 import com.example.data.local.SectorSnapshotEntity
+import com.example.data.local.SmartAlertEntity
+import com.example.data.local.TradingJournalEntity
 import com.example.data.remote.ConfigurableBrokerAdapter
 import com.example.data.remote.FreePublicMarketDataProvider
 import com.example.data.remote.MarketDataProvider
 import com.example.data.remote.OfficialNewsRssService
 import com.example.domain.engine.BacktestValidationEngine
+import com.example.domain.engine.IntradaySuiteEngine
 import com.example.domain.engine.MarketAnalyticsEngine
 import com.example.domain.engine.MarketDecisionEngine
 import com.example.domain.engine.OhlcvBar
@@ -27,11 +30,14 @@ import com.example.domain.engine.StockDeepAnalysisEngine
 import com.example.domain.model.ApiConnectionStatus
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.BacktestValidationResult
+import com.example.domain.model.BreakoutScannerItem
 import com.example.domain.model.ChartTimeframe
+import com.example.domain.model.CommandCenterSnapshot
 import com.example.domain.model.DailyMarketReport
 import com.example.domain.model.DailyReportType
 import com.example.domain.model.DataStatus
 import com.example.domain.model.DerivativesChainSnapshot
+import com.example.domain.model.EconomicCalendarEvent
 import com.example.domain.model.FiiDiiAiInterpretation
 import com.example.domain.model.FiiDiiDerivativesData
 import com.example.domain.model.FiiDiiFlowData
@@ -51,11 +57,17 @@ import com.example.domain.model.NewsSentiment
 import com.example.domain.model.NseSector
 import com.example.domain.model.OfficialNewsItem
 import com.example.domain.model.SectorMetrics
+import com.example.domain.model.SectorRotationIntelligence
 import com.example.domain.model.SectorRotationSummary
+import com.example.domain.model.SmartAlertItem
+import com.example.domain.model.SmartAlertRuleType
 import com.example.domain.model.StockDeepAnalysis
 import com.example.domain.model.StockFilterType
 import com.example.domain.model.StockQuote
 import com.example.domain.model.TrackingDimension
+import com.example.domain.model.TradeConfirmationResult
+import com.example.domain.model.TradingJournalAnalytics
+import com.example.domain.model.TradingJournalItem
 import com.example.util.BreakingNewsNotifier
 import com.google.firebase.firestore.FirebaseFirestoreException
 import java.util.Calendar
@@ -152,6 +164,20 @@ data class TerminalUiState(
     val activeStockSymbol: String? = null,
     val selectedStockTimeframe: ChartTimeframe = ChartTimeframe.M15,
     val stockAnalysisState: AsyncPanelState<StockDeepAnalysis> = AsyncPanelState.Idle,
+
+    // GLOBALMARKET IQ Intraday Trading Suite (Modules 11–19)
+    val tradeConfirmations: List<TradeConfirmationResult> = emptyList(),
+    val breakoutItems: List<BreakoutScannerItem> = emptyList(),
+    val sectorRotationIntel: SectorRotationIntelligence = SectorRotationIntelligence(
+        niftyChangePct = null,
+        rankedSectors = emptyList(),
+        strongestThree = emptyList(),
+        weakestThree = emptyList(),
+        aiSummaryEn = "Syncing NSE sector relative strength vs Nifty 50...",
+        aiSummaryHi = "निफ्टी 50 के मुकाबले सेक्टर स्ट्रेंथ लोड हो रही है..."
+    ),
+    val economicCalendar: List<EconomicCalendarEvent> = emptyList(),
+    val commandCenter: CommandCenterSnapshot? = null,
 
     // Alert Preferences
     val breakingAlertsEnabled: Boolean = true,
@@ -272,6 +298,63 @@ class MarketTerminalViewModel(
     val dailyReportHistory: StateFlow<List<DailyMarketReport>> =
         historyDao.observeDailyReportHistory()
             .map { rows -> rows.map { it.toDomainReport() } }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val tradingJournalEntries: StateFlow<List<TradingJournalItem>> =
+        historyDao.observeTradingJournal()
+            .map { rows ->
+                rows.map { r ->
+                    val riskPerUnit = kotlin.math.abs(r.entryPrice - r.stopLoss)
+                    val rr = if (riskPerUnit > 0.0 && r.quantity > 0) {
+                        (r.profitLossInr / (riskPerUnit * r.quantity))
+                    } else null
+                    TradingJournalItem(
+                        id = r.id,
+                        instrument = r.instrument,
+                        side = r.side,
+                        entryPrice = r.entryPrice,
+                        exitPrice = r.exitPrice,
+                        stopLoss = r.stopLoss,
+                        targetPrice = r.targetPrice,
+                        quantity = r.quantity,
+                        profitLossInr = r.profitLossInr,
+                        achievedRR = rr,
+                        tradeDate = r.tradeDate,
+                        strategy = r.strategy,
+                        tradeReason = r.tradeReason,
+                        createdAtEpochMs = r.createdAtEpochMs
+                    )
+                }
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
+
+    val tradingJournalAnalytics: StateFlow<TradingJournalAnalytics> =
+        tradingJournalEntries
+            .map { IntradaySuiteEngine.analyzeTradingJournal(it) }
+            .stateIn(
+                viewModelScope,
+                SharingStarted.WhileSubscribed(5000L),
+                IntradaySuiteEngine.analyzeTradingJournal(emptyList())
+            )
+
+    val smartAlerts: StateFlow<List<SmartAlertItem>> =
+        historyDao.observeSmartAlerts()
+            .map { rows ->
+                rows.map { r ->
+                    SmartAlertItem(
+                        id = r.id,
+                        instrument = r.instrument,
+                        displayLabel = r.displayLabel,
+                        ruleType = SmartAlertRuleType.entries.firstOrNull { it.name == r.ruleType }
+                            ?: SmartAlertRuleType.PRICE_ABOVE,
+                        thresholdValue = r.thresholdValue,
+                        isEnabled = r.isEnabled,
+                        lastTriggeredEpochMs = r.lastTriggeredEpochMs,
+                        lastTriggeredSummary = r.lastTriggeredSummary,
+                        createdAtEpochMs = r.createdAtEpochMs
+                    )
+                }
+            }
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
     private var openingLeaderSector: NseSector? = null
@@ -479,6 +562,60 @@ class MarketTerminalViewModel(
                     }
                 }
 
+                // Modules 11, 13, 14, 16, 18, 19: GLOBALMARKET IQ Intraday Trading Suite
+                val tradeConfirmations = IntradaySuiteEngine.computeTradeConfirmations(
+                    indices = bundle.indices,
+                    indexDailyBars = bundle.indexDailyBars,
+                    macroQuotes = bundle.macroQuotes,
+                    niftyDerivatives = bundle.niftyDerivatives,
+                    bankNiftyDerivatives = bundle.bankNiftyDerivatives,
+                    breadthByUniverse = breadthMap,
+                    nowEpochMs = bundle.lastSyncEpochMs
+                )
+                val breakoutItems = IntradaySuiteEngine.scanBreakoutsAndBreakdowns(bundle.stockQuotes.values)
+                val sectorRotationIntel = IntradaySuiteEngine.computeSectorRotationIntelligence(
+                    sectorMetrics = sectors,
+                    niftyQuote = niftyQuote
+                )
+                val economicEvents = IntradaySuiteEngine.buildEconomicCalendar(
+                    officialNews = _uiState.value.officialNews,
+                    macroQuotes = bundle.macroQuotes
+                )
+                val commandCenter = IntradaySuiteEngine.buildCommandCenterSnapshot(
+                    indices = bundle.indices,
+                    macroQuotes = bundle.macroQuotes,
+                    fiiDiiFlow = bundle.fiiDiiFlow,
+                    niftyDerivatives = bundle.niftyDerivatives,
+                    breadth = niftyBreadth,
+                    decision = decisionSnapshot,
+                    sectorRotationIntel = sectorRotationIntel,
+                    breakoutItems = breakoutItems,
+                    tradeConfirmations = tradeConfirmations,
+                    economicEvents = economicEvents,
+                    nowEpochMs = bundle.lastSyncEpochMs
+                )
+
+                // Module 18: Evaluate active Smart Alerts with 30-min duplicate suppression
+                val triggeredAlerts = IntradaySuiteEngine.evaluateSmartAlerts(
+                    alerts = smartAlerts.value,
+                    indices = bundle.indices,
+                    stocks = bundle.stockQuotes,
+                    niftyDerivatives = bundle.niftyDerivatives,
+                    bankNiftyDerivatives = bundle.bankNiftyDerivatives,
+                    nowEpochMs = bundle.lastSyncEpochMs
+                )
+                triggeredAlerts.forEachIndexed { idx, hit ->
+                    historyDao.markSmartAlertTriggered(hit.alert.id, bundle.lastSyncEpochMs, hit.message)
+                    if (context != null) {
+                        BreakingNewsNotifier.sendAlert(
+                            context = context,
+                            title = hit.title,
+                            body = hit.message,
+                            notificationId = 4100 + (hit.alert.id.toInt() % 500) + idx
+                        )
+                    }
+                }
+
                 _uiState.update {
                     it.copy(
                         isRefreshingMarket = false,
@@ -502,7 +639,12 @@ class MarketTerminalViewModel(
                         bankNiftyDerivatives = bundle.bankNiftyDerivatives,
                         fiiDiiDerivatives = bundle.fiiDiiDerivatives,
                         marketDecision = decisionSnapshot,
-                        backtestResults = backtests
+                        backtestResults = backtests,
+                        tradeConfirmations = tradeConfirmations,
+                        breakoutItems = breakoutItems,
+                        sectorRotationIntel = sectorRotationIntel,
+                        economicCalendar = economicEvents,
+                        commandCenter = commandCenter
                     )
                 }
             } catch (e: CancellationException) {
@@ -616,13 +758,33 @@ class MarketTerminalViewModel(
                             officialNews = result.items
                         )
                     } else st.marketDecision
+                    val updatedCalendar = IntradaySuiteEngine.buildEconomicCalendar(
+                        officialNews = result.items,
+                        macroQuotes = st.macroQuotes
+                    )
+                    val updatedCommandCenter = if (st.indices.isNotEmpty()) {
+                        IntradaySuiteEngine.buildCommandCenterSnapshot(
+                            indices = st.indices,
+                            macroQuotes = st.macroQuotes,
+                            fiiDiiFlow = st.fiiDiiFlow,
+                            niftyDerivatives = st.niftyDerivatives,
+                            breadth = st.breadthByUniverse[MarketUniverse.NIFTY_50],
+                            decision = updatedDecision,
+                            sectorRotationIntel = st.sectorRotationIntel,
+                            breakoutItems = st.breakoutItems,
+                            tradeConfirmations = st.tradeConfirmations,
+                            economicEvents = updatedCalendar
+                        )
+                    } else st.commandCenter
                     st.copy(
                         isRefreshingNews = false,
                         officialNews = result.items,
                         newsActiveSources = result.activeSourceCount,
                         newsTotalSources = result.totalSourceCount,
                         newsError = result.errorSummary,
-                        marketDecision = updatedDecision
+                        marketDecision = updatedDecision,
+                        economicCalendar = updatedCalendar,
+                        commandCenter = updatedCommandCenter
                     )
                 }
             } catch (e: CancellationException) {
@@ -1069,11 +1231,135 @@ class MarketTerminalViewModel(
         }
     }
 
+    // =========================================================================
+    // MODULE 17 & 18: Trading Journal & Smart Alerts CRUD Operations
+    // =========================================================================
+
+    fun addTradingJournalEntry(
+        instrument: String,
+        side: String,
+        entryPrice: Double,
+        exitPrice: Double,
+        stopLoss: Double,
+        targetPrice: Double,
+        quantity: Int,
+        tradeDate: String,
+        strategy: String,
+        tradeReason: String
+    ) {
+        val cleaned = instrument.trim().uppercase(Locale.US)
+        if (cleaned.isEmpty() || entryPrice <= 0.0 || exitPrice <= 0.0 || quantity <= 0) {
+            _uiState.update { it.copy(userMessage = "Enter valid Instrument, Entry, Exit, and Quantity.") }
+            return
+        }
+        val isShort = side.equals("SELL", ignoreCase = true)
+        val pnl = if (isShort) (entryPrice - exitPrice) * quantity else (exitPrice - entryPrice) * quantity
+        viewModelScope.launch {
+            historyDao.insertTradingJournalEntry(
+                TradingJournalEntity(
+                    instrument = cleaned,
+                    side = side,
+                    entryPrice = entryPrice,
+                    exitPrice = exitPrice,
+                    stopLoss = stopLoss,
+                    targetPrice = targetPrice,
+                    quantity = quantity,
+                    profitLossInr = pnl,
+                    tradeDate = tradeDate.ifBlank { todayDateStr() },
+                    strategy = strategy.ifBlank { "Price Action" },
+                    tradeReason = tradeReason.trim(),
+                    createdAtEpochMs = System.currentTimeMillis()
+                )
+            )
+            _uiState.update { it.copy(userMessage = "Trade logged in GLOBALMARKET IQ Journal.") }
+        }
+    }
+
+    fun deleteTradingJournalEntry(id: Long) {
+        viewModelScope.launch {
+            historyDao.deleteTradingJournalEntry(id)
+            _uiState.update { it.copy(userMessage = "Journal entry removed.") }
+        }
+    }
+
+    fun addSmartAlert(
+        instrument: String,
+        ruleType: SmartAlertRuleType,
+        thresholdValue: Double?,
+        context: Context? = null
+    ) {
+        val raw = instrument.trim().uppercase(Locale.US)
+        if (raw.isEmpty()) {
+            _uiState.update { it.copy(userMessage = "Enter an instrument (e.g. NIFTY 50, BANK NIFTY, RELIANCE).") }
+            return
+        }
+        if (ruleType.needsThreshold && (thresholdValue == null || thresholdValue <= 0.0)) {
+            _uiState.update { it.copy(userMessage = "Enter a valid numeric threshold for ${ruleType.labelEn}.") }
+            return
+        }
+        val normalized = when (raw) {
+            "NIFTY", "NIFTY50", "NIFTY 50" -> "NIFTY 50"
+            "BANKNIFTY", "BANK NIFTY" -> "BANK NIFTY"
+            "SENSEX", "SENSEX30", "SENSEX 30" -> "SENSEX"
+            else -> if (raw.endsWith(".NS")) raw else "$raw.NS"
+        }
+        val label = normalized.removeSuffix(".NS")
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            val newId = historyDao.insertSmartAlert(
+                SmartAlertEntity(
+                    instrument = normalized,
+                    displayLabel = label,
+                    ruleType = ruleType.name,
+                    thresholdValue = thresholdValue,
+                    isEnabled = true,
+                    lastTriggeredEpochMs = 0L,
+                    lastTriggeredSummary = "",
+                    createdAtEpochMs = now
+                )
+            )
+            // Immediate check against current loaded quotes so user sees instant trigger if already met
+            val state = _uiState.value
+            val createdItem = SmartAlertItem(newId, normalized, label, ruleType, thresholdValue, true, 0L, "", now)
+            val hits = IntradaySuiteEngine.evaluateSmartAlerts(
+                alerts = listOf(createdItem),
+                indices = state.indices,
+                stocks = state.allStockQuotes,
+                niftyDerivatives = state.niftyDerivatives,
+                bankNiftyDerivatives = state.bankNiftyDerivatives,
+                nowEpochMs = now
+            )
+            val hit = hits.firstOrNull()
+            if (hit != null) {
+                historyDao.markSmartAlertTriggered(newId, now, hit.message)
+                if (context != null) {
+                    BreakingNewsNotifier.sendAlert(context, hit.title, hit.message, notificationId = 4100 + (newId.toInt() % 500))
+                }
+                _uiState.update { it.copy(userMessage = "Alert triggered: ${hit.message}") }
+            } else {
+                _uiState.update { it.copy(userMessage = "Smart Alert active for $label (${ruleType.labelEn}).") }
+            }
+        }
+    }
+
+    fun toggleSmartAlert(id: Long, enabled: Boolean) {
+        viewModelScope.launch {
+            historyDao.updateSmartAlertEnabled(id, enabled)
+        }
+    }
+
+    fun deleteSmartAlert(id: Long) {
+        viewModelScope.launch {
+            historyDao.deleteSmartAlert(id)
+            _uiState.update { it.copy(userMessage = "Smart Alert deleted.") }
+        }
+    }
+
     fun sendTestBreakingNotification(context: Context) {
         val state = _uiState.value
         val topNews = state.officialNews.firstOrNull()
-        val title = topNews?.let { "India-US Alert: ${it.sourceName}" }
-            ?: "India-US Watch: ${state.marketAssessment.headlineEn}"
+        val title = topNews?.let { "GLOBALMARKET IQ Alert: ${it.sourceName}" }
+            ?: "GLOBALMARKET IQ: ${state.marketAssessment.headlineEn}"
         val body = topNews?.title ?: state.marketAssessment.explanationEn
         val sent = BreakingNewsNotifier.sendAlert(context, title, body, notificationId = 3001)
         _uiState.update {

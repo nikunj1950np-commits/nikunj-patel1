@@ -65,7 +65,7 @@ data class TradingDecisionSignal(
 )
 
 data class DerivativesChainSnapshot(
-    val indexName: String, // NIFTY or BANKNIFTY
+    val indexName: String, // NIFTY, BANKNIFTY, or SENSEX
     val futuresOi: Long?,
     val futuresOiChangePct: Double?,
     val pcr: Double?,
@@ -77,7 +77,11 @@ data class DerivativesChainSnapshot(
     val dataStatus: DataStatus,
     val source: String,
     val lastUpdatedEpochMs: Long,
-    val statusNote: String
+    val statusNote: String,
+    val expiryDate: String? = null,
+    val underlyingPrice: Double? = null,
+    val strikeRows: List<OptionChainStrikeRow> = emptyList(),
+    val unusualOiAlerts: List<UnusualOiAlert> = emptyList()
 )
 
 data class MarketDecisionSnapshot(

@@ -106,6 +106,36 @@ data class DailyReportHistoryEntity(
     val savedAtEpochMs: Long
 )
 
+@Entity(tableName = "trading_journal_entries")
+data class TradingJournalEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val instrument: String,
+    val side: String,
+    val entryPrice: Double,
+    val exitPrice: Double,
+    val stopLoss: Double,
+    val targetPrice: Double,
+    val quantity: Int,
+    val profitLossInr: Double,
+    val tradeDate: String,
+    val strategy: String,
+    val tradeReason: String,
+    val createdAtEpochMs: Long
+)
+
+@Entity(tableName = "smart_market_alerts")
+data class SmartAlertEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0L,
+    val instrument: String,
+    val displayLabel: String,
+    val ruleType: String,
+    val thresholdValue: Double?,
+    val isEnabled: Boolean,
+    val lastTriggeredEpochMs: Long,
+    val lastTriggeredSummary: String,
+    val createdAtEpochMs: Long
+)
+
 @Dao
 interface MarketHistoryDao {
 
@@ -123,6 +153,30 @@ interface MarketHistoryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDailyReportHistory(entry: DailyReportHistoryEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTradingJournalEntry(entry: TradingJournalEntity): Long
+
+    @Query("DELETE FROM trading_journal_entries WHERE id = :id")
+    suspend fun deleteTradingJournalEntry(id: Long)
+
+    @Query("SELECT * FROM trading_journal_entries ORDER BY createdAtEpochMs DESC")
+    fun observeTradingJournal(): Flow<List<TradingJournalEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSmartAlert(alert: SmartAlertEntity): Long
+
+    @Query("UPDATE smart_market_alerts SET isEnabled = :enabled WHERE id = :id")
+    suspend fun updateSmartAlertEnabled(id: Long, enabled: Boolean)
+
+    @Query("UPDATE smart_market_alerts SET lastTriggeredEpochMs = :triggeredMs, lastTriggeredSummary = :summary WHERE id = :id")
+    suspend fun markSmartAlertTriggered(id: Long, triggeredMs: Long, summary: String)
+
+    @Query("DELETE FROM smart_market_alerts WHERE id = :id")
+    suspend fun deleteSmartAlert(id: Long)
+
+    @Query("SELECT * FROM smart_market_alerts ORDER BY createdAtEpochMs DESC")
+    fun observeSmartAlerts(): Flow<List<SmartAlertEntity>>
 
     @Query("SELECT * FROM breadth_snapshots WHERE universeId = :universeId AND dateStr = :dateStr ORDER BY timestampEpochMs ASC")
     fun observeBreadthForDate(universeId: String, dateStr: String): Flow<List<BreadthSnapshotEntity>>
@@ -161,9 +215,11 @@ interface MarketHistoryDao {
         SectorSnapshotEntity::class,
         NewsImpactHistoryEntity::class,
         FiiDiiHistoryEntity::class,
-        DailyReportHistoryEntity::class
+        DailyReportHistoryEntity::class,
+        TradingJournalEntity::class,
+        SmartAlertEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class MarketHistoryDatabase : RoomDatabase() {

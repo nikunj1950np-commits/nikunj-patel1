@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -67,7 +68,8 @@ fun BreadthAndSectorsScreen(
     historyPoints: List<HistoricalBreadthPoint>,
     availableDates: List<String>,
     onSelectUniverse: (MarketUniverse) -> Unit,
-    onSelectHistoryDate: (String) -> Unit
+    onSelectHistoryDate: (String) -> Unit,
+    onOpenStockAnalysis: (String) -> Unit = {}
 ) {
     val isHindi = state.language == AppLanguage.HI
     var subTab by remember { mutableIntStateOf(0) } // 0 = 9 Universes, 1 = 15 Sectors, 2 = Rotation & History
@@ -129,17 +131,75 @@ fun BreadthAndSectorsScreen(
             1 -> {
                 item {
                     SectionHeader(
-                        title = if (isHindi) "15 NSE सेक्टर लाइव स्कैनर" else "15 NSE Sector-Wise Live Scanner",
-                        subtitle = if (isHindi) "सबसे मजबूत से कमजोर प्रदर्शन क्रम में" else "Sorted strongest to weakest with strongest/weakest constituent"
+                        title = if (isHindi) "15 NSE सेक्टर लाइव स्कैनर + RS बनाम निफ्टी" else "15 NSE Sector Live Scanner + RS vs Nifty 50",
+                        subtitle = if (isHindi) "निफ्टी 50 के मुकाबले सापेक्ष शक्ति • किसी भी शेयर पर टैप करें" else "Relative Strength vs Nifty 50 • Tap any leader/laggard stock for AI Analysis"
                     )
                 }
+                val rsMap = state.sectorRotationIntel.rankedSectors.associateBy { it.metrics.sector }
                 items(state.sectorMetrics, key = { it.sector.id }) { sec ->
-                    SectorDetailCard(sec, isHindi)
+                    SectorDetailCard(
+                        sec = sec,
+                        rsItem = rsMap[sec.sector],
+                        isHindi = isHindi,
+                        onOpenStockAnalysis = onOpenStockAnalysis
+                    )
                 }
             }
 
             else -> {
                 item {
+                    val rotIntel = state.sectorRotationIntel
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SlateCard),
+                        border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = if (isHindi) "मॉड्यूल 14: सेक्टर रोटेशन इंटेलिजेंस (RS बनाम निफ्टी 50)" else "MODULE 14: Sector Rotation Intelligence (RS vs Nifty 50)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = TelemetryCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (isHindi) rotIntel.aiSummaryHi else rotIntel.aiSummaryEn,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (rotIntel.strongestThree.isNotEmpty()) {
+                                Text(
+                                    text = if (isHindi) "सबसे मजबूत 3 सेक्टर (उच्च सापेक्ष शक्ति)" else "Strongest 3 Sectors (Outperforming Nifty 50)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = BullishEmerald,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                rotIntel.strongestThree.forEach { item ->
+                                    Text(
+                                        text = "• ${item.metrics.sector.shortName} (RS ${formatSignedPct(item.relativeStrengthVsNifty)}): ${if (isHindi) item.reasonHi else item.reasonEn}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            if (rotIntel.weakestThree.isNotEmpty()) {
+                                Text(
+                                    text = if (isHindi) "सबसे कमजोर 3 सेक्टर (सापेक्ष कमजोरी)" else "Weakest 3 Sectors (Lagging Nifty 50)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = BearishCrimson,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                rotIntel.weakestThree.forEach { item ->
+                                    Text(
+                                        text = "• ${item.metrics.sector.shortName} (RS ${formatSignedPct(item.relativeStrengthVsNifty)}): ${if (isHindi) item.reasonHi else item.reasonEn}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
                     val rotation = state.sectorRotation
                     SectionHeader(
                         title = if (isHindi) "सेक्टर रोटेशन स्कैनर" else "Sector Rotation Scanner",
@@ -331,7 +391,12 @@ private fun UniverseBreadthCard(
 }
 
 @Composable
-private fun SectorDetailCard(sec: SectorMetrics, isHindi: Boolean) {
+private fun SectorDetailCard(
+    sec: SectorMetrics,
+    rsItem: com.example.domain.model.SectorRelativeStrengthItem?,
+    isHindi: Boolean,
+    onOpenStockAnalysis: (String) -> Unit
+) {
     val (trendBg, trendFg) = when (sec.trend) {
         SectorTrend.BULLISH -> BullishEmeraldBg to BullishEmerald
         SectorTrend.BEARISH -> BearishCrimsonBg to BearishCrimson
@@ -356,12 +421,27 @@ private fun SectorDetailCard(sec: SectorMetrics, isHindi: Boolean) {
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Constituents: ${sec.totalConstituents} • Vol: ${formatCompactVolume(sec.totalVolume)} • Flow Proxy: ${String.format(Locale.US, "%+.2f", sec.proxyMoneyFlowScore)}",
+                        text = "Constituents: ${sec.totalConstituents} • Vol: ${formatCompactVolume(sec.totalVolume)} • Flow: ${String.format(Locale.US, "%+.2f", sec.proxyMoneyFlowScore)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (rsItem != null) {
+                        val rsPos = rsItem.relativeStrengthVsNifty >= 0.0
+                        Surface(
+                            color = if (rsPos) TelemetryCyanBg else BearishCrimsonBg,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "RS ${formatSignedPct(rsItem.relativeStrengthVsNifty)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (rsPos) TelemetryCyan else BearishCrimson,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                     Text(
                         text = formatSignedPct(sec.pctChange),
                         style = MaterialTheme.typography.labelLarge,
@@ -387,24 +467,42 @@ private fun SectorDetailCard(sec: SectorMetrics, isHindi: Boolean) {
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
                     text = "UP ${sec.upCount} / DN ${sec.downCount} / UNCH ${sec.unchangedCount}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                val topStock = sec.strongestStock
                 Text(
-                    text = "Top: ${sec.strongestStock?.let { "${it.shortSymbol} (${formatSignedPct(it.changePercent)})" } ?: "—"}",
+                    text = "Top: ${topStock?.let { "${it.shortSymbol} (${formatSignedPct(it.changePercent)}) →" } ?: "—"}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = BullishEmerald
+                    color = BullishEmerald,
+                    modifier = if (topStock != null) {
+                        Modifier
+                            .clickable { onOpenStockAnalysis(topStock.symbol) }
+                            .padding(vertical = 4.dp)
+                    } else Modifier
                 )
             }
             if (sec.weakestStock != null) {
+                val weakStock = sec.weakestStock
                 Text(
-                    text = "Weakest: ${sec.weakestStock.shortSymbol} (${formatSignedPct(sec.weakestStock.changePercent)})",
+                    text = "Weakest: ${weakStock.shortSymbol} (${formatSignedPct(weakStock.changePercent)}) →",
                     style = MaterialTheme.typography.labelSmall,
-                    color = BearishCrimson
+                    color = BearishCrimson,
+                    modifier = Modifier
+                        .clickable { onOpenStockAnalysis(weakStock.symbol) }
+                        .padding(vertical = 4.dp)
+                )
+            }
+            if (rsItem != null) {
+                Text(
+                    text = if (isHindi) rsItem.reasonHi else rsItem.reasonEn,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
