@@ -26,13 +26,26 @@ import com.example.data.remote.FreePublicMarketDataProvider
 import com.example.data.remote.MarketDataProvider
 import com.example.data.remote.MarketFeedBundle
 import com.example.data.remote.OfficialNewsRssService
+import com.example.data.remote.iifl.IiflBackendSettings
+import com.example.data.remote.iifl.IiflBackendUrlValidation
+import com.example.data.remote.iifl.IiflConnectionState
+import com.example.data.remote.iifl.IiflExchangeSegment
+import com.example.data.remote.iifl.IiflIntegrationTelemetry
+import com.example.data.remote.iifl.IiflReadOnlyRepository
+import com.example.data.remote.iifl.IiflResult
+import com.example.domain.engine.AdvancedMacroBiasEngine
+import com.example.domain.engine.AdvancedMarketScannerEngine
+import com.example.domain.engine.AdvancedOptionsIntelligenceEngine
 import com.example.domain.engine.AdvancedTradingEngine
 import com.example.domain.engine.BacktestValidationEngine
 import com.example.domain.engine.IntradaySuiteEngine
 import com.example.domain.engine.MarketAnalyticsEngine
+import com.example.domain.engine.MarketBiasAssessment
 import com.example.domain.engine.MarketDecisionEngine
 import com.example.domain.engine.MarketSessionEngine
 import com.example.domain.engine.OhlcvBar
+import com.example.domain.engine.OptionsAnalysisSummary
+import com.example.domain.engine.ScannerSetupResult
 import com.example.domain.engine.StockDeepAnalysisEngine
 import com.example.domain.model.ApiConnectionStatus
 import com.example.domain.model.AppLanguage
@@ -224,8 +237,21 @@ data class TerminalUiState(
     val breakingAlertsEnabled: Boolean = true,
     val divergenceAlertsEnabled: Boolean = true,
 
+    // IIFL Read-Only Backend Integration Telemetry (Zero secrets in APK, Read-Only)
+    val iiflTelemetry: IiflIntegrationTelemetry = IiflIntegrationTelemetry(),
+
     // AI Feature Status
     val aiPlaceholderNotice: Boolean = false,
+
+    // Phase 3A: Advanced Intraday & Swing Scanner Setups
+    val advancedIntradaySetups: List<ScannerSetupResult> = emptyList(),
+    val advancedSwingSetups: List<ScannerSetupResult> = emptyList(),
+
+    // Phase 3B: Advanced Options Intelligence Summaries
+    val optionsIntelligenceSummary: OptionsAnalysisSummary? = null,
+
+    // Phase 3C: Advanced Macro Bias Assessment
+    val marketBiasAssessment: MarketBiasAssessment? = null,
 
     // Transient UI Banner / Snackbar feedback
     val userMessage: String? = null
@@ -239,16 +265,21 @@ class MarketTerminalViewModel(
     private val marketProvider: MarketDataProvider = FreePublicMarketDataProvider(),
     private val newsService: OfficialNewsRssService = OfficialNewsRssService(),
     private val aiService: MarketAiRepository = PlaceholderMarketAiRepository(),
-    private val brokerAdapter: ConfigurableBrokerAdapter = ConfigurableBrokerAdapter()
+    private val brokerAdapter: ConfigurableBrokerAdapter = ConfigurableBrokerAdapter(),
+    private val iiflRepository: IiflReadOnlyRepository? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
         TerminalUiState(
-            brokerAdapterConfigured = brokerAdapter.isConfigured(),
-            aiPlaceholderNotice = aiService.isPlaceholderMode
+            brokerAdapterConfigured = brokerAdapter.isConfigured() || (iiflRepository?.isBackendUrlValid() == true),
+            aiPlaceholderNotice = aiService.isPlaceholderMode,
+            iiflTelemetry = iiflRepository?.telemetry?.value ?: IiflIntegrationTelemetry()
         )
     )
     val uiState: StateFlow<TerminalUiState> = _uiState.asStateFlow()
+
+    val iiflSettings: StateFlow<IiflBackendSettings> =
+        iiflRepository?.settings ?: MutableStateFlow(IiflBackendSettings()).asStateFlow()
 
     private val _historyQueryTrigger = MutableStateFlow(
         MarketUniverse.NIFTY_50.id to todayDateStr()
@@ -474,12 +505,33 @@ class MarketTerminalViewModel(
 
     init {
         observeUserPreferences()
+        observeIiflTelemetry()
         hydrateCachedRoomBreadth()
         searchGlobalStocks("")
         refreshAllData()
         startAutoRefreshLoop()
         startActiveTradeMonitorLoop()
         startIntradayReportScheduler()
+    }
+
+    private fun observeIiflTelemetry() {
+        val repo = iiflRepository ?: return
+        viewModelScope.launch {
+            repo.telemetry.collect { tele ->
+                _uiState.update { st ->
+                    val err = tele.lastErrorMessage
+                    st.copy(
+                        iiflTelemetry = tele,
+                        brokerAdapterConfigured = brokerAdapter.isConfigured() || repo.isBackendUrlValid(),
+                        statusDetail = if (repo.isConfiguredAndEnabled() && !err.isNullOrBlank()) {
+                            "IIFL Backend Error: $err"
+                        } else {
+                            st.statusDetail
+                        }
+                    )
+                }
+            }
+        }
     }
 
     /**
@@ -976,6 +1028,19 @@ class MarketTerminalViewModel(
             sectorMetrics = sectors,
             niftyQuote = niftyQuote
         )
+        val advancedIntradayStage1 = AdvancedMarketScannerEngine.scanIntraday(
+            stocks = stocks.values.toList(),
+            timeframe = "5m",
+            marketBreadth = niftyBreadth
+        )
+        val advancedSwingStage1 = AdvancedMarketScannerEngine.scanSwing(
+            stocks = stocks.values.toList()
+        )
+        val macroBiasStage1 = AdvancedMacroBiasEngine.computeMarketBias(
+            fiiFlow = _uiState.value.fiiDiiFlow,
+            macros = macroQuotes,
+            breadth = niftyBreadth
+        )
 
         _uiState.update { st ->
             st.copy(
@@ -990,6 +1055,9 @@ class MarketTerminalViewModel(
                 sectorMetrics = sectors,
                 sectorRotation = rotation,
                 sectorRotationIntel = sectorRotationIntel,
+                advancedIntradaySetups = advancedIntradayStage1,
+                advancedSwingSetups = advancedSwingStage1,
+                marketBiasAssessment = macroBiasStage1,
                 statusDetail = "Core Breadth (${stocks.size} stocks) synced — loading remaining universe & F&O..."
             )
         }
@@ -1042,10 +1110,21 @@ class MarketTerminalViewModel(
             source = "NSE India Official F&O Participant Flow",
             statusNote = "NSE F&O participant flow unavailable on mobile network."
         )
-        val detailMsg = when (status) {
-            ApiConnectionStatus.CONNECTED ->
-                "Synced $loadedIndices indices & ${mergedStocks.size} verified NSE constituents. Public feeds carry standard exchange delay."
-            ApiConnectionStatus.PARTIAL ->
+        val iiflTele = iiflRepository?.telemetry?.value
+        val iiflActive = iiflRepository?.isConfiguredAndEnabled() == true
+        val effectiveStatus = if (iiflActive && iiflTele != null &&
+            (iiflTele.connectionState == IiflConnectionState.ERROR || iiflTele.connectionState == IiflConnectionState.AUTH_EXPIRED)
+        ) {
+            if (loadedIndices > 0 || mergedStocks.isNotEmpty()) ApiConnectionStatus.PARTIAL else ApiConnectionStatus.OFFLINE
+        } else {
+            status
+        }
+        val detailMsg = when {
+            iiflActive && !iiflTele?.lastErrorMessage.isNullOrBlank() ->
+                "IIFL Backend notice: ${iiflTele?.lastErrorMessage}"
+            effectiveStatus == ApiConnectionStatus.CONNECTED ->
+                "Synced $loadedIndices indices & ${mergedStocks.size} verified NSE constituents."
+            effectiveStatus == ApiConnectionStatus.PARTIAL ->
                 "Partial feed: $loadedIndices indices & ${mergedStocks.size} stocks loaded. Unavailable fields stay blank."
             else ->
                 "Network unreachable or rate-limited. Zero fabricated prices shown."
@@ -1060,7 +1139,7 @@ class MarketTerminalViewModel(
             bankNiftyDerivatives = nseDirect?.bankNiftyDerivatives ?: fallbackDeriv("BANK NIFTY"),
             fiiDiiDerivatives = nseDirect?.fiiDiiDerivatives ?: fallbackFiiDeriv,
             finniftyDerivatives = nseDirect?.finniftyDerivatives ?: fallbackDeriv("FINNIFTY"),
-            connectionStatus = status,
+            connectionStatus = effectiveStatus,
             activeProviderName = marketProvider.providerName,
             statusDetail = detailMsg,
             lastSyncEpochMs = now
@@ -1286,6 +1365,39 @@ class MarketTerminalViewModel(
                     }
                 }
 
+                // Phase 3A: Advanced Intraday & Swing Scanner Setups (Full Universe)
+                val advancedIntradayFull = AdvancedMarketScannerEngine.scanIntraday(
+                    stocks = bundle.stockQuotes.values.toList(),
+                    timeframe = "5m",
+                    marketBreadth = niftyBreadth
+                )
+                val advancedSwingFull = AdvancedMarketScannerEngine.scanSwing(
+                    stocks = bundle.stockQuotes.values.toList()
+                )
+
+                // Phase 3B: Advanced Options Intelligence Summary
+                val activeDeriv = bundle.niftyDerivatives ?: bundle.bankNiftyDerivatives ?: bundle.finniftyDerivatives
+                val optionsSummaryFull = activeDeriv?.let { deriv ->
+                    val spot = bundle.indices["^NSEI"]?.price ?: bundle.indices["^NSEBANK"]?.price ?: 24000.0
+                    val quote = bundle.stockQuotes["^NSEI"] ?: bundle.stockQuotes["^NSEBANK"]
+                    if (deriv.strikeRows.isNotEmpty()) {
+                        AdvancedOptionsIntelligenceEngine.analyzeOptionsIntelligence(
+                            symbol = deriv.indexName,
+                            spotPrice = spot,
+                            rows = deriv.strikeRows,
+                            technicals = quote?.technicals,
+                            expiryDateStr = deriv.expiryDate
+                        )
+                    } else null
+                }
+
+                // Phase 3C: Advanced Macro Bias Assessment
+                val macroBiasFull = AdvancedMacroBiasEngine.computeMarketBias(
+                    fiiFlow = bundle.fiiDiiFlow,
+                    macros = bundle.macroQuotes,
+                    breadth = niftyBreadth
+                )
+
                 _uiState.update {
                     it.copy(
                         isRefreshingMarket = false,
@@ -1324,6 +1436,10 @@ class MarketTerminalViewModel(
                         intradayTips = intradayTips,
                         detailedBreadthByUniverse = detailedBreadth,
                         liveTradeAlerts = (newTradeAlerts + it.liveTradeAlerts).take(25),
+                        advancedIntradaySetups = advancedIntradayFull,
+                        advancedSwingSetups = advancedSwingFull,
+                        optionsIntelligenceSummary = optionsSummaryFull ?: it.optionsIntelligenceSummary,
+                        marketBiasAssessment = macroBiasFull,
                         retryAttempt = if (bundle.connectionStatus == ApiConnectionStatus.OFFLINE) it.retryAttempt else 0
                     )
                 }
@@ -1762,7 +1878,11 @@ class MarketTerminalViewModel(
                     dayLow = parsed.dayLow,
                     volume = parsed.regularMarketVolume,
                     dataStatus = parsed.dataStatus,
-                    source = "Yahoo Finance (${parsed.exchangeName})",
+                    source = if (parsed.exchangeName.startsWith("IIFL", ignoreCase = true)) {
+                        "${parsed.exchangeName} Read-Only Backend"
+                    } else {
+                        "Yahoo Finance (${parsed.exchangeName})"
+                    },
                     dataTimestampEpochMs = parsed.marketTimeMs,
                     allNews = state.officialNews,
                     openPrice = parsed.openPrice,
@@ -1819,17 +1939,36 @@ class MarketTerminalViewModel(
             try {
                 val chain = marketProvider.fetchOptionsChainForSymbol(symbol, selectedExpiry)
                 if (chain != null) {
-                    _uiState.update { it.copy(activeStockOptionsChain = AsyncPanelState.Success(chain)) }
+                    val stockQuote = _uiState.value.allStockQuotes[symbol]
+                    val summary = AdvancedOptionsIntelligenceEngine.analyzeOptionsIntelligence(
+                        symbol = symbol,
+                        spotPrice = chain.underlyingPrice ?: 0.0,
+                        rows = chain.strikeRows,
+                        technicals = stockQuote?.technicals,
+                        expiryDateStr = chain.selectedExpiry
+                    )
+                    _uiState.update {
+                        it.copy(
+                            activeStockOptionsChain = AsyncPanelState.Success(chain),
+                            optionsIntelligenceSummary = summary
+                        )
+                    }
                 } else {
                     _uiState.update {
-                        it.copy(activeStockOptionsChain = AsyncPanelState.Error("Options chain unavailable for $symbol."))
+                        it.copy(
+                            activeStockOptionsChain = AsyncPanelState.Error("Options chain unavailable for $symbol."),
+                            optionsIntelligenceSummary = null
+                        )
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 _uiState.update {
-                    it.copy(activeStockOptionsChain = AsyncPanelState.Error(e.localizedMessage ?: "Options chain fetch failed."))
+                    it.copy(
+                        activeStockOptionsChain = AsyncPanelState.Error(e.localizedMessage ?: "Options chain fetch failed."),
+                        optionsIntelligenceSummary = null
+                    )
                 }
             }
         }
@@ -2282,6 +2421,74 @@ class MarketTerminalViewModel(
                     "Notification permission required. Please grant notification access."
                 }
             )
+        }
+    }
+
+    fun saveIiflBackendConfig(rawBaseUrl: String, enableIiflFeed: Boolean) {
+        val repo = iiflRepository ?: return
+        viewModelScope.launch {
+            when (val res = repo.saveConfiguration(rawBaseUrl, enableIiflFeed)) {
+                IiflBackendUrlValidation.Unconfigured -> {
+                    _uiState.update {
+                        it.copy(userMessage = "IIFL backend URL cleared. Using existing public market feeds.")
+                    }
+                }
+                is IiflBackendUrlValidation.Invalid -> {
+                    _uiState.update { it.copy(userMessage = res.reason) }
+                }
+                is IiflBackendUrlValidation.Valid -> {
+                    _uiState.update {
+                        it.copy(
+                            userMessage = if (enableIiflFeed) {
+                                "IIFL Read-Only Backend saved (${res.normalizedBaseUrl}). Tap Test Connection to verify."
+                            } else {
+                                "IIFL Backend URL saved in standby mode."
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun testIiflBackendConnection(rawOverrideUrl: String? = null) {
+        val repo = iiflRepository ?: return
+        viewModelScope.launch {
+            when (val res = repo.testBackendConnection(rawOverrideUrl)) {
+                is IiflResult.Success -> {
+                    val sessionLabel = if (res.data.iiflSessionActive == true) {
+                        "Connected (server IIFL session active, read-only)"
+                    } else {
+                        "Backend reachable, but server IIFL session is not logged in yet"
+                    }
+                    _uiState.update { it.copy(userMessage = sessionLabel) }
+                }
+                is IiflResult.Unconfigured -> {
+                    _uiState.update { it.copy(userMessage = res.reason) }
+                }
+                is IiflResult.Error -> {
+                    _uiState.update { it.copy(userMessage = "IIFL Backend: ${res.message}") }
+                }
+            }
+        }
+    }
+
+    fun syncIiflInstrumentMaster(segment: IiflExchangeSegment = IiflExchangeSegment.NSE_EQUITY) {
+        val repo = iiflRepository ?: return
+        viewModelScope.launch {
+            when (val res = repo.fetchInstrumentMaster(segment)) {
+                is IiflResult.Success -> {
+                    _uiState.update {
+                        it.copy(userMessage = "Synced ${res.data.size} ${segment.wireCode} contracts from IIFL backend.")
+                    }
+                }
+                is IiflResult.Unconfigured -> {
+                    _uiState.update { it.copy(userMessage = res.reason) }
+                }
+                is IiflResult.Error -> {
+                    _uiState.update { it.copy(userMessage = "Contract Master sync error: ${res.message}") }
+                }
+            }
         }
     }
 

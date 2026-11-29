@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.DataStatus
 import com.example.domain.model.DerivativesChainSnapshot
+import com.example.domain.engine.OptionActionRecommendation
+import com.example.domain.engine.OptionsAnalysisSummary
 import com.example.domain.model.FactorImpact
 import com.example.domain.model.OptionBuildupType
 import com.example.domain.model.OptionChainStrikeRow
@@ -201,6 +203,10 @@ fun TradeConfirmationAndOptionsScreen(
                     lastUpdatedEpochMs = state.lastSyncEpochMs,
                     statusNote = "BSE SENSEX live option chain requires an authorized broker API (Upstox / Zerodha Kite / Dhan). Zero strikes or premiums are invented."
                 )
+            }
+
+            item {
+                AdvancedOptionsIntelligenceCard(state.optionsIntelligenceSummary, isHindi)
             }
 
             item {
@@ -535,3 +541,148 @@ private fun MiniLevel(label: String, value: String, color: androidx.compose.ui.g
 }
 
 private fun fmt0(v: Double) = String.format(Locale.US, "%,.0f", v)
+
+@Composable
+private fun AdvancedOptionsIntelligenceCard(
+    summary: OptionsAnalysisSummary?,
+    isHindi: Boolean
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        border = BorderStroke(1.2.dp, TelemetryCyan.copy(alpha = 0.65f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("phase3b_options_intelligence_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Header Row
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isHindi) "फेज 3B ऑप्शन्स इंटेलिजेंस इंजन" else "Phase 3B Options Intelligence Engine",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = TelemetryCyan
+                    )
+                    Text(
+                        text = if (isHindi) "स्ट्राइक-वाइज PCR, मैक्स पेन, सपोर्ट/रेजिस्टेंस व थीटा जोखिम" else "Strike-wise PCR, Max Pain, Support/Resistance & Theta Risk",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (summary != null) {
+                    val (recBg, recColor) = when (summary.recommendation) {
+                        OptionActionRecommendation.BUY_CE -> BullishEmeraldBg to BullishEmerald
+                        OptionActionRecommendation.BUY_PE -> BearishCrimsonBg to BearishCrimson
+                        OptionActionRecommendation.WAIT -> SaffronAmberBg to SaffronAmber
+                    }
+                    Surface(
+                        color = recBg,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, recColor.copy(alpha = 0.7f))
+                    ) {
+                        Text(
+                            text = summary.recommendation.name.replace("_", " "),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = recColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            if (summary == null || (summary.recommendation == OptionActionRecommendation.WAIT && summary.confidenceScore == 0)) {
+                Surface(
+                    color = SlateCard,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(color = SaffronAmberBg, shape = RoundedCornerShape(4.dp)) {
+                                Text(
+                                    text = "WAIT / FEED UNAVAILABLE",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SaffronAmber,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Full option chain strikes are currently unavailable or protected by exchange WAF on this public IP. Actionable options buying recommendations strictly default to WAIT / NO TRADE (zero fabricated strikes or premiums).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                // Key metrics row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    MiniLevel("PCR", String.format(Locale.US, "%.2f", summary.pcr), TelemetryCyan)
+                    MiniLevel("Max Pain", fmt0(summary.maxPainStrike), SaffronAmber)
+                    MiniLevel("Support (PE)", summary.supportZone, BullishEmerald)
+                    MiniLevel("Resistance (CE)", summary.resistanceZone, BearishCrimson)
+                }
+
+                // Confidence score & Expiry row
+                Surface(
+                    color = SlateCard,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Confidence Score: ${summary.confidenceScore}/100",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = TelemetryCyan
+                        )
+                        Text(
+                            text = summary.expiryRiskNote,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (summary.daysToExpiry != null && summary.daysToExpiry <= 1.0) BearishCrimson else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Supporting reasons
+                if (summary.supportingReasons.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Evidence & Indicators:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                        summary.supportingReasons.take(3).forEach { r ->
+                            Text("• $r", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+
+                // Risk warnings
+                if (summary.riskWarnings.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        summary.riskWarnings.forEach { w ->
+                            Text("⚠️ $w", style = MaterialTheme.typography.labelSmall, color = SaffronAmber)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

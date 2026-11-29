@@ -87,6 +87,9 @@ import com.example.data.firebase.UserCloudRepository
 import com.example.data.firebase.configureAppCheck
 import com.example.data.firebase.isFirebaseConfigured
 import com.example.data.local.MarketHistoryDatabase
+import com.example.data.remote.iifl.DataStoreIiflBackendSettingsStore
+import com.example.data.remote.iifl.IiflReadOnlyMarketDataProvider
+import com.example.data.remote.iifl.IiflReadOnlyRepository
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.IndexListCategory
 import com.example.ui.auth.AuthScreen
@@ -317,17 +320,26 @@ private fun IndiaUsWatchTerminalHost(
                 } else {
                     PlaceholderMarketAiRepository()
                 }
+                val iiflRepo = IiflReadOnlyRepository(
+                    settingsStore = DataStoreIiflBackendSettingsStore(app)
+                )
+                val marketProvider = IiflReadOnlyMarketDataProvider(
+                    iiflRepository = iiflRepo
+                )
                 MarketTerminalViewModel(
                     currentUserId = currentUserId,
                     cloudRepository = cloudRepo,
                     historyDao = historyDao,
-                    aiService = aiRepo
+                    marketProvider = marketProvider,
+                    aiService = aiRepo,
+                    iiflRepository = iiflRepo
                 )
             }
         }
     )
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val iiflSettings by viewModel.iiflSettings.collectAsStateWithLifecycle()
     val watchlistState by viewModel.watchlistState.collectAsStateWithLifecycle()
     val savedReportsState by viewModel.savedReportsState.collectAsStateWithLifecycle()
     val historyPoints by viewModel.historicalBreadthPoints.collectAsStateWithLifecycle()
@@ -838,7 +850,11 @@ private fun IndiaUsWatchTerminalHost(
                                         notes = notes
                                     )
                                 },
-                                onRemoveCategorizedWatchlist = viewModel::removeFromCategorizedWatchlist
+                                onRemoveCategorizedWatchlist = viewModel::removeFromCategorizedWatchlist,
+                                iiflSettings = iiflSettings,
+                                onSaveIiflBackendConfig = viewModel::saveIiflBackendConfig,
+                                onTestIiflBackendConnection = viewModel::testIiflBackendConnection,
+                                onSyncIiflContractMaster = { viewModel.syncIiflInstrumentMaster() }
                             )
                         }
                     }

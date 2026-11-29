@@ -87,6 +87,31 @@ class KiteFeedReadinessAdapter : BrokerFeedReadinessAdapter {
 }
 
 /**
+ * IIFL Read-Only Backend Proxy Adapter (personal use; zero API secrets or tokens in Android APK).
+ * Communicates strictly with the user's private HTTPS backend server, which handles IIFL
+ * authentication, checksums, and read-only upstream market data proxying.
+ */
+class IiflReadOnlyBackendAdapter(
+    private val isBackendConfigured: () -> Boolean = { false }
+) : BrokerFeedReadinessAdapter {
+    override val brokerId: String = "IIFL_READONLY_BACKEND"
+    override val displayName: String = "IIFL Read-Only Backend Proxy (No Secrets in APK)"
+    override val capabilities = BrokerOptionChainCapabilities(
+        supportsNseIndexChains = true,
+        supportsBseSensexChain = true,
+        supportsStockFnOChains = true,
+        supportsWebSocketTicks = false,
+        ordersSupported = false
+    )
+
+    override fun isConfigured(): Boolean = isBackendConfigured()
+
+    override suspend fun fetchLiveIndexDerivatives(nseIndexSymbol: String): DerivativesChainSnapshot? = null
+
+    override suspend fun fetchTickQuotes(symbols: List<String>): Map<String, QuickLiveQuote> = emptyMap()
+}
+
+/**
  * Dedicated US feed readiness contract (e.g., Alpaca / Polygon / Finnhub read-only equity telemetry).
  */
 class UsMarketFeedReadinessAdapter : DedicatedUsFeedProvider {
@@ -100,6 +125,7 @@ class UsMarketFeedReadinessAdapter : DedicatedUsFeedProvider {
 
 object MarketProviderRegistry {
     val brokerAdapters: List<BrokerFeedReadinessAdapter> = listOf(
+        IiflReadOnlyBackendAdapter(),
         UpstoxFeedReadinessAdapter(),
         KiteFeedReadinessAdapter()
     )
@@ -108,9 +134,9 @@ object MarketProviderRegistry {
     fun activeBrokerReadinessSummary(): String {
         val configured = brokerAdapters.filter { it.isConfigured() }
         return if (configured.isEmpty()) {
-            "Public NSE/Yahoo feeds active (read-only). Upstox/Kite adapters ready when BROKER_API_KEY is configured."
+            "Public NSE/Yahoo feeds active (read-only). Configure IIFL Read-Only Backend URL in Settings for private IIFL market feeds."
         } else {
-            "Broker read-only adapter configured: ${configured.joinToString { it.displayName }} (auto-orders disabled)."
+            "Read-only adapter configured: ${configured.joinToString { it.displayName }} (auto-orders disabled)."
         }
     }
 }

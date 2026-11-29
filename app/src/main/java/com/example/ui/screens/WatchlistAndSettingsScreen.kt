@@ -66,6 +66,8 @@ import com.example.R
 import com.example.data.firebase.SavedAiReportDoc
 import com.example.data.firebase.WatchlistStockDoc
 import com.example.data.firebase.toSafeSentiment
+import com.example.data.remote.iifl.IiflBackendSettings
+import com.example.data.remote.iifl.IiflConnectionState
 import androidx.compose.foundation.lazy.LazyRow
 import com.example.domain.engine.AdvancedTradingEngine
 import com.example.domain.engine.NseUniverseRegistry
@@ -76,6 +78,7 @@ import com.example.domain.model.WatchlistCategory
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SentimentPill
+import com.example.ui.components.formatEpochTimestamp
 import com.example.ui.components.formatInrPrice
 import com.example.ui.components.formatSignedPct
 import com.example.ui.theme.BearishCrimson
@@ -114,7 +117,11 @@ fun WatchlistAndSettingsScreen(
     onOpenSmartAlerts: () -> Unit = {},
     categorizedWatchlist: List<CategorizedWatchlistItem> = emptyList(),
     onAddCategorizedWatchlist: (String, String, WatchlistCategory, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
-    onRemoveCategorizedWatchlist: (Long) -> Unit = {}
+    onRemoveCategorizedWatchlist: (Long) -> Unit = {},
+    iiflSettings: IiflBackendSettings = IiflBackendSettings(),
+    onSaveIiflBackendConfig: (String, Boolean) -> Unit = { _, _ -> },
+    onTestIiflBackendConnection: (String?) -> Unit = {},
+    onSyncIiflContractMaster: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -759,24 +766,163 @@ fun WatchlistAndSettingsScreen(
 
         // Data Provider & API Transparency Diagnostics
         item {
+            var iiflUrlInput by remember(iiflSettings.backendBaseUrl) {
+                mutableStateOf(iiflSettings.backendBaseUrl)
+            }
+            var iiflFeedEnabled by remember(iiflSettings.useIiflFeedWhenConfigured) {
+                mutableStateOf(iiflSettings.useIiflFeedWhenConfigured)
+            }
+            val tele = state.iiflTelemetry
+            val iiflAccent = when (tele.connectionState) {
+                IiflConnectionState.CONNECTED -> BullishEmerald
+                IiflConnectionState.CHECKING, IiflConnectionState.DEGRADED -> SaffronAmber
+                IiflConnectionState.AUTH_EXPIRED, IiflConnectionState.ERROR -> BearishCrimson
+                IiflConnectionState.UNCONFIGURED -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+
             Card(
                 colors = CardDefaults.cardColors(containerColor = CarbonSurface),
                 border = BorderStroke(1.dp, HairlineBorder),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("API & Data Provider Status", style = MaterialTheme.typography.titleSmall, color = TelemetryCyan)
                     Text("• NSE/BSE Indices & Equities: Yahoo Finance Public v8 API (Free / Zero-Budget, Delayed or EOD Historical)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text("• NSE Options Chain & FII/DII Cash: NSE India Public Endpoints (Subject to NSE anti-bot session rules; labels UNAVAILABLE if blocked)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text("• India & US Govt News: Official PIB, RBI, SEBI, Federal Reserve & White House RSS (Free / Live)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text("• Gemini AI Impact & Daily Report: Firebase AI Logic (Zero API Key)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text("• Cloud Watchlist & Reports: Cloud Firestore Enterprise (Google Sign-In)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                    Text(
-                        text = "• Optional Broker Real-Time Tick Adapter (NSE All Listed & Tick-by-Tick Options): ${if (state.brokerAdapterConfigured) "BROKER_API_KEY Detected" else "Not configured — add BROKER_API_KEY in AI Studio Secrets for real-time tick-by-tick feeds"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SaffronAmber
-                    )
+
+                    Spacer(Modifier.height(4.dp))
+                    Surface(
+                        color = SlateCard,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, iiflAccent.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("iifl_backend_config_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "IIFL Read-Only Backend (Personal)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TelemetryCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = tele.connectionState.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = iiflAccent,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.testTag("iifl_connection_status_label")
+                                )
+                            }
+                            Text(
+                                text = "Read-only market data proxy only (Market Quotes, Historical, Depth, OI, Contracts). Zero IIFL secrets, access tokens, checksums, or order placement live in this APK.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Last IIFL Update: ${formatEpochTimestamp(tele.lastUpdatedEpochMs)} • Contracts Cached: ${tele.loadedContractCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.testTag("iifl_last_update_label")
+                            )
+                            if (!tele.lastErrorMessage.isNullOrBlank()) {
+                                Surface(
+                                    color = BearishCrimsonBg,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, BearishCrimson.copy(alpha = 0.5f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "API Error: ${tele.lastErrorMessage}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = BearishCrimson,
+                                        modifier = Modifier
+                                            .padding(8.dp)
+                                            .testTag("iifl_error_message_label")
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = iiflUrlInput,
+                                onValueChange = { iiflUrlInput = it },
+                                label = { Text("Private Backend HTTPS Base URL") },
+                                placeholder = { Text("https://iifl-proxy.yourdomain.com") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("iifl_backend_url_input")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Prefer IIFL Read-Only Feed",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Switch(
+                                    checked = iiflFeedEnabled,
+                                    onCheckedChange = { enabled ->
+                                        iiflFeedEnabled = enabled
+                                        onSaveIiflBackendConfig(iiflUrlInput, enabled)
+                                    },
+                                    modifier = Modifier.testTag("iifl_feed_enable_switch")
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { onSaveIiflBackendConfig(iiflUrlInput, iiflFeedEnabled) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = TelemetryCyan,
+                                        contentColor = ObsidianCanvas
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("iifl_save_url_btn")
+                                ) {
+                                    Text("Save URL", fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = { onTestIiflBackendConnection(iiflUrlInput) },
+                                    border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.6f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("iifl_test_connection_btn")
+                                ) {
+                                    Text("Test Health", color = TelemetryCyan)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onSyncIiflContractMaster,
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("iifl_sync_contracts_btn")
+                            ) {
+                                Text("Sync NSEEQ Contract Master (Read-Only)", color = MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
                 }
             }
         }

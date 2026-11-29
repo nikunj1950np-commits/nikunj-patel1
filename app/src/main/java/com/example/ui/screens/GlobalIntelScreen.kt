@@ -72,12 +72,16 @@ import com.example.domain.model.NewsImpactAnalysis
 import com.example.domain.model.NseSector
 import com.example.domain.model.OfficialNewsItem
 import com.example.domain.model.TrackingDimension
+import com.example.domain.engine.MarketBiasAssessment
+import com.example.domain.engine.MarketBiasDirection
 import com.example.ui.components.DataStatusBadge
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SentimentPill
 import com.example.ui.components.formatSignedNum
 import com.example.ui.theme.BearishCrimson
+import com.example.ui.theme.BearishCrimsonBg
 import com.example.ui.theme.BullishEmerald
+import com.example.ui.theme.BullishEmeraldBg
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.ObsidianCanvas
@@ -188,6 +192,14 @@ fun GlobalIntelScreen(
                 isHindi = isHindi,
                 onVerifyNse = { onOpenUrl("https://www.nseindia.com/reports/fii-dii") },
                 onOpenDashboard = onOpenFiiDiiDashboard
+            )
+        }
+
+        // Phase 3C Market Bias Assessment Card
+        item {
+            MarketBiasAssessmentCard(
+                assessment = state.marketBiasAssessment,
+                isHindi = isHindi
             )
         }
 
@@ -1065,6 +1077,153 @@ private fun FullOfficialNewsCard(
                     Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(if (isHindi) "AI प्रभाव विश्लेषण" else "AI Impact Analysis", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarketBiasAssessmentCard(
+    assessment: MarketBiasAssessment?,
+    isHindi: Boolean
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        border = BorderStroke(1.2.dp, SaffronAmber.copy(alpha = 0.65f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("phase3c_market_bias_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isHindi) "फेज 3C मार्केट बायस व मैक्रो मूल्यांकन" else "Phase 3C Market Bias & Macro Assessment",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = SaffronAmber
+                    )
+                    Text(
+                        text = if (isHindi) "FII/DII + ग्लोबल मैक्रो + विक्स + ब्रेड्थ मल्टी-फैक्टर एनालिसिस" else "FII/DII + Global Macro + VIX + Breadth Multi-Factor Confluence",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (assessment != null) {
+                    val (biasBg, biasColor) = when (assessment.overallBias) {
+                        MarketBiasDirection.BULLISH -> BullishEmeraldBg to BullishEmerald
+                        MarketBiasDirection.BEARISH -> BearishCrimsonBg to BearishCrimson
+                        MarketBiasDirection.NEUTRAL -> SlateCard to TelemetryCyan
+                        MarketBiasDirection.WAIT -> SaffronAmberBg to SaffronAmber
+                    }
+                    Surface(
+                        color = biasBg,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, biasColor.copy(alpha = 0.7f))
+                    ) {
+                        Text(
+                            text = assessment.overallBias.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = biasColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            if (assessment == null) {
+                Text(
+                    text = "Aggregating global macro feeds, FII/DII data, and sector breadth...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                // Bias row: Intraday & Swing biases + Confidence Score
+                Surface(
+                    color = SlateCard,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("INTRADAY BIAS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = assessment.intradayBias.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (assessment.intradayBias == MarketBiasDirection.BULLISH) BullishEmerald else if (assessment.intradayBias == MarketBiasDirection.BEARISH) BearishCrimson else SaffronAmber
+                            )
+                        }
+                        Column {
+                            Text("SWING BIAS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = assessment.swingBias.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (assessment.swingBias == MarketBiasDirection.BULLISH) BullishEmerald else if (assessment.swingBias == MarketBiasDirection.BEARISH) BearishCrimson else SaffronAmber
+                            )
+                        }
+                        Column {
+                            Text("CONFIDENCE", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
+                            Text(
+                                text = "${assessment.confidenceScore}/100",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = TelemetryCyan
+                            )
+                        }
+                    }
+                }
+
+                // Explanation
+                Text(
+                    text = assessment.explanation,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                // Evidence Lists
+                if (assessment.bullishEvidence.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Bullish Factors:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = BullishEmerald)
+                        assessment.bullishEvidence.take(3).forEach { ev ->
+                            Text("• $ev", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+
+                if (assessment.bearishEvidence.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Bearish Factors:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = BearishCrimson)
+                        assessment.bearishEvidence.take(3).forEach { ev ->
+                            Text("• $ev", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+
+                if (assessment.macroRiskNotes.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        assessment.macroRiskNotes.forEach { r ->
+                            Text("ℹ️ $r", style = MaterialTheme.typography.labelSmall, color = SaffronAmber)
+                        }
+                    }
                 }
             }
         }
