@@ -7,6 +7,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -273,7 +276,8 @@ private val terminalTabs = listOf(
     TerminalTab(1, "Breadth", "ब्रेड्थ", Icons.Default.Analytics, "nav_breadth"),
     TerminalTab(2, "Scanner", "स्कैनर", Icons.Default.CandlestickChart, "nav_scanner"),
     TerminalTab(3, "Intel", "ग्लोबल", Icons.Default.Public, "nav_intel"),
-    TerminalTab(4, "Watch", "वॉचलिस्ट", Icons.Default.Bookmark, "nav_watchlist")
+    TerminalTab(4, "Watch", "वॉचलिस्ट", Icons.Default.Bookmark, "nav_watchlist"),
+    TerminalTab(5, "Tips", "टिप्स", Icons.Default.TrendingUp, "nav_tips")
 )
 
 private sealed interface TerminalOverlay {
@@ -337,6 +341,21 @@ private fun IndiaUsWatchTerminalHost(
             }
         }
     )
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.setAppForeground(true)
+                Lifecycle.Event.ON_STOP -> viewModel.setAppForeground(false)
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val iiflSettings by viewModel.iiflSettings.collectAsStateWithLifecycle()
@@ -810,6 +829,65 @@ private fun IndiaUsWatchTerminalHost(
                                 onSelectReportType = viewModel::selectReportType,
                                 onOpenSavedLocalReport = viewModel::openSavedLocalReport,
                                 onOpenFiiDiiDashboard = { pushOverlay(TerminalOverlay.FiiDiiIntel) }
+                            )
+
+                            4 -> WatchlistAndSettingsScreen(
+                                state = uiState,
+                                watchlistState = watchlistState,
+                                savedReportsState = savedReportsState,
+                                isSignedIn = currentUserId != null,
+                                userEmail = userEmail,
+                                onAddWatchlistSymbol = { sym, name, sec, notes, t, sl ->
+                                    viewModel.addStockToWatchlist(sym, name, sec, notes, t, sl)
+                                },
+                                onUpdateWatchlistItem = { id, notes, t, sl, alerts ->
+                                    viewModel.updateWatchlistNotes(id, notes, t, sl, alerts)
+                                },
+                                onRemoveWatchlistItem = viewModel::removeFromWatchlist,
+                                onDeleteSavedReport = viewModel::deleteSavedReport,
+                                onToggleLanguage = viewModel::toggleLanguage,
+                                onUpdateAlertSettings = viewModel::updateAlertSettings,
+                                onSendTestAlert = { viewModel.sendTestBreakingNotification(context) },
+                                onSignInSuccess = onAuthChanged,
+                                onSignOut = {
+                                    performGoogleSignOut(
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onSignOutComplete = onSignedOut
+                                    )
+                                },
+                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
+                                onOpenSmartAlerts = { pushOverlay(TerminalOverlay.CalendarJournalAlerts(2)) },
+                                categorizedWatchlist = categorizedWatchlist,
+                                onAddCategorizedWatchlist = { sym, name, cat, sec, cur, notes ->
+                                    viewModel.addToCategorizedWatchlist(
+                                        symbol = sym,
+                                        displayName = name,
+                                        category = cat,
+                                        sector = sec,
+                                        currentPrice = cur,
+                                        notes = notes
+                                    )
+                                },
+                                onRemoveCategorizedWatchlist = viewModel::removeFromCategorizedWatchlist,
+                                iiflSettings = iiflSettings,
+                                onSaveIiflBackendConfig = viewModel::saveIiflBackendConfig,
+                                onTestIiflBackendConnection = viewModel::testIiflBackendConnection,
+                                onSyncIiflContractMaster = { viewModel.syncIiflInstrumentMaster() }
+                            )
+
+                            5 -> IntradayTipsAndLiveMonitorScreen(
+                                state = uiState,
+                                liveTrades = liveMonitoredTrades,
+                                analytics = liveTradeHistoryAnalytics,
+                                initialTab = 0,
+                                onBack = { selectedTab = 0 },
+                                onRefresh = { viewModel.refreshMarketData(context) },
+                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
+                                onTrackTipLive = viewModel::trackTipInLiveMonitor,
+                                onCloseLiveTrade = { trade -> viewModel.closeLiveMonitoredTrade(trade) },
+                                onDeleteLiveTrade = viewModel::deleteLiveMonitoredTrade,
+                                onRefreshActiveTrades = { viewModel.refreshActiveMonitoredTrades(context, force = true) }
                             )
 
                             else -> WatchlistAndSettingsScreen(

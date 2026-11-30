@@ -213,11 +213,9 @@ class Phase3IntegrationTest {
 
     @Test
     fun testMissingAndStaleDataHandlingProducesWaitAndUnavailable() {
-        // Missing stocks produce empty setups
         val emptyIntraday = AdvancedMarketScannerEngine.scanIntraday(emptyList(), "5m")
         assertTrue("Empty stocks must return empty setups", emptyIntraday.isEmpty())
 
-        // Missing option chain produces WAIT with 0 confidence
         val emptyOptions = AdvancedOptionsIntelligenceEngine.analyzeOptionsIntelligence(
             symbol = "NIFTY",
             spotPrice = 24000.0,
@@ -228,7 +226,6 @@ class Phase3IntegrationTest {
         assertEquals(OptionActionRecommendation.WAIT, emptyOptions.recommendation)
         assertEquals(0, emptyOptions.confidenceScore)
 
-        // Missing macro & FII data produces NEUTRAL bias with no false confidence
         val emptyMacro = AdvancedMacroBiasEngine.computeMarketBias(null, emptyList(), null)
         assertEquals(MarketBiasDirection.NEUTRAL, emptyMacro.overallBias)
     }
@@ -236,7 +233,6 @@ class Phase3IntegrationTest {
     @Test
     fun testLegacyFunctionalityPreservedInTerminalUiState() {
         val state = TerminalUiState()
-        // Verify default legacy structures remain initialized
         assertTrue("allStockQuotes defaults to map", state.allStockQuotes.isEmpty())
         assertTrue("tradeConfirmations defaults to emptyList", state.tradeConfirmations.isEmpty())
         assertTrue("breakoutItems defaults to emptyList", state.breakoutItems.isEmpty())

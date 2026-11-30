@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.sync.Mutex
 import com.example.data.ai.MarketAiRepository
 import com.example.data.ai.PlaceholderMarketAiRepository
 import com.example.data.firebase.SavedAiReportDoc
@@ -502,6 +503,20 @@ class MarketTerminalViewModel(
     private var globalSearchJob: kotlinx.coroutines.Job? = null
     private var marketRetryAttempt: Int = 0
     private var marketBackoffRetryJob: kotlinx.coroutines.Job? = null
+    private var isForeground = true
+    private var lastMarketRefreshMs: Long = 0L
+    private val refreshMutex = Mutex()
+
+    fun setAppForeground(foreground: Boolean) {
+        val wasForeground = isForeground
+        isForeground = foreground
+        if (foreground && !wasForeground) {
+            val now = System.currentTimeMillis()
+            if (now - lastMarketRefreshMs > 30_000L) {
+                refreshMarketData()
+            }
+        }
+    }
 
     init {
         observeUserPreferences()
@@ -624,17 +639,22 @@ class MarketTerminalViewModel(
     private fun startAutoRefreshLoop() {
         viewModelScope.launch {
             while (isActive) {
-                delay(FULL_MARKET_REFRESH_INTERVAL_MS) // Refresh full market every 5 minutes ONLY when exchange session is active
                 val session = MarketSessionEngine.evaluateSession()
+                val interval = if (session.isIndianExchangeOpen) 60_000L else 300_000L
+                delay(interval)
+
+                if (!isForeground) continue
+
+                val currentSession = MarketSessionEngine.evaluateSession()
                 _uiState.update {
                     it.copy(
-                        marketSession = session,
-                        selectedReportType = if (!session.isIndianExchangeOpen && it.dailyReportState is AsyncPanelState.Idle) {
-                            session.recommendedReportType
+                        marketSession = currentSession,
+                        selectedReportType = if (!currentSession.isIndianExchangeOpen && it.dailyReportState is AsyncPanelState.Idle) {
+                            currentSession.recommendedReportType
                         } else it.selectedReportType
                     )
                 }
-                if (session.shouldAutoRefreshLive) {
+                if (currentSession.shouldAutoRefreshLive && isForeground) {
                     refreshMarketData()
                 }
             }
@@ -916,14 +936,18 @@ class MarketTerminalViewModel(
             resetMarketRetryBackoff()
         }
         viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isRefreshingMarket = true,
-                    connectionStatus = ApiConnectionStatus.SYNCING,
-                    retryAttempt = if (isRetry) marketRetryAttempt else 0
-                )
+            if (!refreshMutex.tryLock()) {
+                Log.d(TAG, "Refresh already in progress, skipping overlapping request.")
+                return@launch
             }
             try {
+                _uiState.update {
+                    it.copy(
+                        isRefreshingMarket = true,
+                        connectionStatus = ApiConnectionStatus.SYNCING,
+                        retryAttempt = if (isRetry) marketRetryAttempt else 0
+                    )
+                }
                 // Seed previous sector snapshot from Room if needed
                 if (previousSectorPctMap.isEmpty()) {
                     val prevSnaps = historyDao.getRecentSectorSnapshots()
@@ -940,6 +964,7 @@ class MarketTerminalViewModel(
                 if (coreStage == null) {
                     val bundle = marketProvider.fetchFullMarketSnapshot()
                     processCompletedMarketBundle(bundle, context)
+                    lastMarketRefreshMs = System.currentTimeMillis()
                     return@launch
                 }
 
@@ -977,18 +1002,23 @@ class MarketTerminalViewModel(
                 val mergedStocks = coreStocks + remainingStocks
                 val bundle = buildMergedFeedBundle(coreStage, mergedStocks, nseDirect)
                 processCompletedMarketBundle(bundle, context)
+                lastMarketRefreshMs = System.currentTimeMillis()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Market refresh failed", e)
+                val msg = e.localizedMessage ?: ""
+                val isRateLimit = msg.contains("429") || msg.contains("403") || msg.contains("Rate limit")
                 _uiState.update {
                     it.copy(
                         isRefreshingMarket = false,
-                        connectionStatus = ApiConnectionStatus.OFFLINE,
-                        statusDetail = "Market sync error: ${e.localizedMessage ?: "Network unavailable"}. No fake values shown."
+                        connectionStatus = if (isRateLimit) ApiConnectionStatus.PARTIAL else ApiConnectionStatus.OFFLINE,
+                        statusDetail = if (isRateLimit) "Market rate-limited (429/403). Using cached data & backing off." else "Market sync error: ${e.localizedMessage ?: "Network unavailable"}. No fake values shown."
                     )
                 }
                 scheduleControlledRetryIfOffline(context)
+            } finally {
+                refreshMutex.unlock()
             }
         }
     }

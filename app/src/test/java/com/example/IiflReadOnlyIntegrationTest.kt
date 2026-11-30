@@ -1,10 +1,12 @@
 package com.example
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import com.example.data.remote.iifl.IiflBackendApiService
 import com.example.data.remote.iifl.IiflBackendSettings
 import com.example.data.remote.iifl.IiflBackendUrlValidation
@@ -214,11 +216,12 @@ class IiflReadOnlyIntegrationTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("iifl_backend_config_card").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithTag("iifl_connection_status_label").assertIsDisplayed()
-        composeRule.onNodeWithTag("iifl_last_update_label").assertIsDisplayed()
-        composeRule.onNodeWithTag("iifl_error_message_label").assertIsDisplayed()
-        composeRule.onNodeWithText("API Error: HTTP 502 reaching upstream IIFL", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("settings_list").performScrollToNode(hasTestTag("iifl_backend_config_card"))
+        composeRule.onNodeWithTag("iifl_backend_config_card", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("iifl_connection_status_label", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("iifl_last_update_label", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("iifl_error_message_label", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("API Error: HTTP 502 reaching upstream IIFL", substring = true, useUnmergedTree = true).assertIsDisplayed()
     }
 
     private fun createInterceptedClient(handler: (okhttp3.Request) -> Response): OkHttpClient {

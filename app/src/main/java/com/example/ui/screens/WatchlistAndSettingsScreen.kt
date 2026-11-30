@@ -152,7 +152,8 @@ fun WatchlistAndSettingsScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianCanvas),
+            .background(ObsidianCanvas)
+            .testTag("settings_list"),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
