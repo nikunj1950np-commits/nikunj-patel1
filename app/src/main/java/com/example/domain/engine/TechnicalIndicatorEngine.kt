@@ -425,5 +425,165 @@ object TechnicalIndicatorEngine {
         }
         return result
     }
+
+    /**
+     * Wilder Average True Range (ATR) over [period] candles from real OHLCV bars.
+     */
+    fun calculateAtr(bars: List<OhlcvBar>, period: Int = 14): Double? {
+        if (bars.size < 2 || period <= 0) return null
+        val trValues = ArrayList<Double>(bars.size)
+        for (i in bars.indices) {
+            val h = bars[i].high
+            val l = bars[i].low
+            val tr = if (i == 0) {
+                (h - l).coerceAtLeast(0.0)
+            } else {
+                val prevC = bars[i - 1].close
+                maxOf(h - l, abs(h - prevC), abs(l - prevC)).coerceAtLeast(0.0)
+            }
+            trValues.add(tr)
+        }
+        if (trValues.size <= period) {
+            return trValues.average().takeIf { it > 0.0 }
+        }
+        var atr = trValues.take(period).average()
+        for (i in period until trValues.size) {
+            atr = (atr * (period - 1) + trValues[i]) / period
+        }
+        return atr.takeIf { it > 0.0 && !it.isNaN() }
+    }
+
+    data class PriceActionAnalysis(
+        val patternName: String,
+        val isBreakout: Boolean,
+        val isBreakdown: Boolean,
+        val isBullishRetest: Boolean,
+        val isBearishRetest: Boolean,
+        val isFalseBreakout: Boolean,
+        val isFalseBreakdown: Boolean,
+        val summary: String
+    )
+
+    /**
+     * Analyzes real OHLCV candles for candlestick patterns, breakouts, breakdowns,
+     * retests, and bull/bear trap false breakouts.
+     */
+    fun analyzePriceActionPatterns(
+        bars: List<OhlcvBar>,
+        currentPrice: Double,
+        supports: List<Double> = emptyList(),
+        resistances: List<Double> = emptyList()
+    ): PriceActionAnalysis {
+        if (bars.size < 5) {
+            return PriceActionAnalysis(
+                patternName = "Insufficient Candles",
+                isBreakout = false,
+                isBreakdown = false,
+                isBullishRetest = false,
+                isBearishRetest = false,
+                isFalseBreakout = false,
+                isFalseBreakdown = false,
+                summary = "Insufficient OHLCV bars (<5) for pattern classification"
+            )
+        }
+
+        val last = bars.last()
+        val prev = bars[bars.size - 2]
+        val prev2 = bars[bars.size - 3]
+        val lookback = bars.dropLast(1).takeLast(20)
+        val rangeHigh = lookback.maxOfOrNull { it.high } ?: resistances.firstOrNull() ?: last.high
+        val rangeLow = lookback.minOfOrNull { it.low } ?: supports.firstOrNull() ?: last.low
+
+        val body = abs(last.close - last.open)
+        val candleRange = (last.high - last.low).coerceAtLeast(1e-6)
+        val bodyRatio = body / candleRange
+        val upperWick = last.high - maxOf(last.open, last.close)
+        val lowerWick = minOf(last.open, last.close) - last.low
+        val upperWickRatio = upperWick / candleRange
+        val lowerWickRatio = lowerWick / candleRange
+
+        val isBullEngulf = last.close > last.open && prev.close < prev.open &&
+            last.close >= prev.open && last.open <= prev.close
+        val isBearEngulf = last.close < last.open && prev.close > prev.open &&
+            last.close <= prev.open && last.open >= prev.close
+        val isHammer = lowerWickRatio >= 0.55 && upperWickRatio <= 0.20 && bodyRatio <= 0.35
+        val isShootingStar = upperWickRatio >= 0.55 && lowerWickRatio <= 0.20 && bodyRatio <= 0.35
+        val isBullMarubozu = last.close > last.open && bodyRatio >= 0.72
+        val isBearMarubozu = last.close < last.open && bodyRatio >= 0.72
+        val isDoji = bodyRatio < 0.22
+
+        // False breakout / bull trap: pierced above rangeHigh recently or via long upper wick, but closed back below
+        val recentPiercedHigh = bars.takeLast(3).any { it.high > rangeHigh * 1.0005 }
+        val isFalseBreakout = (recentPiercedHigh && last.close < rangeHigh * 0.999 && (last.close < last.open || upperWickRatio >= 0.45))
+
+        // False breakdown / bear trap: pierced below rangeLow recently or via long lower wick, but closed back above
+        val recentPiercedLow = bars.takeLast(3).any { it.low < rangeLow * 0.9995 }
+        val isFalseBreakdown = (recentPiercedLow && last.close > rangeLow * 1.001 && (last.close > last.open || lowerWickRatio >= 0.45))
+
+        // Genuine breakout / breakdown (must hold close outside level and not be trapped)
+        val isBreakout = !isFalseBreakout && (last.close > rangeHigh * 0.9995 || currentPrice > rangeHigh * 1.0005) && last.close >= last.open
+        val isBreakdown = !isFalseBreakdown && (last.close < rangeLow * 1.0005 || currentPrice < rangeLow * 0.9995) && last.close <= last.open
+
+        // Retest detection: prior breakout/breakdown within last 6 bars followed by pullback near broken level & bounce/rejection
+        val priorRes = resistances.firstOrNull() ?: rangeHigh
+        val priorSup = supports.firstOrNull() ?: rangeLow
+        val priorBars = bars.dropLast(1).takeLast(6)
+        val isBullishRetest = !isFalseBreakout &&
+            priorBars.any { it.close > priorRes * 0.999 } &&
+            abs(last.low - priorRes) / priorRes.coerceAtLeast(1.0) <= 0.004 &&
+            last.close > last.open &&
+            last.close >= priorRes * 0.998
+
+        val isBearishRetest = !isFalseBreakdown &&
+            priorBars.any { it.close < priorSup * 1.001 } &&
+            abs(last.high - priorSup) / priorSup.coerceAtLeast(1.0) <= 0.004 &&
+            last.close < last.open &&
+            last.close <= priorSup * 1.002
+
+        val candleTag = when {
+            isBullEngulf -> "Bullish Engulfing"
+            isBearEngulf -> "Bearish Engulfing"
+            isHammer -> "Hammer / Demand Rejection"
+            isShootingStar -> "Shooting Star / Supply Rejection"
+            isBullMarubozu -> "Strong Bullish Candle"
+            isBearMarubozu -> "Strong Bearish Candle"
+            isDoji -> "Doji Indecision"
+            last.high > prev.high && prev.high > prev2.high && last.low > prev.low -> "Higher High / Higher Low"
+            last.high < prev.high && prev.high < prev2.high && last.low < prev.low -> "Lower High / Lower Low"
+            else -> "Range Consolidation"
+        }
+
+        val patternName = when {
+            isFalseBreakout -> "False Breakout (Bull Trap)"
+            isFalseBreakdown -> "False Breakdown (Bear Trap)"
+            isBullishRetest -> "Breakout & Bullish Retest"
+            isBearishRetest -> "Breakdown & Bearish Retest"
+            isBreakout -> "Resistance Breakout + $candleTag"
+            isBreakdown -> "Support Breakdown + $candleTag"
+            else -> candleTag
+        }
+
+        val summary = when {
+            isFalseBreakout -> "False breakout above ${String.format(java.util.Locale.US, "%.2f", rangeHigh)} rejected — avoid bull trap."
+            isFalseBreakdown -> "False breakdown below ${String.format(java.util.Locale.US, "%.2f", rangeLow)} reclaimed — avoid bear trap."
+            isBullishRetest -> "Clean bullish retest & bounce off ${String.format(java.util.Locale.US, "%.2f", priorRes)}."
+            isBearishRetest -> "Clean bearish retest & rejection at ${String.format(java.util.Locale.US, "%.2f", priorSup)}."
+            isBreakout -> "Confirmed close above 20-bar high (${String.format(java.util.Locale.US, "%.2f", rangeHigh)}) with $candleTag."
+            isBreakdown -> "Confirmed close below 20-bar low (${String.format(java.util.Locale.US, "%.2f", rangeLow)}) with $candleTag."
+            else -> "$candleTag inside ${String.format(java.util.Locale.US, "%.2f", rangeLow)}–${String.format(java.util.Locale.US, "%.2f", rangeHigh)}."
+        }
+
+        return PriceActionAnalysis(
+            patternName = patternName,
+            isBreakout = isBreakout,
+            isBreakdown = isBreakdown,
+            isBullishRetest = isBullishRetest,
+            isBearishRetest = isBearishRetest,
+            isFalseBreakout = isFalseBreakout,
+            isFalseBreakdown = isFalseBreakdown,
+            summary = summary
+        )
+    }
 }
+
 

@@ -1,0 +1,458 @@
+package com.example
+
+import com.example.domain.engine.AdvancedTradingEngine
+import com.example.domain.engine.OhlcvBar
+import com.example.domain.model.DataStatus
+import com.example.domain.model.DerivativesChainSnapshot
+import com.example.domain.model.IndexQuote
+import com.example.domain.model.IntradayTipAction
+import com.example.domain.model.MarketBreadthSummary
+import com.example.domain.model.MarketUniverse
+import com.example.domain.model.NseSector
+import com.example.domain.model.OptionBuildupType
+import com.example.domain.model.OptionChainStrikeRow
+import com.example.domain.model.StockQuote
+import com.example.domain.model.StockTechnicals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class IntradayTipsUpgradesTest {
+
+    private fun liveMarketEpochIst(): Long {
+        return java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Kolkata")).apply {
+            clear()
+            set(java.util.Calendar.YEAR, 2026)
+            set(java.util.Calendar.MONTH, java.util.Calendar.JUNE)
+            set(java.util.Calendar.DAY_OF_MONTH, 10)
+            set(java.util.Calendar.HOUR_OF_DAY, 11)
+            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+
+    @Test
+    fun testIndexTip_generatesOptionContractDetailsWhenDerivativesAvailable() {
+        val now = liveMarketEpochIst()
+        val niftyQuote = IndexQuote(
+            symbol = "^NSEI",
+            nameEn = "NIFTY 50",
+            nameHi = "निफ्टी 50",
+            price = 24500.0,
+            change = 180.0,
+            changePercent = 0.74,
+            dayHigh = 24550.0,
+            dayLow = 24350.0,
+            previousClose = 24320.0,
+            dataStatus = DataStatus.LIVE,
+            source = "Yahoo Finance (NSE)",
+            lastUpdatedEpochMs = now
+        )
+
+        val bullishBars = (1..25).map { i ->
+            val p = 24000.0 + i * 20.0
+            OhlcvBar(now - (25 - i) * 60000L, p - 10, p + 15, p - 15, p, 500000L)
+        }
+
+        val strikeRows = listOf(
+            OptionChainStrikeRow(
+                strikePrice = 24500.0,
+                ceLtp = 145.50,
+                ceChange = 35.0,
+                ceOi = 1200000L,
+                ceChangeInOi = -50000L,
+                ceVolume = 800000L,
+                ceIv = 13.2,
+                ceBuildup = OptionBuildupType.SHORT_COVERING,
+                peLtp = 95.0,
+                peChange = -25.0,
+                peOi = 1850000L,
+                peChangeInOi = 120000L,
+                peVolume = 950000L,
+                peIv = 14.1,
+                peBuildup = OptionBuildupType.SHORT_BUILDUP,
+                isAtm = true
+            )
+        )
+
+        val derivatives = DerivativesChainSnapshot(
+            indexName = "NIFTY",
+            futuresOi = 12000000L,
+            futuresOiChangePct = 3.5,
+            pcr = 1.25,
+            maxPainStrike = 24500.0,
+            highestCallOiStrike = 24800.0,
+            highestPutOiStrike = 24300.0,
+            callWritingChange = 500000L,
+            putWritingChange = 1200000L,
+            dataStatus = DataStatus.LIVE,
+            source = "NSE Public API",
+            lastUpdatedEpochMs = now,
+            statusNote = "Live derivative session",
+            expiryDate = "28-NOV-2026",
+            underlyingPrice = 24500.0,
+            strikeRows = strikeRows
+        )
+
+        val breadth = MarketBreadthSummary(
+            universe = MarketUniverse.NIFTY_50,
+            trackedCount = 50,
+            officialCount = 50,
+            advancing = 38,
+            declining = 10,
+            unchanged = 2,
+            advancingPct = 76.0,
+            decliningPct = 20.0,
+            adRatio = 3.8,
+            indexChangePercent = 0.74,
+            overallStrengthEn = "Bullish",
+            overallStrengthHi = "तेजी",
+            coverageNote = "Full official universe",
+            dataStatus = DataStatus.LIVE,
+            source = "NSE",
+            lastUpdatedEpochMs = now
+        )
+
+        val tips = AdvancedTradingEngine.generateIntradayTips(
+            indices = mapOf("^NSEI" to niftyQuote),
+            indexDailyBars = mapOf("^NSEI" to bullishBars),
+            stockQuotes = emptyMap(),
+            breadthByUniverse = mapOf(MarketUniverse.NIFTY_50 to breadth),
+            niftyDerivatives = derivatives,
+            bankNiftyDerivatives = null,
+            nowEpochMs = now
+        )
+
+        val niftyTip = tips.firstOrNull { it.symbol == "^NSEI" }
+        assertNotNull(niftyTip)
+        assertEquals(IntradayTipAction.BUY_CE, niftyTip!!.action)
+        assertEquals(24500.0, niftyTip.recommendedStrike ?: 0.0, 0.01)
+        assertEquals("CE", niftyTip.optionType)
+        assertEquals(145.50, niftyTip.optionPremium ?: 0.0, 0.01)
+        assertEquals("28-NOV-2026", niftyTip.optionExpiry)
+        assertEquals("15m (Daily Context)", niftyTip.timeframe)
+        assertTrue(niftyTip.setupType.contains("Bullish Index Options"))
+    }
+
+    @Test
+    fun testStockTips_scansAndRanksBullishAndBearishOpportunities() {
+        val now = liveMarketEpochIst()
+
+        // Stock 1: Strong bullish setup
+        val bullStock = StockQuote(
+            symbol = "RELIANCE.NS",
+            shortSymbol = "RELIANCE",
+            name = "Reliance Industries",
+            primarySector = NseSector.NIFTY_ENERGY,
+            sectors = setOf(NseSector.NIFTY_ENERGY),
+            price = 2950.0,
+            previousClose = 2900.0,
+            change = 50.0,
+            changePercent = 1.72,
+            volume = 4500000L,
+            dayHigh = 2955.0,
+            dayLow = 2895.0,
+            technicals = StockTechnicals(
+                vwap = 2920.0,
+                ema9 = 2940.0,
+                ema21 = 2915.0,
+                rsi14 = 66.0,
+                macdHistogram = 4.5,
+                macdLine = 12.0,
+                macdSignal = 7.5,
+                relativeVolume = 1.85,
+                isEma921BullishCross = true
+            ),
+            source = "Yahoo Finance",
+            dataStatus = DataStatus.LIVE,
+            lastUpdatedEpochMs = now
+        )
+
+        // Stock 2: Flat / sideways stock (must stay WAIT or NO_TRADE)
+        val flatStock = StockQuote(
+            symbol = "TCS.NS",
+            shortSymbol = "TCS",
+            name = "Tata Consultancy Services",
+            primarySector = NseSector.NIFTY_IT,
+            sectors = setOf(NseSector.NIFTY_IT),
+            price = 3800.0,
+            previousClose = 3798.0,
+            change = 2.0,
+            changePercent = 0.05,
+            volume = 400000L,
+            dayHigh = 3810.0,
+            dayLow = 3790.0,
+            technicals = StockTechnicals(
+                vwap = 3800.0,
+                ema9 = 3801.0,
+                ema21 = 3800.0,
+                rsi14 = 50.0,
+                macdLine = 0.1,
+                macdSignal = 0.05,
+                macdHistogram = 0.05,
+                relativeVolume = 0.8
+            ),
+            source = "Yahoo Finance",
+            dataStatus = DataStatus.LIVE,
+            lastUpdatedEpochMs = now
+        )
+
+        val tips = AdvancedTradingEngine.generateIntradayTips(
+            indices = emptyMap(),
+            indexDailyBars = emptyMap(),
+            stockQuotes = mapOf("RELIANCE.NS" to bullStock, "TCS.NS" to flatStock),
+            breadthByUniverse = emptyMap(),
+            niftyDerivatives = null,
+            bankNiftyDerivatives = null,
+            nowEpochMs = now
+        )
+
+        val relTip = tips.firstOrNull { it.symbol == "RELIANCE.NS" }
+        assertNotNull(relTip)
+        assertEquals(IntradayTipAction.BUY_STOCK, relTip!!.action)
+        assertEquals("15m", relTip.timeframe)
+        assertTrue(relTip.setupType.isNotEmpty())
+        assertNotNull(relTip.entryZoneLow)
+        assertNotNull(relTip.stopLoss)
+        assertNotNull(relTip.target1)
+        assertTrue(relTip.stopLoss!! < relTip.currentPrice)
+
+        val tcsTip = tips.firstOrNull { it.symbol == "TCS.NS" }
+        assertNotNull(tcsTip)
+        assertEquals(IntradayTipAction.WAIT, tcsTip!!.action)
+    }
+
+    @Test
+    fun testChartBasedOhlcvAnalysis_computesAllIndicatorsAcrossTimeframesAndRejectsTraps() {
+        val now = liveMarketEpochIst()
+        // Build 90 1m bars with clear uptrend + volume expansion for 3m resampling (30 bars)
+        val oneMinBars = (0 until 90).map { i ->
+            val base = 1000.0 + i * 2.5
+            OhlcvBar(
+                timestampSec = (now / 1000L) - (90 - i) * 60L,
+                open = base - 0.8,
+                high = base + 2.0,
+                low = base - 1.2,
+                close = base + 1.5,
+                volume = if (i >= 84) 450_000L else 120_000L
+            )
+        }
+        val bars3m = com.example.domain.engine.TechnicalIndicatorEngine.resampleBars(oneMinBars, 3)
+        assertEquals(30, bars3m.size)
+
+        val bullPrice = bars3m.last().close
+        val bullStock = StockQuote(
+            symbol = "SBIN.NS",
+            shortSymbol = "SBIN",
+            name = "State Bank of India",
+            primarySector = NseSector.NIFTY_PSU_BANK,
+            sectors = setOf(NseSector.NIFTY_PSU_BANK),
+            price = bullPrice,
+            previousClose = 995.0,
+            change = bullPrice - 995.0,
+            changePercent = 2.4,
+            volume = 12_000_000L,
+            dayHigh = bullPrice + 2.0,
+            dayLow = 992.0,
+            technicals = StockTechnicals(
+                vwap = bullPrice - 30.0,
+                ema9 = bullPrice - 8.0,
+                ema21 = bullPrice - 22.0,
+                rsi14 = 64.0,
+                macdLine = 6.0,
+                macdSignal = 3.0,
+                macdHistogram = 3.0,
+                relativeVolume = 2.1,
+                isEma921BullishCross = true
+            ),
+            dataStatus = DataStatus.LIVE,
+            source = "Yahoo Finance",
+            lastUpdatedEpochMs = now
+        )
+
+        // Trap stock: False Breakout (Bull Trap) where prior bar spiked above resistance and latest bar closed weak below it
+        val trapBars = (0 until 30).map { i ->
+            when (i) {
+                28 -> OhlcvBar((now / 1000L) - 600L, 500.0, 520.0, 498.0, 504.0, 400_000L)
+                29 -> OhlcvBar((now / 1000L) - 300L, 504.0, 505.0, 495.0, 496.0, 350_000L)
+                else -> OhlcvBar((now / 1000L) - (30 - i) * 300L, 498.0, 504.0, 495.0, 500.0, 150_000L)
+            }
+        }
+        val trapStock = StockQuote(
+            symbol = "AXISBANK.NS",
+            shortSymbol = "AXISBANK",
+            name = "Axis Bank",
+            primarySector = NseSector.NIFTY_BANK,
+            sectors = setOf(NseSector.NIFTY_BANK),
+            price = 496.0,
+            previousClose = 490.0,
+            change = 6.0,
+            changePercent = 1.2,
+            volume = 3_000_000L,
+            dayHigh = 520.0,
+            dayLow = 489.0,
+            technicals = StockTechnicals(
+                vwap = 494.0,
+                ema9 = 495.0,
+                ema21 = 493.0,
+                rsi14 = 58.0,
+                macdLine = 1.2,
+                macdSignal = 0.8,
+                macdHistogram = 0.4,
+                relativeVolume = 1.6
+            ),
+            dataStatus = DataStatus.LIVE,
+            source = "Yahoo Finance",
+            lastUpdatedEpochMs = now
+        )
+
+        val tips = AdvancedTradingEngine.generateIntradayTips(
+            indices = emptyMap(),
+            indexDailyBars = emptyMap(),
+            stockQuotes = mapOf("SBIN.NS" to bullStock, "AXISBANK.NS" to trapStock),
+            breadthByUniverse = emptyMap(),
+            niftyDerivatives = null,
+            bankNiftyDerivatives = null,
+            nowEpochMs = now,
+            timeframe = com.example.domain.model.ChartTimeframe.M3,
+            intradayBarsBySymbol = mapOf("SBIN.NS" to bars3m, "AXISBANK.NS" to trapBars)
+        )
+
+        val sbinTip = tips.first { it.symbol == "SBIN.NS" }
+        assertEquals(IntradayTipAction.BUY_STOCK, sbinTip.action)
+        assertEquals("3m", sbinTip.timeframe)
+        assertTrue(sbinTip.trendSummary.isNotBlank())
+        assertTrue(sbinTip.indicatorSnapshotSummary.contains("EMA9"))
+        assertTrue(sbinTip.indicatorSnapshotSummary.contains("VWAP"))
+        assertTrue(sbinTip.indicatorSnapshotSummary.contains("RSI"))
+        assertTrue(sbinTip.indicatorSnapshotSummary.contains("MACD"))
+        assertTrue(sbinTip.indicatorSnapshotSummary.contains("ATR"))
+        assertTrue(sbinTip.supportResistanceSummary.isNotBlank())
+        assertTrue(sbinTip.entryConfirmationCondition.isNotBlank())
+        assertTrue(sbinTip.cancellationConditions.isNotEmpty())
+        assertTrue(!sbinTip.isDataDelayedOrStale)
+
+        val trapTip = tips.first { it.symbol == "AXISBANK.NS" }
+        assertTrue(
+            "False breakout or weak trap setup must not issue BUY_STOCK",
+            trapTip.action == IntradayTipAction.NO_TRADE || trapTip.action == IntradayTipAction.WAIT
+        )
+    }
+
+    @Test
+    fun testDelayedStaleAndUnavailableData_strictlySuppressesActionableSignals() {
+        val now = 1764240000000L
+        val staleMs = now - 25L * 60L * 1000L // > 15m stale
+
+        val delayedBull = StockQuote(
+            symbol = "INFY.NS",
+            shortSymbol = "INFY",
+            name = "Infosys",
+            primarySector = NseSector.NIFTY_IT,
+            sectors = setOf(NseSector.NIFTY_IT),
+            price = 1850.0,
+            previousClose = 1800.0,
+            change = 50.0,
+            changePercent = 2.77,
+            volume = 6_000_000L,
+            dayHigh = 1855.0,
+            dayLow = 1798.0,
+            technicals = StockTechnicals(1820.0, 1840.0, 1815.0, 68.0, 5.0, 2.0, 3.0, 2.0, isEma921BullishCross = true),
+            dataStatus = DataStatus.DELAYED,
+            source = "Yahoo Finance",
+            lastUpdatedEpochMs = now
+        )
+        val staleLiveBull = delayedBull.copy(
+            symbol = "WIPRO.NS",
+            shortSymbol = "WIPRO",
+            dataStatus = DataStatus.LIVE,
+            lastUpdatedEpochMs = staleMs
+        )
+        val unavailableBull = delayedBull.copy(
+            symbol = "HCLTECH.NS",
+            shortSymbol = "HCLTECH",
+            dataStatus = DataStatus.UNAVAILABLE,
+            lastUpdatedEpochMs = 0L
+        )
+
+        val tips = AdvancedTradingEngine.generateIntradayTips(
+            indices = emptyMap(),
+            indexDailyBars = emptyMap(),
+            stockQuotes = mapOf(
+                "INFY.NS" to delayedBull,
+                "WIPRO.NS" to staleLiveBull,
+                "HCLTECH.NS" to unavailableBull
+            ),
+            breadthByUniverse = emptyMap(),
+            niftyDerivatives = null,
+            bankNiftyDerivatives = null,
+            nowEpochMs = now
+        )
+
+        val infy = tips.first { it.symbol == "INFY.NS" }
+        assertEquals(IntradayTipAction.WAIT, infy.action)
+        assertTrue(infy.isDataDelayedOrStale)
+        assertEquals(null, infy.entryZoneLow)
+        assertEquals(null, infy.stopLoss)
+
+        val wipro = tips.first { it.symbol == "WIPRO.NS" }
+        assertEquals(IntradayTipAction.WAIT, wipro.action)
+        assertTrue(wipro.isDataDelayedOrStale)
+
+        val hcl = tips.first { it.symbol == "HCLTECH.NS" }
+        assertEquals(IntradayTipAction.NO_TRADE, hcl.action)
+        assertTrue(hcl.isDataDelayedOrStale)
+    }
+
+    @Test
+    fun testTipSignalMilestoneEvaluation_detectsEntryTargetsAndStopLoss() {
+        val tip = com.example.domain.model.IntradayTipSignal(
+            id = "TIP_TEST",
+            symbol = "RELIANCE.NS",
+            displayName = "RELIANCE",
+            isIndex = false,
+            action = IntradayTipAction.BUY_STOCK,
+            currentPrice = 2950.0,
+            entryZoneLow = 2945.0,
+            entryZoneHigh = 2955.0,
+            stopLoss = 2920.0,
+            target1 = 2980.0,
+            target2 = 3005.0,
+            target3 = 3035.0,
+            riskRewardRatio = "1 : 2.0",
+            strengthScore = 82,
+            strengthTier = com.example.domain.model.SignalStrengthTier.HIGH,
+            confirmationIndicators = listOf("Above VWAP", "EMA 9 > EMA 21", "RSI Bullish", "MACD Bullish"),
+            conflictingIndicators = emptyList(),
+            supertrendSummary = "Bullish",
+            orbSummary = "ORB High",
+            pdhPdlSummary = "Prev Close 2900",
+            oiPcrSummary = "Lot 500",
+            signalTimestampEpochMs = 1000L,
+            dataTimestampEpochMs = 1000L,
+            validityNote = "Valid",
+            cancellationConditions = listOf("Below SL"),
+            dataStatus = DataStatus.LIVE,
+            source = "IIFL",
+            timeframe = "5m",
+            isDataDelayedOrStale = false
+        )
+
+        val entryHit = AdvancedTradingEngine.evaluateTipSignalMilestone(tip, 2950.0, 2000L)
+        assertEquals("ENTRY", entryHit?.first)
+
+        val t1Hit = AdvancedTradingEngine.evaluateTipSignalMilestone(tip, 2982.0, 3000L)
+        assertEquals("T1", t1Hit?.first)
+
+        val t2Hit = AdvancedTradingEngine.evaluateTipSignalMilestone(tip, 3008.0, 4000L)
+        assertEquals("T2", t2Hit?.first)
+
+        val t3Hit = AdvancedTradingEngine.evaluateTipSignalMilestone(tip, 3040.0, 5000L)
+        assertEquals("T3", t3Hit?.first)
+
+        val slHit = AdvancedTradingEngine.evaluateTipSignalMilestone(tip, 2918.0, 6000L)
+        assertEquals("SL", slHit?.first)
+    }
+}

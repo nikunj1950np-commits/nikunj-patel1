@@ -40,6 +40,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.domain.engine.MarketSessionEngine
 import com.example.domain.model.AppLanguage
+import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.FactorImpact
 import com.example.domain.model.IntradayTipAction
 import com.example.domain.model.IntradayTipSignal
@@ -93,16 +95,24 @@ fun IntradayTipsAndLiveMonitorScreen(
     onTrackTipLive: (IntradayTipSignal) -> Unit,
     onCloseLiveTrade: (LiveMonitoredTrade) -> Unit,
     onDeleteLiveTrade: (Long) -> Unit,
-    onRefreshActiveTrades: () -> Unit = {}
+    onRefreshActiveTrades: () -> Unit = {},
+    onSelectTimeframe: (ChartTimeframe) -> Unit = {},
+    onToggleAlerts: (Boolean) -> Unit = {},
+    onEnsureTipsChartsLoaded: () -> Unit = {},
+    onOpenTipChart: (IntradayTipSignal) -> Unit = { onOpenStockAnalysis(it.symbol) }
 ) {
     BackHandler(onBack = onBack)
     val isHindi = state.language == AppLanguage.HI
     var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) }
     var tipFilter by remember { mutableIntStateOf(0) } // 0=All, 1=Actionable, 2=Indices, 3=F&O Stocks
 
+    LaunchedEffect(Unit) {
+        onEnsureTipsChartsLoaded()
+    }
+
     val filteredTips = remember(state.intradayTips, tipFilter) {
         when (tipFilter) {
-            1 -> state.intradayTips.filter { it.action != IntradayTipAction.WAIT }
+            1 -> state.intradayTips.filter { it.action == IntradayTipAction.BUY_CE || it.action == IntradayTipAction.BUY_PE || it.action == IntradayTipAction.BUY_STOCK || it.action == IntradayTipAction.SELL_STOCK }
             2 -> state.intradayTips.filter { it.isIndex }
             3 -> state.intradayTips.filter { !it.isIndex }
             else -> state.intradayTips
@@ -163,7 +173,7 @@ fun IntradayTipsAndLiveMonitorScreen(
                         onClick = { activeTab = 0 },
                         label = {
                             Text(
-                                "Intraday Tips (${state.intradayTips.count { it.action != IntradayTipAction.WAIT }}/${state.intradayTips.size})",
+                                "Intraday Tips (${state.intradayTips.count { it.action == IntradayTipAction.BUY_CE || it.action == IntradayTipAction.BUY_PE || it.action == IntradayTipAction.BUY_STOCK || it.action == IntradayTipAction.SELL_STOCK }}/${state.intradayTips.size})",
                                 style = MaterialTheme.typography.labelMedium
                             )
                         },
@@ -193,11 +203,64 @@ fun IntradayTipsAndLiveMonitorScreen(
         }
 
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("tips_lazy_column"),
             contentPadding = PaddingValues(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (activeTab == 0) {
+                item {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val tfOptions = listOf(
+                            ChartTimeframe.M1,
+                            ChartTimeframe.M3,
+                            ChartTimeframe.M5,
+                            ChartTimeframe.M15
+                        )
+                        items(tfOptions, key = { it.id }) { tf ->
+                            FilterChip(
+                                selected = state.selectedTipsTimeframe == tf,
+                                onClick = { onSelectTimeframe(tf) },
+                                label = { Text("TF: ${tf.label}", style = MaterialTheme.typography.labelSmall) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = TelemetryCyanBg,
+                                    selectedLabelColor = TelemetryCyan
+                                ),
+                                modifier = Modifier.testTag("tips_tf_${tf.id}")
+                            )
+                        }
+                        item(key = "alerts_toggle") {
+                            FilterChip(
+                                selected = state.intradaySignalAlertsEnabled,
+                                onClick = { onToggleAlerts(!state.intradaySignalAlertsEnabled) },
+                                label = {
+                                    Text(
+                                        if (state.intradaySignalAlertsEnabled) "Alerts: ON" else "Alerts: OFF",
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = BullishEmeraldBg,
+                                    selectedLabelColor = BullishEmerald
+                                ),
+                                modifier = Modifier.testTag("tips_alerts_toggle")
+                            )
+                        }
+                    }
+                    if (state.isLoadingTipsCharts) {
+                        Spacer(Modifier.height(4.dp))
+                        LinearProgressIndicator(
+                            color = TelemetryCyan,
+                            trackColor = CarbonSurface,
+                            modifier = Modifier.fillMaxWidth().height(3.dp)
+                        )
+                    }
+                }
+
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf("All Signals", "Actionable BUY/SELL", "5 Indices", "Liquid F&O Stocks").forEachIndexed { idx, label ->
@@ -225,13 +288,13 @@ fun IntradayTipsAndLiveMonitorScreen(
                     ) {
                         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "Strict Confirmation Guard Active • ${state.marketSession.badgeLabelEn}",
+                                text = "Chart-Based Confirmation Guard (${state.selectedTipsTimeframe.label}) • ${state.marketSession.badgeLabelEn}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = TelemetryCyan,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Monitors NIFTY 50, BANK NIFTY, SENSEX, FINNIFTY, MIDCAP NIFTY & top F&O equities using EMA 9/21, VWAP, RSI 14, MACD, Supertrend, ORB, PDH/PDL, Volume, Breadth & OI/PCR. Single-indicator or conflicting setups stay WAIT.",
+                                text = "Scans NIFTY 50, BANK NIFTY, SENSEX, FINNIFTY, MIDCAP NIFTY & NSE F&O stocks on 1m/3m/5m/15m OHLCV candles using EMA 9/21/50/200, VWAP, RSI 14, MACD, ATR, RVOL, S/R, Candle Patterns & Breakout/Retest/Trap detection. Delayed/stale feeds never issue live BUY/SELL.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -265,7 +328,7 @@ fun IntradayTipsAndLiveMonitorScreen(
                     IntradayTipCard(
                         tip = tip,
                         isHindi = isHindi,
-                        onOpenStock = { onOpenStockAnalysis(tip.symbol) },
+                        onOpenStock = { onOpenTipChart(tip) },
                         onTrackLive = {
                             onTrackTipLive(tip)
                             activeTab = 1
@@ -454,15 +517,17 @@ private fun IntradayTipCard(
     onOpenStock: () -> Unit,
     onTrackLive: () -> Unit
 ) {
+    val isActionable = tip.action == IntradayTipAction.BUY_CE || tip.action == IntradayTipAction.BUY_PE || tip.action == IntradayTipAction.BUY_STOCK || tip.action == IntradayTipAction.SELL_STOCK
     val (badgeBg, badgeFg) = when (tip.action) {
         IntradayTipAction.BUY_CE, IntradayTipAction.BUY_STOCK -> BullishEmeraldBg to BullishEmerald
         IntradayTipAction.BUY_PE, IntradayTipAction.SELL_STOCK -> BearishCrimsonBg to BearishCrimson
         IntradayTipAction.WAIT -> SaffronAmberBg to SaffronAmber
+        IntradayTipAction.NO_TRADE -> CarbonSurface to MaterialTheme.colorScheme.onSurfaceVariant
     }
 
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateCard),
-        border = BorderStroke(1.dp, if (tip.action != IntradayTipAction.WAIT) badgeFg.copy(alpha = 0.65f) else HairlineBorder),
+        border = BorderStroke(1.dp, if (isActionable) badgeFg.copy(alpha = 0.65f) else HairlineBorder),
         shape = RoundedCornerShape(14.dp),
         modifier = Modifier
             .fillMaxWidth()
@@ -510,6 +575,61 @@ private fun IntradayTipCard(
                 }
             }
 
+            // Setup Type and Timeframe Pill
+            Surface(
+                color = CarbonSurface,
+                shape = RoundedCornerShape(6.dp),
+                border = BorderStroke(1.dp, HairlineBorder),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Setup: ${tip.setupType}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TelemetryCyan,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Timeframe ${tip.timeframe}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            // Verified Options Contract Info (for Index CE/PE when available)
+            if (tip.recommendedStrike != null && tip.optionPremium != null) {
+                Surface(
+                    color = ObsidianCanvas,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp).fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Options: ${tip.recommendedStrike.toInt()} ${tip.optionType ?: ""} (${tip.optionExpiry ?: "Near Expiry"})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TelemetryCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Premium ₹${fmt2(tip.optionPremium)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BullishEmerald,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
             // Signal Strength Progress Bar (7)
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -535,7 +655,7 @@ private fun IntradayTipCard(
             }
 
             // 3, 4, 5: Entry Zone, Stop Loss, Target 1 / 2 / 3
-            if (tip.action != IntradayTipAction.WAIT && tip.entryZoneLow != null && tip.stopLoss != null) {
+            if (isActionable && tip.entryZoneLow != null && tip.stopLoss != null) {
                 Surface(
                     color = ObsidianCanvas,
                     shape = RoundedCornerShape(10.dp),
@@ -556,16 +676,45 @@ private fun IntradayTipCard(
                 }
             }
 
-            // Indicator telemetry pills: Supertrend, ORB, PDH/PDL, OI/PCR
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            // Indicator & chart structure details
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                if (tip.trendSummary.isNotBlank()) {
+                    Text("Trend: ${tip.trendSummary}", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan, fontWeight = FontWeight.SemiBold)
+                }
+                if (tip.indicatorSnapshotSummary.isNotBlank()) {
+                    Text(tip.indicatorSnapshotSummary, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+                }
+                if (tip.supportResistanceSummary.isNotBlank()) {
+                    Text(tip.supportResistanceSummary, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                if (tip.candlePatternSummary.isNotBlank()) {
+                    Text("Price Action: ${tip.candlePatternSummary}", style = MaterialTheme.typography.labelSmall, color = SaffronAmber)
+                }
                 Text("Supertrend: ${tip.supertrendSummary}  •  ORB: ${tip.orbSummary}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text("${tip.pdhPdlSummary}  •  ${tip.oiPcrSummary}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            if (tip.isDataDelayedOrStale) {
+                Surface(
+                    color = SaffronAmberBg,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Safety Hold (${tip.dataStatus.labelEn}): Delayed, EOD, or stale feed — live BUY/SELL signals suppressed.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SaffronAmber,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                    )
+                }
             }
 
             // 8. Confirmation Indicators
             if (tip.confirmationIndicators.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("Confirmations (${tip.confirmationIndicators.size}):", style = MaterialTheme.typography.labelSmall, color = BullishEmerald, fontWeight = FontWeight.Bold)
+                    Text("Supporting Indicators (${tip.confirmationIndicators.size}):", style = MaterialTheme.typography.labelSmall, color = BullishEmerald, fontWeight = FontWeight.Bold)
                     tip.confirmationIndicators.forEach { c ->
                         Text("✓ $c", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     }
@@ -581,14 +730,21 @@ private fun IntradayTipCard(
                 }
             }
 
-            // 9 & 10. Timestamp, Validity & Cancellation Conditions
+            // 9 & 10. Entry Confirmation, Invalidation, Timestamp & Validity
+            if (tip.entryConfirmationCondition.isNotBlank()) {
+                Text(
+                    text = "Entry Trigger: ${tip.entryConfirmationCondition}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TelemetryCyan
+                )
+            }
             Text(
                 text = "Validity: ${tip.validityNote}",
                 style = MaterialTheme.typography.labelSmall,
-                color = TelemetryCyan
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             tip.cancellationConditions.take(2).forEach { cond ->
-                Text("✕ $cond", style = MaterialTheme.typography.labelSmall, color = BearishCrimson)
+                Text("✕ Invalidation: $cond", style = MaterialTheme.typography.labelSmall, color = BearishCrimson)
             }
             Text(
                 text = "Generated: ${MarketSessionEngine.formatIstDateTime(tip.signalTimestampEpochMs)} • Data: ${MarketSessionEngine.formatIstDateTime(tip.dataTimestampEpochMs)}",
@@ -600,11 +756,13 @@ private fun IntradayTipCard(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedButton(
                     onClick = onOpenStock,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("tip_open_chart_btn_${tip.symbol}")
                 ) {
                     Text("Chart & Options", style = MaterialTheme.typography.labelSmall)
                 }
-                if (tip.action != IntradayTipAction.WAIT) {
+                if (isActionable) {
                     Button(
                         onClick = onTrackLive,
                         colors = ButtonDefaults.buttonColors(containerColor = BullishEmerald, contentColor = ObsidianCanvas),

@@ -59,6 +59,7 @@ import com.example.domain.model.AppLanguage
 import com.example.domain.model.ChartIndicatorConfig
 import com.example.domain.model.ChartPriceLevel
 import com.example.domain.model.ChartTimeframe
+import com.example.domain.model.IntradayTipSignal
 import com.example.domain.model.StockDeepAnalysis
 import com.example.domain.model.StockRecommendation
 import com.example.domain.model.WatchlistCategory
@@ -110,6 +111,7 @@ fun StockDeepAnalysisScreen(
     onRefreshOptionsChain: () -> Unit = {},
     onSaveToCategoryWatchlist: (String, String, WatchlistCategory, String, String) -> Unit = { _, _, _, _, _ -> },
     savedPriceLevels: List<ChartPriceLevel> = emptyList(),
+    activeTipSignal: IntradayTipSignal? = state.activeChartTipSignal,
     onAddChartPriceLevel: (Double) -> Unit = {},
     onDeleteChartPriceLevel: (Long) -> Unit = {},
     onClearChartPriceLevels: () -> Unit = {}
@@ -120,7 +122,22 @@ fun StockDeepAnalysisScreen(
     val analysisState = state.stockAnalysisState
     val loaded = (analysisState as? AsyncPanelState.Success)?.data
     var selectedTab by remember(symbol) { mutableIntStateOf(0) } // 0 = Chart, 1 = Options Chain, 2 = Intel & RS
-    var chartConfig by remember { mutableStateOf(ChartIndicatorConfig()) }
+    val openedFromTip = activeTipSignal?.symbol == symbol
+    var chartConfig by remember(symbol, openedFromTip) {
+        mutableStateOf(
+            if (openedFromTip) {
+                ChartIndicatorConfig(
+                    showEma9 = true,
+                    showEma21 = true,
+                    showEma50 = true,
+                    showVwap = true,
+                    showVolume = true
+                )
+            } else {
+                ChartIndicatorConfig()
+            }
+        )
+    }
     var showCategorySaveDialog by remember { mutableStateOf(false) }
 
     val isIndian = remember(symbol) { MarketSessionEngine.isIndianSymbol(symbol) }
@@ -328,6 +345,7 @@ fun StockDeepAnalysisScreen(
                                         analysis = a,
                                         config = chartConfig,
                                         savedPriceLevels = savedPriceLevels,
+                                        activeTipSignal = activeTipSignal,
                                         onAddPriceLevel = onAddChartPriceLevel,
                                         onDeletePriceLevel = onDeleteChartPriceLevel,
                                         onClearPriceLevels = onClearChartPriceLevels
@@ -680,14 +698,30 @@ private fun StockRecommendationCard(
             .testTag("stock_recommendation_card")
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Surface(color = bg, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, accent)) {
-                Text(
-                    text = if (isHindi) a.recommendation.labelHi else a.recommendation.labelEn,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = accent,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(color = bg, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, accent)) {
+                    Text(
+                        text = if (isHindi) a.recommendation.labelHi else a.recommendation.labelEn,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = accent,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+                if (a.suggestedHoldingPeriod.startsWith("EOD/SWING")) {
+                    Surface(color = TelemetryCyanBg, shape = RoundedCornerShape(8.dp)) {
+                        Text(
+                            text = "EOD/SWING",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TelemetryCyan,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
+                    }
+                }
             }
 
             if (a.entryZoneLow != null && a.stopLoss != null) {

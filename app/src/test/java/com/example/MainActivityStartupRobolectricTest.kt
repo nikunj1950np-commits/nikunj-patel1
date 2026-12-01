@@ -28,11 +28,11 @@ class MainActivityStartupRobolectricTest {
     val composeRule = createAndroidComposeRule<MainActivity>()
 
     @Test
-    fun mainActivity_startsCleanlyWithFirebaseDisabled_andEntersLiveTerminalPreview() {
+    fun mainActivity_startsCleanlyWithFirebaseConfigured_andEntersLiveTerminalPreview() {
         val context = ApplicationProvider.getApplicationContext<Context>()
 
-        // Verify Firebase is cleanly disabled on this APK configuration
-        assertFalse(isFirebaseConfigured(context))
+        // Verify Firebase is configured via google-services.json on this APK build
+        assertTrue(isFirebaseConfigured(context))
 
         // Verify release-prep manifest identity & declared permissions
         val pkgInfo = context.packageManager.getPackageInfo(
@@ -47,14 +47,14 @@ class MainActivityStartupRobolectricTest {
         assertTrue(perms.contains(android.Manifest.permission.ACCESS_NETWORK_STATE))
         assertTrue(perms.contains(android.Manifest.permission.POST_NOTIFICATIONS))
 
-        // Splash appears or transitions cleanly into AuthScreen with unconfigured Firebase notice
+        // Splash appears or transitions cleanly into AuthScreen with Google Sign-In & Preview fallback
         composeRule.waitForIdle()
         if (composeRule.onAllNodesWithTag("globalmarket_iq_splash").fetchSemanticsNodes().isNotEmpty()) {
             composeRule.onNodeWithTag("globalmarket_iq_splash").performClick()
             composeRule.waitForIdle()
         }
 
-        composeRule.onNodeWithText("Firebase setup is not enabled", substring = true)
+        composeRule.onNodeWithTag("google_sign_in_button")
             .performScrollTo()
             .assertIsDisplayed()
         composeRule.onNodeWithTag("continue_market_preview_button")
@@ -64,6 +64,7 @@ class MainActivityStartupRobolectricTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("nav_terminal").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_tips").assertIsDisplayed()
         assertFalse(composeRule.activity.isFinishing)
     }
 }

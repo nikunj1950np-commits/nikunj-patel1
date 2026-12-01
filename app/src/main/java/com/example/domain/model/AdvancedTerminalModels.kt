@@ -51,7 +51,8 @@ enum class IntradayTipAction(val labelEn: String, val labelHi: String) {
     BUY_PE("BUY PE", "BUY PE (पुट)"),
     BUY_STOCK("BUY STOCK", "BUY STOCK (खरीदें)"),
     SELL_STOCK("SELL STOCK", "SELL STOCK (बेचें)"),
-    WAIT("WAIT", "WAIT (प्रतीक्षा)")
+    WAIT("WAIT", "WAIT (प्रतीक्षा)"),
+    NO_TRADE("NO TRADE", "NO TRADE (ट्रेड न करें)")
 }
 
 enum class SignalStrengthTier(val labelEn: String, val labelHi: String) {
@@ -87,7 +88,19 @@ data class IntradayTipSignal(
     val validityNote: String,
     val cancellationConditions: List<String>,
     val dataStatus: DataStatus,
-    val source: String
+    val source: String,
+    val timeframe: String = "15m",
+    val setupType: String = "Chart-Based Confluence",
+    val recommendedStrike: Double? = null,
+    val optionType: String? = null,
+    val optionExpiry: String? = null,
+    val optionPremium: Double? = null,
+    val trendSummary: String = "",
+    val entryConfirmationCondition: String = "",
+    val indicatorSnapshotSummary: String = "",
+    val supportResistanceSummary: String = "",
+    val candlePatternSummary: String = "",
+    val isDataDelayedOrStale: Boolean = false
 )
 
 // =========================================================================

@@ -5,6 +5,9 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.awaitAll
 import com.example.data.ai.MarketAiRepository
 import com.example.data.ai.PlaceholderMarketAiRepository
 import com.example.data.firebase.SavedAiReportDoc
@@ -219,6 +222,10 @@ data class TerminalUiState(
     // Advanced Trading Terminal Upgrade State
     val marketSession: MarketSessionStatus = MarketSessionEngine.evaluateSession(),
     val intradayTips: List<IntradayTipSignal> = emptyList(),
+    val selectedTipsTimeframe: ChartTimeframe = ChartTimeframe.M15,
+    val isLoadingTipsCharts: Boolean = false,
+    val intradaySignalAlertsEnabled: Boolean = true,
+    val activeChartTipSignal: IntradayTipSignal? = null,
     val detailedBreadthByUniverse: Map<MarketUniverse, UniverseDetailedBreadth> = emptyMap(),
     val globalSearchQuery: String = "",
     val globalSearchResults: List<GlobalSearchSuggestion> = emptyList(),
@@ -507,6 +514,14 @@ class MarketTerminalViewModel(
     private var lastMarketRefreshMs: Long = 0L
     private val refreshMutex = Mutex()
 
+    private data class CachedIntradayBars(
+        val bars: List<OhlcvBar>,
+        val fetchedAtMs: Long
+    )
+    private val intradayBarsCache = mutableMapOf<Pair<String, ChartTimeframe>, CachedIntradayBars>()
+    private val tipsChartsMutex = Mutex()
+    private val triggeredTipMilestones = mutableMapOf<String, Long>()
+
     fun setAppForeground(foreground: Boolean) {
         val wasForeground = isForeground
         isForeground = foreground
@@ -640,12 +655,17 @@ class MarketTerminalViewModel(
         viewModelScope.launch {
             while (isActive) {
                 val session = MarketSessionEngine.evaluateSession()
-                val interval = if (session.isIndianExchangeOpen) 60_000L else 300_000L
+                val usSession = MarketSessionEngine.evaluateUsSession()
+                val isAnyOpen = session.isIndianExchangeOpen || usSession.isUsExchangeOpen
+                val interval = if (isAnyOpen) 60_000L else 300_000L
                 delay(interval)
 
                 if (!isForeground) continue
 
                 val currentSession = MarketSessionEngine.evaluateSession()
+                val currentUsSession = MarketSessionEngine.evaluateUsSession()
+                val isAnyOpenNow = currentSession.isIndianExchangeOpen || currentUsSession.isUsExchangeOpen
+
                 _uiState.update {
                     it.copy(
                         marketSession = currentSession,
@@ -654,7 +674,7 @@ class MarketTerminalViewModel(
                         } else it.selectedReportType
                     )
                 }
-                if (currentSession.shouldAutoRefreshLive && isForeground) {
+                if (isAnyOpenNow && isForeground) {
                     refreshMarketData()
                 }
             }
@@ -753,7 +773,7 @@ class MarketTerminalViewModel(
                     }
                     eval.alertEvent?.let { ev ->
                         newTradeAlerts += ev
-                        if (context != null) {
+                        if (context != null && state.intradaySignalAlertsEnabled) {
                             BreakingNewsNotifier.sendAlert(
                                 context = context,
                                 title = ev.title,
@@ -1058,13 +1078,16 @@ class MarketTerminalViewModel(
             sectorMetrics = sectors,
             niftyQuote = niftyQuote
         )
+        val stage1Now = System.currentTimeMillis()
         val advancedIntradayStage1 = AdvancedMarketScannerEngine.scanIntraday(
             stocks = stocks.values.toList(),
             timeframe = "5m",
-            marketBreadth = niftyBreadth
+            marketBreadth = niftyBreadth,
+            nowEpochMs = stage1Now
         )
         val advancedSwingStage1 = AdvancedMarketScannerEngine.scanSwing(
-            stocks = stocks.values.toList()
+            stocks = stocks.values.toList(),
+            nowEpochMs = stage1Now
         )
         val macroBiasStage1 = AdvancedMacroBiasEngine.computeMarketBias(
             fiiFlow = _uiState.value.fiiDiiFlow,
@@ -1301,7 +1324,10 @@ class MarketTerminalViewModel(
                     breadthByUniverse = breadthMap,
                     nowEpochMs = bundle.lastSyncEpochMs
                 )
-                val breakoutItems = IntradaySuiteEngine.scanBreakoutsAndBreakdowns(bundle.stockQuotes.values)
+                val breakoutItems = IntradaySuiteEngine.scanBreakoutsAndBreakdowns(
+                    stocks = bundle.stockQuotes.values,
+                    nowEpochMs = bundle.lastSyncEpochMs
+                )
                 val sectorRotationIntel = IntradaySuiteEngine.computeSectorRotationIntelligence(
                     sectorMetrics = sectors,
                     niftyQuote = niftyQuote
@@ -1347,11 +1373,25 @@ class MarketTerminalViewModel(
                     }
                 }
 
+                // Phase 3A: Advanced Intraday & Swing Scanner Setups (Full Universe)
+                val advancedIntradayFull = AdvancedMarketScannerEngine.scanIntraday(
+                    stocks = bundle.stockQuotes.values.toList(),
+                    timeframe = _uiState.value.selectedTipsTimeframe.label,
+                    marketBreadth = niftyBreadth,
+                    nowEpochMs = bundle.lastSyncEpochMs
+                )
+                val advancedSwingFull = AdvancedMarketScannerEngine.scanSwing(
+                    stocks = bundle.stockQuotes.values.toList(),
+                    nowEpochMs = bundle.lastSyncEpochMs
+                )
+
                 // Advanced Terminal Upgrade: IST Session Detection, Intraday Tips, Detailed Breadth (ALL 10 Universes) & Live Trade Monitor
                 val sessionStatus = MarketSessionEngine.evaluateSession(bundle.lastSyncEpochMs)
                 val detailedBreadth = MarketUniverse.entries.associateWith { univ ->
                     AdvancedTradingEngine.computeDetailedUniverseBreadth(univ, bundle.stockQuotes)
                 }
+                val activeTipsTf = _uiState.value.selectedTipsTimeframe
+                val cachedIntradayBars = currentCachedBarsForTimeframe(activeTipsTf, bundle.lastSyncEpochMs)
                 val intradayTips = AdvancedTradingEngine.generateIntradayTips(
                     indices = bundle.indices,
                     indexDailyBars = bundle.indexDailyBars,
@@ -1359,11 +1399,22 @@ class MarketTerminalViewModel(
                     breadthByUniverse = breadthMap,
                     niftyDerivatives = bundle.niftyDerivatives,
                     bankNiftyDerivatives = bundle.bankNiftyDerivatives,
-                    nowEpochMs = bundle.lastSyncEpochMs
+                    nowEpochMs = bundle.lastSyncEpochMs,
+                    timeframe = activeTipsTf,
+                    intradayBarsBySymbol = cachedIntradayBars,
+                    scannerSetups = advancedIntradayFull
                 )
 
-                // Auto-monitor active live trades against fresh market quotes & dispatch real alerts
+                // Auto-monitor active live trades & active signal milestones against fresh market quotes
                 val newTradeAlerts = mutableListOf<LiveTradeAlertEvent>()
+                val alertsEnabled = _uiState.value.intradaySignalAlertsEnabled
+                newTradeAlerts += evaluateAndDispatchTipMilestones(
+                    tips = intradayTips,
+                    indices = bundle.indices,
+                    stockQuotes = bundle.stockQuotes,
+                    nowMs = bundle.lastSyncEpochMs,
+                    context = if (alertsEnabled) context else null
+                )
                 liveMonitoredTrades.value.filter { it.isActive }.forEachIndexed { idx, activeTrade ->
                     val livePrice = bundle.indices[activeTrade.symbol]?.price
                         ?: bundle.stockQuotes[activeTrade.symbol]?.price
@@ -1384,7 +1435,7 @@ class MarketTerminalViewModel(
                     }
                     eval.alertEvent?.let { ev ->
                         newTradeAlerts += ev
-                        if (context != null) {
+                        if (context != null && alertsEnabled) {
                             BreakingNewsNotifier.sendAlert(
                                 context = context,
                                 title = ev.title,
@@ -1394,16 +1445,6 @@ class MarketTerminalViewModel(
                         }
                     }
                 }
-
-                // Phase 3A: Advanced Intraday & Swing Scanner Setups (Full Universe)
-                val advancedIntradayFull = AdvancedMarketScannerEngine.scanIntraday(
-                    stocks = bundle.stockQuotes.values.toList(),
-                    timeframe = "5m",
-                    marketBreadth = niftyBreadth
-                )
-                val advancedSwingFull = AdvancedMarketScannerEngine.scanSwing(
-                    stocks = bundle.stockQuotes.values.toList()
-                )
 
                 // Phase 3B: Advanced Options Intelligence Summary
                 val activeDeriv = bundle.niftyDerivatives ?: bundle.bankNiftyDerivatives ?: bundle.finniftyDerivatives
@@ -1416,7 +1457,10 @@ class MarketTerminalViewModel(
                             spotPrice = spot,
                             rows = deriv.strikeRows,
                             technicals = quote?.technicals,
-                            expiryDateStr = deriv.expiryDate
+                            expiryDateStr = deriv.expiryDate,
+                            dataStatus = deriv.dataStatus,
+                            dataTimestampEpochMs = deriv.lastUpdatedEpochMs,
+                            nowEpochMs = bundle.lastSyncEpochMs
                         )
                     } else null
                 }
@@ -1868,8 +1912,14 @@ class MarketTerminalViewModel(
                 }
                 val globalImpact = buildGlobalImpactSummary(symbol, state.macroQuotes, state.indices["^NSEI"])
 
+                val analysisNowMs = System.currentTimeMillis()
                 if (parsed == null) {
                     if (cachedQuote != null) {
+                        val sanitizedFallbackStatus = MarketSessionEngine.sanitizeStatusForSymbol(
+                            symbol = symbol,
+                            rawStatus = cachedQuote.dataStatus,
+                            nowEpochMs = analysisNowMs
+                        )
                         val fallbackAnalysis = StockDeepAnalysisEngine.analyzeStock(
                             symbol = symbol,
                             fallbackQuote = cachedQuote,
@@ -1880,10 +1930,11 @@ class MarketTerminalViewModel(
                             dayHigh = cachedQuote.dayHigh,
                             dayLow = cachedQuote.dayLow,
                             volume = cachedQuote.volume,
-                            dataStatus = cachedQuote.dataStatus,
+                            dataStatus = sanitizedFallbackStatus,
                             source = cachedQuote.source,
                             dataTimestampEpochMs = cachedQuote.lastUpdatedEpochMs,
                             allNews = state.officialNews,
+                            nowEpochMs = analysisNowMs,
                             sectorPerfPct = sectorPerf,
                             benchmarkPerfPct = benchmarkPerf,
                             globalImpactSummary = globalImpact
@@ -1897,6 +1948,11 @@ class MarketTerminalViewModel(
                     return@launch
                 }
 
+                val sanitizedParsedStatus = MarketSessionEngine.sanitizeStatusForSymbol(
+                    symbol = symbol,
+                    rawStatus = parsed.dataStatus,
+                    nowEpochMs = analysisNowMs
+                )
                 val analysis = StockDeepAnalysisEngine.analyzeStock(
                     symbol = symbol,
                     fallbackQuote = cachedQuote,
@@ -1907,7 +1963,7 @@ class MarketTerminalViewModel(
                     dayHigh = parsed.dayHigh,
                     dayLow = parsed.dayLow,
                     volume = parsed.regularMarketVolume,
-                    dataStatus = parsed.dataStatus,
+                    dataStatus = sanitizedParsedStatus,
                     source = if (parsed.exchangeName.startsWith("IIFL", ignoreCase = true)) {
                         "${parsed.exchangeName} Read-Only Backend"
                     } else {
@@ -1915,6 +1971,7 @@ class MarketTerminalViewModel(
                     },
                     dataTimestampEpochMs = parsed.marketTimeMs,
                     allNews = state.officialNews,
+                    nowEpochMs = analysisNowMs,
                     openPrice = parsed.openPrice,
                     fiftyTwoWeekHigh = parsed.fiftyTwoWeekHigh,
                     fiftyTwoWeekLow = parsed.fiftyTwoWeekLow,
@@ -1969,13 +2026,22 @@ class MarketTerminalViewModel(
             try {
                 val chain = marketProvider.fetchOptionsChainForSymbol(symbol, selectedExpiry)
                 if (chain != null) {
+                    val optionsNowMs = System.currentTimeMillis()
                     val stockQuote = _uiState.value.allStockQuotes[symbol]
+                    val sanitizedChainStatus = MarketSessionEngine.sanitizeStatusForSymbol(
+                        symbol = symbol,
+                        rawStatus = chain.dataStatus,
+                        nowEpochMs = optionsNowMs
+                    )
                     val summary = AdvancedOptionsIntelligenceEngine.analyzeOptionsIntelligence(
                         symbol = symbol,
                         spotPrice = chain.underlyingPrice ?: 0.0,
                         rows = chain.strikeRows,
                         technicals = stockQuote?.technicals,
-                        expiryDateStr = chain.selectedExpiry
+                        expiryDateStr = chain.selectedExpiry,
+                        dataStatus = sanitizedChainStatus,
+                        dataTimestampEpochMs = chain.lastUpdatedEpochMs,
+                        nowEpochMs = optionsNowMs
                     )
                     _uiState.update {
                         it.copy(
@@ -2038,11 +2104,177 @@ class MarketTerminalViewModel(
     }
 
     // =========================================================================
+    // CHART-BASED INTRADAY TIPS MULTI-TIMEFRAME & ALERT ORCHESTRATION
+    // =========================================================================
+
+    fun setActiveChartTip(tip: IntradayTipSignal?) {
+        _uiState.update { it.copy(activeChartTipSignal = tip) }
+    }
+
+    fun toggleIntradaySignalAlerts(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                intradaySignalAlertsEnabled = enabled,
+                userMessage = if (enabled) {
+                    "Intraday signal Entry/SL/Target alerts enabled."
+                } else {
+                    "Intraday signal Entry/SL/Target notifications paused."
+                }
+            )
+        }
+    }
+
+    fun selectTipsTimeframe(timeframe: ChartTimeframe, context: Context? = null) {
+        if (timeframe !in TIPS_SUPPORTED_TIMEFRAMES) return
+        _uiState.update { it.copy(selectedTipsTimeframe = timeframe) }
+        recomputeIntradayTipsFromCache(context)
+        refreshIntradayTipsCharts(context = context, force = true)
+    }
+
+    fun refreshIntradayTipsCharts(context: Context? = null, force: Boolean = false) {
+        viewModelScope.launch {
+            if (!tipsChartsMutex.tryLock()) return@launch
+            try {
+                val st = _uiState.value
+                val tf = st.selectedTipsTimeframe
+                val now = System.currentTimeMillis()
+                val candidates = selectTipsChartCandidates(st)
+                val toFetch = candidates.filter { sym ->
+                    val cached = intradayBarsCache[sym to tf]
+                    force || cached == null || (now - cached.fetchedAtMs) > TIPS_CHART_CACHE_TTL_MS
+                }
+                if (toFetch.isEmpty()) {
+                    recomputeIntradayTipsFromCache(context)
+                    return@launch
+                }
+
+                _uiState.update { it.copy(isLoadingTipsCharts = true) }
+                val sem = Semaphore(4)
+                val fetchedPairs = coroutineScope {
+                    toFetch.map { sym ->
+                        async {
+                            sem.withPermit {
+                                val parsed = marketProvider.fetchStockTimeframeBars(sym, tf)
+                                if (parsed != null && parsed.bars.isNotEmpty()) {
+                                    sym to parsed.bars
+                                } else null
+                            }
+                        }
+                    }.awaitAll().filterNotNull()
+                }
+                val doneMs = System.currentTimeMillis()
+                fetchedPairs.forEach { (sym, bars) ->
+                    intradayBarsCache[sym to tf] = CachedIntradayBars(bars, doneMs)
+                }
+                _uiState.update { it.copy(isLoadingTipsCharts = false) }
+                recomputeIntradayTipsFromCache(context)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Tips multi-timeframe chart refresh failed: ${e.message}")
+                _uiState.update { it.copy(isLoadingTipsCharts = false) }
+            } finally {
+                tipsChartsMutex.unlock()
+            }
+        }
+    }
+
+    private fun currentCachedBarsForTimeframe(
+        timeframe: ChartTimeframe,
+        nowMs: Long = System.currentTimeMillis()
+    ): Map<String, List<OhlcvBar>> {
+        return intradayBarsCache
+            .filter { (key, entry) ->
+                key.second == timeframe && (nowMs - entry.fetchedAtMs) <= TIPS_CHART_STALE_CACHE_MS
+            }
+            .mapKeys { (key, _) -> key.first }
+            .mapValues { (_, entry) -> entry.bars }
+    }
+
+    private fun selectTipsChartCandidates(state: TerminalUiState): List<String> {
+        val indexSymbols = listOf("^NSEI", "^NSEBANK", "^BSESN", "^CNXFIN", "^NSEMDCP50")
+            .filter { state.indices[it]?.price != null }
+        val scannerSymbols = state.advancedIntradaySetups.map { it.symbol }
+        val moverSymbols = state.allStockQuotes.values
+            .sortedByDescending { kotlin.math.abs(it.changePercent) }
+            .map { it.symbol }
+        val stockCandidates = (scannerSymbols + AdvancedTradingEngine.TOP_FNO_LIQUID_STOCKS + moverSymbols)
+            .distinct()
+            .filter { state.allStockQuotes.containsKey(it) }
+            .take(10)
+        return (indexSymbols + stockCandidates).distinct()
+    }
+
+    private fun recomputeIntradayTipsFromCache(context: Context?) {
+        val st = _uiState.value
+        if (st.indices.isEmpty() && st.allStockQuotes.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val tf = st.selectedTipsTimeframe
+        val cachedBars = currentCachedBarsForTimeframe(tf, now)
+        val tips = AdvancedTradingEngine.generateIntradayTips(
+            indices = st.indices,
+            indexDailyBars = st.indexDailyBars,
+            stockQuotes = st.allStockQuotes,
+            breadthByUniverse = st.breadthByUniverse,
+            niftyDerivatives = st.niftyDerivatives,
+            bankNiftyDerivatives = st.bankNiftyDerivatives,
+            nowEpochMs = now,
+            timeframe = tf,
+            intradayBarsBySymbol = cachedBars,
+            scannerSetups = st.advancedIntradaySetups
+        )
+        val milestoneAlerts = evaluateAndDispatchTipMilestones(
+            tips = tips,
+            indices = st.indices,
+            stockQuotes = st.allStockQuotes,
+            nowMs = now,
+            context = if (st.intradaySignalAlertsEnabled) context else null
+        )
+        _uiState.update { curr ->
+            curr.copy(
+                intradayTips = tips,
+                liveTradeAlerts = if (milestoneAlerts.isNotEmpty()) {
+                    (milestoneAlerts + curr.liveTradeAlerts).distinctBy { "${it.symbol}_${it.title}" }.take(25)
+                } else curr.liveTradeAlerts
+            )
+        }
+    }
+
+    private fun evaluateAndDispatchTipMilestones(
+        tips: List<IntradayTipSignal>,
+        indices: Map<String, IndexQuote>,
+        stockQuotes: Map<String, StockQuote>,
+        nowMs: Long,
+        context: Context?
+    ): List<LiveTradeAlertEvent> {
+        val events = mutableListOf<LiveTradeAlertEvent>()
+        tips.forEachIndexed { idx, tip ->
+            val livePrice = indices[tip.symbol]?.price ?: stockQuotes[tip.symbol]?.price ?: tip.currentPrice
+            val res = AdvancedTradingEngine.evaluateTipSignalMilestone(tip, livePrice, nowMs) ?: return@forEachIndexed
+            val (milestoneKey, ev) = res
+            val dedupeKey = "${tip.symbol}_${tip.timeframe}_${tip.action.name}_$milestoneKey"
+            val prevMs = triggeredTipMilestones[dedupeKey]
+            if (prevMs != null && (nowMs - prevMs) < 30L * 60L * 1000L) return@forEachIndexed
+            triggeredTipMilestones[dedupeKey] = nowMs
+            events += ev
+            if (context != null) {
+                BreakingNewsNotifier.sendAlert(
+                    context = context,
+                    title = ev.title,
+                    body = ev.message,
+                    notificationId = 6100 + (kotlin.math.abs(tip.symbol.hashCode()) % 500) + idx
+                )
+            }
+        }
+        return events
+    }
+
+    // =========================================================================
     // LIVE TRADE MONITORING & MULTI-CATEGORY WATCHLIST OPERATIONS
     // =========================================================================
 
     fun trackTipInLiveMonitor(tip: IntradayTipSignal) {
-        if (tip.action == IntradayTipAction.WAIT || tip.stopLoss == null || tip.target1 == null) {
+        if (tip.action == IntradayTipAction.WAIT || tip.action == IntradayTipAction.NO_TRADE || tip.stopLoss == null || tip.target1 == null) {
             _uiState.update { it.copy(userMessage = "Only confirmed BUY/SELL signals with SL & Targets can be tracked.") }
             return
         }
@@ -2532,6 +2764,14 @@ class MarketTerminalViewModel(
         const val FULL_MARKET_REFRESH_INTERVAL_MS = 5L * 60L * 1000L
         const val ACTIVE_TRADE_POLL_INTERVAL_MS = 20_000L
         const val MIN_ACTIVE_TRADE_POLL_GAP_MS = 15_000L
+        const val TIPS_CHART_CACHE_TTL_MS = 45_000L
+        const val TIPS_CHART_STALE_CACHE_MS = 5L * 60L * 1000L
+        val TIPS_SUPPORTED_TIMEFRAMES = listOf(
+            ChartTimeframe.M1,
+            ChartTimeframe.M3,
+            ChartTimeframe.M5,
+            ChartTimeframe.M15
+        )
         const val MAX_BACKOFF_RETRIES = 3
         private fun todayDateStr(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 

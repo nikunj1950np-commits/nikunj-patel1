@@ -29,7 +29,9 @@ class Phase3IntegrationTest {
         symbol: String = "RELIANCE.NS",
         price: Double = 1250.0,
         changePct: Double = 1.6,
-        isBullish: Boolean = true
+        isBullish: Boolean = true,
+        dataStatus: DataStatus = DataStatus.LIVE,
+        lastUpdatedEpochMs: Long = System.currentTimeMillis()
     ): StockQuote {
         val tech = StockTechnicals(
             vwap = if (isBullish) 1240.0 else 1260.0,
@@ -58,9 +60,9 @@ class Phase3IntegrationTest {
             dayHigh = price + 10.0,
             dayLow = price - 15.0,
             technicals = tech,
-            dataStatus = DataStatus.DELAYED,
-            source = "Yahoo Finance",
-            lastUpdatedEpochMs = System.currentTimeMillis()
+            dataStatus = dataStatus,
+            source = "NSE Live",
+            lastUpdatedEpochMs = lastUpdatedEpochMs
         )
     }
 
@@ -86,9 +88,10 @@ class Phase3IntegrationTest {
 
     @Test
     fun testPhase3AEngineOutputReachesUiState() {
-        val stock = createSampleStockQuote(symbol = "RELIANCE.NS", isBullish = true)
-        val intradaySetups = AdvancedMarketScannerEngine.scanIntraday(listOf(stock), "5m")
-        val swingSetups = AdvancedMarketScannerEngine.scanSwing(listOf(stock))
+        val nowMs = System.currentTimeMillis()
+        val stock = createSampleStockQuote(symbol = "RELIANCE.NS", isBullish = true, dataStatus = DataStatus.LIVE, lastUpdatedEpochMs = nowMs)
+        val intradaySetups = AdvancedMarketScannerEngine.scanIntraday(listOf(stock), "5m", nowEpochMs = nowMs)
+        val swingSetups = AdvancedMarketScannerEngine.scanSwing(listOf(stock.copy(dataStatus = DataStatus.EOD)), nowEpochMs = nowMs)
 
         val state = TerminalUiState(
             advancedIntradaySetups = intradaySetups,
@@ -106,19 +109,23 @@ class Phase3IntegrationTest {
         assertTrue("Risk-reward must be positive", setup.riskRewardRatio > 0.0)
         assertTrue("Confirmation score must be >= 55", setup.confirmationScore >= 55)
         assertTrue("Invalidation condition must be populated", setup.invalidationCondition.isNotBlank())
-        assertEquals(DataStatus.DELAYED, setup.dataFreshness)
+        assertEquals(DataStatus.LIVE, setup.dataFreshness)
     }
 
     @Test
     fun testPhase3BEngineOutputReachesUiState() {
+        val nowMs = System.currentTimeMillis()
         val strikes = createSampleOptionStrikes()
-        val stock = createSampleStockQuote(symbol = "^NSEI", price = 24050.0, isBullish = true)
+        val stock = createSampleStockQuote(symbol = "^NSEI", price = 24050.0, isBullish = true, dataStatus = DataStatus.LIVE, lastUpdatedEpochMs = nowMs)
         val summary = AdvancedOptionsIntelligenceEngine.analyzeOptionsIntelligence(
             symbol = "NIFTY 50",
             spotPrice = 24050.0,
             rows = strikes,
             technicals = stock.technicals,
-            expiryDateStr = "2026-12-31"
+            expiryDateStr = "2026-12-31",
+            dataStatus = DataStatus.LIVE,
+            dataTimestampEpochMs = nowMs,
+            nowEpochMs = nowMs
         )
 
         val state = TerminalUiState(
@@ -213,8 +220,13 @@ class Phase3IntegrationTest {
 
     @Test
     fun testMissingAndStaleDataHandlingProducesWaitAndUnavailable() {
-        val emptyIntraday = AdvancedMarketScannerEngine.scanIntraday(emptyList(), "5m")
+        val nowMs = System.currentTimeMillis()
+        val emptyIntraday = AdvancedMarketScannerEngine.scanIntraday(emptyList(), "5m", nowEpochMs = nowMs)
         assertTrue("Empty stocks must return empty setups", emptyIntraday.isEmpty())
+
+        val delayedStock = createSampleStockQuote(symbol = "RELIANCE.NS", isBullish = true, dataStatus = DataStatus.DELAYED, lastUpdatedEpochMs = nowMs)
+        val delayedSetups = AdvancedMarketScannerEngine.scanIntraday(listOf(delayedStock), "5m", nowEpochMs = nowMs)
+        assertEquals(SetupBias.WAIT, delayedSetups.first().bias)
 
         val emptyOptions = AdvancedOptionsIntelligenceEngine.analyzeOptionsIntelligence(
             symbol = "NIFTY",
@@ -225,6 +237,19 @@ class Phase3IntegrationTest {
         )
         assertEquals(OptionActionRecommendation.WAIT, emptyOptions.recommendation)
         assertEquals(0, emptyOptions.confidenceScore)
+
+        val staleOptions = AdvancedOptionsIntelligenceEngine.analyzeOptionsIntelligence(
+            symbol = "NIFTY",
+            spotPrice = 24050.0,
+            rows = createSampleOptionStrikes(),
+            technicals = delayedStock.technicals,
+            expiryDateStr = "2026-12-31",
+            dataStatus = DataStatus.LIVE,
+            dataTimestampEpochMs = nowMs - 20 * 60 * 1000L,
+            nowEpochMs = nowMs
+        )
+        assertEquals(OptionActionRecommendation.WAIT, staleOptions.recommendation)
+        assertEquals(0, staleOptions.confidenceScore)
 
         val emptyMacro = AdvancedMacroBiasEngine.computeMarketBias(null, emptyList(), null)
         assertEquals(MarketBiasDirection.NEUTRAL, emptyMacro.overallBias)

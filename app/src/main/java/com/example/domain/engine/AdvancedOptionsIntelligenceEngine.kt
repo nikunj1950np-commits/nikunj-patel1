@@ -1,5 +1,6 @@
 package com.example.domain.engine
 
+import com.example.domain.model.DataStatus
 import com.example.domain.model.OptionBuildupType
 import com.example.domain.model.OptionChainStrikeRow
 import com.example.domain.model.StockTechnicals
@@ -100,7 +101,10 @@ object AdvancedOptionsIntelligenceEngine {
         spotPrice: Double,
         rows: List<OptionChainStrikeRow>,
         technicals: StockTechnicals?,
-        expiryDateStr: String?
+        expiryDateStr: String?,
+        dataStatus: DataStatus? = null,
+        dataTimestampEpochMs: Long? = null,
+        nowEpochMs: Long = System.currentTimeMillis()
     ): OptionsAnalysisSummary {
         val pcr = calculatePcr(rows)
         val maxPain = calculateMaxPain(rows)
@@ -193,15 +197,35 @@ object AdvancedOptionsIntelligenceEngine {
             expiryRiskNote = "Expiry date unparseable or expired."
         }
 
-        val totalScore = maxOf(bullScore, bearScore)
-        val recommendation = when {
-            bullScore >= 50 && bullScore > bearScore + 10 -> OptionActionRecommendation.BUY_CE
-            bearScore >= 50 && bearScore > bullScore + 10 -> OptionActionRecommendation.BUY_PE
-            else -> OptionActionRecommendation.WAIT
-        }
+        val dataValidation = if (dataStatus != null) {
+            MarketSessionEngine.validateIntradayData(
+                dataStatus = dataStatus,
+                dataTimestampEpochMs = dataTimestampEpochMs ?: 0L,
+                nowEpochMs = nowEpochMs
+            )
+        } else null
 
-        if (recommendation == OptionActionRecommendation.WAIT) {
-            reasons += "Insufficient directional confirmation across options chain and underlying indicators. WAIT / NO TRADE."
+        val isDataValid = dataValidation?.isValid ?: (spotPrice > 0.0 && rows.isNotEmpty())
+        val rawScore = maxOf(bullScore, bearScore)
+        val recommendation: OptionActionRecommendation
+        val totalScore: Int
+
+        if (!isDataValid) {
+            val blockReason = dataValidation?.failureReasonEn ?: "LIVE DATA UNAVAILABLE"
+            recommendation = OptionActionRecommendation.WAIT
+            totalScore = 0
+            risks += "$blockReason — directional options signal blocked until fresh LIVE feed (≤15 min)."
+            reasons += "Blocked ($blockReason) — WAIT / NO TRADE."
+        } else {
+            recommendation = when {
+                bullScore >= 50 && bullScore > bearScore + 10 -> OptionActionRecommendation.BUY_CE
+                bearScore >= 50 && bearScore > bullScore + 10 -> OptionActionRecommendation.BUY_PE
+                else -> OptionActionRecommendation.WAIT
+            }
+            totalScore = rawScore
+            if (recommendation == OptionActionRecommendation.WAIT) {
+                reasons += "Insufficient directional confirmation across options chain and underlying indicators. WAIT / NO TRADE."
+            }
         }
 
         return OptionsAnalysisSummary(

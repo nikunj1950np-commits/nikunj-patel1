@@ -273,15 +273,20 @@ object IntradaySuiteEngine {
         val coreBull = emaBias == FactorImpact.POSITIVE && rsiBias == FactorImpact.POSITIVE && macdBias == FactorImpact.POSITIVE
         val coreBear = emaBias == FactorImpact.NEGATIVE && rsiBias == FactorImpact.NEGATIVE && macdBias == FactorImpact.NEGATIVE
 
-        val isFreshLive = MarketSessionEngine.isDataFreshForSignal(status, dataTs, nowEpochMs)
+        val dataValidation = MarketSessionEngine.validateIntradayData(status, dataTs, nowEpochMs)
+        val isFreshLive = dataValidation.isValid
+        val isHardBlocked = spot == null ||
+            dataValidation.failure == MarketSessionEngine.DataFreshnessFailure.UNAVAILABLE ||
+            dataValidation.failure == MarketSessionEngine.DataFreshnessFailure.MISSING_TIMESTAMP ||
+            dataValidation.failure == MarketSessionEngine.DataFreshnessFailure.FUTURE_TIMESTAMP
 
-        // Never confirm on a single indicator OR on delayed/stale/unavailable feeds
+        // Never confirm on a single indicator OR on delayed/stale/unavailable/invalid-timestamp feeds
         val stage: TradeConfirmationStage
         val action: OptionDecisionAction
         val passedCount: Int
 
         when {
-            spot == null || status == DataStatus.UNAVAILABLE -> {
+            isHardBlocked -> {
                 stage = TradeConfirmationStage.WAIT
                 action = OptionDecisionAction.WAIT
                 passedCount = 0
@@ -342,17 +347,18 @@ object IntradaySuiteEngine {
             }
             TradeConfirmationStage.SETUP_FORMING -> {
                 val sideHint = if (bullVotes > bearVotes) "Bullish" else "Bearish"
-                val delayNote = when {
-                    status != DataStatus.LIVE -> " Feed is ${status.labelEn} — LIVE confirmation required before entry."
-                    !isFreshLive -> " Market data timestamp is stale (>15 min) — awaiting fresh LIVE tick."
-                    else -> " Awaiting remaining confluence checks."
+                val delayNote = if (!isFreshLive) {
+                    " Blocked: ${dataValidation.failureReasonEn ?: status.labelEn} — LIVE feed (≤15 min) required before entry."
+                } else {
+                    " Awaiting remaining confluence checks."
                 }
                 "$sideHint SETUP FORMING ($passedCount/10 factors aligned).$delayNote Action remains WAIT." to
-                    "सेटअप बन रहा है ($passedCount/10 कारक)। पूरी लाइव पुष्टि तक WAIT करें।"
+                    "सेटअप बन रहा है ($passedCount/10 कारक)। ${dataValidation.failureReasonHi ?: "पूरी लाइव पुष्टि"} तक WAIT करें।"
             }
             TradeConfirmationStage.WAIT -> {
-                "WAIT — No multi-indicator edge ($bullVotes bullish vs $bearVotes bearish). Single-indicator entries are blocked." to
-                    "WAIT — पर्याप्त मल्टी-इंडिकेटर पुष्टि नहीं। अभी ट्रेड से बचें।"
+                val blockPrefix = if (!isFreshLive) "${dataValidation.failureReasonEn ?: "LIVE DATA REQUIRED"} — " else ""
+                "WAIT — ${blockPrefix}No multi-indicator live edge ($bullVotes bullish vs $bearVotes bearish). Single-indicator or non-LIVE entries are blocked." to
+                    "WAIT — ${dataValidation.failureReasonHi ?: "पर्याप्त मल्टी-इंडिकेटर पुष्टि नहीं"}। अभी ट्रेड से बचें।"
             }
         }
 
@@ -400,9 +406,18 @@ object IntradaySuiteEngine {
     fun scanBreakoutsAndBreakdowns(
         stocks: Collection<StockQuote>,
         filter: BreakoutFilterType = BreakoutFilterType.ALL,
-        query: String = ""
+        query: String = "",
+        nowEpochMs: Long = System.currentTimeMillis()
     ): List<BreakoutScannerItem> {
         val items = stocks.mapNotNull { stock ->
+            if (stock.price <= 0.0) return@mapNotNull null
+            val dataValidation = MarketSessionEngine.validateIntradayData(
+                dataStatus = stock.dataStatus,
+                dataTimestampEpochMs = stock.lastUpdatedEpochMs,
+                nowEpochMs = nowEpochMs
+            )
+            if (!dataValidation.isValid) return@mapNotNull null
+
             val tech = stock.technicals
             val triggers = mutableListOf<String>()
             var bullPoints = 0

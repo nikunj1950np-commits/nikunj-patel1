@@ -1,5 +1,6 @@
 package com.example.domain.engine
 
+import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.DataStatus
 import com.example.domain.model.DerivativesChainSnapshot
 import com.example.domain.model.FactorImpact
@@ -14,6 +15,7 @@ import com.example.domain.model.MarketBreadthSummary
 import com.example.domain.model.MarketUniverse
 import com.example.domain.model.SignalStrengthTier
 import com.example.domain.model.StockQuote
+import com.example.domain.model.StockTechnicals
 import com.example.domain.model.UniverseDetailedBreadth
 import java.util.Locale
 import kotlin.math.abs
@@ -104,7 +106,7 @@ object AdvancedTradingEngine {
     }
 
     // =========================================================================
-    // 2. ADVANCED INTRADAY TIPS MONITORING ENGINE
+    // 2. ADVANCED INTRADAY TIPS MONITORING ENGINE (Chart-Based Multi-Timeframe)
     // =========================================================================
 
     fun generateIntradayTips(
@@ -114,7 +116,10 @@ object AdvancedTradingEngine {
         breadthByUniverse: Map<MarketUniverse, MarketBreadthSummary>,
         niftyDerivatives: DerivativesChainSnapshot?,
         bankNiftyDerivatives: DerivativesChainSnapshot?,
-        nowEpochMs: Long = System.currentTimeMillis()
+        nowEpochMs: Long = System.currentTimeMillis(),
+        timeframe: ChartTimeframe = ChartTimeframe.M15,
+        intradayBarsBySymbol: Map<String, List<OhlcvBar>> = emptyMap(),
+        scannerSetups: List<ScannerSetupResult> = emptyList()
     ): List<IntradayTipSignal> {
         val results = mutableListOf<IntradayTipSignal>()
 
@@ -129,12 +134,15 @@ object AdvancedTradingEngine {
         val niftyBreadth = breadthByUniverse[MarketUniverse.NIFTY_50]
         val bankBreadth = breadthByUniverse[MarketUniverse.BANK_NIFTY]
         val sensexBreadth = breadthByUniverse[MarketUniverse.SENSEX_30]
+        val scannerBySymbol = scannerSetups.associateBy { it.symbol }
 
         for ((sym, name, deriv) in monitoredIndices) {
             val idxQuote = indices[sym] ?: continue
             val spot = idxQuote.price ?: continue
             if (spot <= 0.0) continue
-            val bars = indexDailyBars[sym].orEmpty()
+            val intradayBars = intradayBarsBySymbol[sym]?.takeIf { it.size >= 15 }
+            val bars = intradayBars ?: indexDailyBars[sym].orEmpty()
+            val tfLabel = if (intradayBars != null) timeframe.label else if (bars.isNotEmpty()) "${timeframe.label} (Daily Context)" else timeframe.label
             val univBreadth = when (sym) {
                 "^NSEBANK", "^CNXFIN" -> bankBreadth ?: niftyBreadth
                 "^BSESN" -> sensexBreadth ?: niftyBreadth
@@ -147,23 +155,63 @@ object AdvancedTradingEngine {
                 bars = bars,
                 breadth = univBreadth,
                 derivatives = deriv,
-                nowEpochMs = nowEpochMs
+                nowEpochMs = nowEpochMs,
+                timeframeLabel = tfLabel
             )
         }
 
-        // Evaluate liquid F&O stocks
-        for (sym in TOP_FNO_LIQUID_STOCKS) {
-            val stock = stockQuotes[sym] ?: continue
-            results += evaluateStockTip(
+        // Evaluate all supported NSE stocks & scan Top 5 Bullish + Top 5 Bearish opportunities
+        val evaluatedStockMap = mutableMapOf<String, IntradayTipSignal>()
+        for ((sym, stock) in stockQuotes) {
+            evaluatedStockMap[sym] = evaluateStockTip(
                 stock = stock,
                 marketBreadth = niftyBreadth,
-                nowEpochMs = nowEpochMs
+                nowEpochMs = nowEpochMs,
+                intradayBars = intradayBarsBySymbol[sym].orEmpty(),
+                timeframe = timeframe,
+                scannerSetup = scannerBySymbol[sym]
             )
         }
+        for (sym in TOP_FNO_LIQUID_STOCKS) {
+            val stock = stockQuotes[sym]
+            if (stock != null && !evaluatedStockMap.containsKey(sym)) {
+                evaluatedStockMap[sym] = evaluateStockTip(
+                    stock = stock,
+                    marketBreadth = niftyBreadth,
+                    nowEpochMs = nowEpochMs,
+                    intradayBars = intradayBarsBySymbol[sym].orEmpty(),
+                    timeframe = timeframe,
+                    scannerSetup = scannerBySymbol[sym]
+                )
+            }
+        }
 
-        // Prioritize actionable BUY/SELL signals first, then highest strength score
+        val allEvaluatedStocks = evaluatedStockMap.values.toList()
+        if (allEvaluatedStocks.size <= 10) {
+            results.addAll(allEvaluatedStocks)
+        } else {
+            val bullishStockTips = allEvaluatedStocks
+                .filter { it.action == IntradayTipAction.BUY_STOCK || (it.action != IntradayTipAction.SELL_STOCK && it.confirmationIndicators.size >= it.conflictingIndicators.size) }
+                .sortedByDescending { it.strengthScore }
+                .take(5)
+
+            val bearishStockTips = allEvaluatedStocks
+                .filter { it.action == IntradayTipAction.SELL_STOCK || (it.action != IntradayTipAction.BUY_STOCK && it.conflictingIndicators.size > it.confirmationIndicators.size) }
+                .sortedByDescending { it.strengthScore }
+                .take(5)
+
+            val selectedStocks = (bullishStockTips + bearishStockTips).distinctBy { it.symbol }
+            results.addAll(selectedStocks)
+        }
+
+        // Prioritize actionable BUY/SELL signals first, then indices, then highest strength score
         return results.sortedWith(
-            compareByDescending<IntradayTipSignal> { it.action != IntradayTipAction.WAIT }
+            compareByDescending<IntradayTipSignal> {
+                it.action == IntradayTipAction.BUY_CE ||
+                    it.action == IntradayTipAction.BUY_PE ||
+                    it.action == IntradayTipAction.BUY_STOCK ||
+                    it.action == IntradayTipAction.SELL_STOCK
+            }
                 .thenByDescending { it.isIndex }
                 .thenByDescending { it.strengthScore }
         )
@@ -176,20 +224,31 @@ object AdvancedTradingEngine {
         bars: List<OhlcvBar>,
         breadth: MarketBreadthSummary?,
         derivatives: DerivativesChainSnapshot?,
-        nowEpochMs: Long
+        nowEpochMs: Long,
+        timeframeLabel: String
     ): IntradayTipSignal {
         val spot = quote.price ?: 0.0
         val prevClose = quote.previousClose ?: spot
         val closes = bars.map { it.close }
         val ema9 = TechnicalIndicatorEngine.calculateEma(closes, 9)
         val ema21 = TechnicalIndicatorEngine.calculateEma(closes, 21)
+        val ema50 = TechnicalIndicatorEngine.calculateEma(closes, 50)
+        val ema200 = TechnicalIndicatorEngine.calculateEma(closes, 200)
         val rsi = TechnicalIndicatorEngine.calculateRsi(closes, 14)
         val macd = TechnicalIndicatorEngine.calculateMacd(closes)
+        val atr14 = TechnicalIndicatorEngine.calculateAtr(bars, 14)
+        val atrPct = if (atr14 != null && spot > 0.0) (atr14 / spot) * 100.0 else null
         val supertrend = TechnicalIndicatorEngine.calculateSupertrend(bars, 10, 3.0)
         val stBullish = supertrend.isBullish.lastOrNull()
         val stLevel = supertrend.values.lastOrNull()?.takeIf { !it.isNaN() }
-        val vwapProxy = TechnicalIndicatorEngine.calculateVwap(bars.takeLast(5))
+        val vwapProxy = TechnicalIndicatorEngine.calculateVwap(bars.takeLast(60))
             ?: if (quote.dayHigh != null && quote.dayLow != null) (quote.dayHigh + quote.dayLow + spot) / 3.0 else null
+
+        val histVols = bars.dropLast(1).map { it.volume }.filter { it > 0L }
+        val lastBarVol = bars.lastOrNull()?.volume ?: 0L
+        val rvol = if (lastBarVol > 0L && histVols.isNotEmpty()) {
+            TechnicalIndicatorEngine.calculateRelativeVolume(lastBarVol, histVols)
+        } else null
 
         val prevBar = if (bars.size >= 2) bars[bars.size - 2] else null
         val pdh = prevBar?.high
@@ -202,6 +261,32 @@ object AdvancedTradingEngine {
         val orbBearish = spot < prevClose && spot <= dayLow + (dayHigh - dayLow) * 0.25 && dayHigh > dayLow
 
         val (supports, resistances) = MarketDecisionEngine.computeSupportResistanceLevels(bars, spot)
+        val priceAction = TechnicalIndicatorEngine.analyzePriceActionPatterns(bars, spot, supports, resistances)
+
+        // Integrate Options Intelligence Engine whenever verified option chain rows exist
+        val optionsIntel = if (derivatives != null && derivatives.strikeRows.isNotEmpty()) {
+            AdvancedOptionsIntelligenceEngine.analyzeOptionsIntelligence(
+                symbol = displayName,
+                spotPrice = spot,
+                rows = derivatives.strikeRows,
+                technicals = StockTechnicals(
+                    vwap = vwapProxy,
+                    ema9 = ema9,
+                    ema21 = ema21,
+                    rsi14 = rsi,
+                    macdLine = macd?.macd,
+                    macdSignal = macd?.signal,
+                    macdHistogram = macd?.histogram,
+                    relativeVolume = rvol,
+                    ema50 = ema50,
+                    ema200 = ema200
+                ),
+                expiryDateStr = derivatives.expiryDate,
+                dataStatus = derivatives.dataStatus,
+                dataTimestampEpochMs = derivatives.lastUpdatedEpochMs,
+                nowEpochMs = nowEpochMs
+            )
+        } else null
 
         val bullConfirmations = mutableListOf<String>()
         val bearConfirmations = mutableListOf<String>()
@@ -209,6 +294,14 @@ object AdvancedTradingEngine {
         if (ema9 != null && ema21 != null) {
             if (ema9 > ema21) bullConfirmations += "EMA 9 (${fmt2(ema9)}) > EMA 21 (${fmt2(ema21)})"
             else if (ema9 < ema21) bearConfirmations += "EMA 9 (${fmt2(ema9)}) < EMA 21 (${fmt2(ema21)})"
+        }
+        if (ema50 != null) {
+            if (spot > ema50 && (ema21 == null || ema21 >= ema50)) bullConfirmations += "Above EMA 50 (${fmt2(ema50)})"
+            else if (spot < ema50 && (ema21 == null || ema21 <= ema50)) bearConfirmations += "Below EMA 50 (${fmt2(ema50)})"
+        }
+        if (ema200 != null) {
+            if (spot > ema200) bullConfirmations += "Long trend > EMA 200 (${fmt2(ema200)})"
+            else if (spot < ema200) bearConfirmations += "Long trend < EMA 200 (${fmt2(ema200)})"
         }
         if (vwapProxy != null) {
             if (spot > vwapProxy) bullConfirmations += "Price above VWAP (${fmt2(vwapProxy)})"
@@ -226,8 +319,17 @@ object AdvancedTradingEngine {
             if (stBullish) bullConfirmations += "Supertrend(10,3) BUY above ${fmt2(stLevel)}"
             else bearConfirmations += "Supertrend(10,3) SELL below ${fmt2(stLevel)}"
         }
-        if (pdh != null && spot > pdh) bullConfirmations += "Above Previous Day High (${fmt2(pdh)})"
-        if (pdl != null && spot < pdl) bearConfirmations += "Below Previous Day Low (${fmt2(pdl)})"
+        if (rvol != null && rvol >= 1.3) {
+            if ((quote.changePercent ?: 0.0) >= 0.0) bullConfirmations += "Volume expansion (${fmt2(rvol)}x avg)"
+            else bearConfirmations += "High-volume supply (${fmt2(rvol)}x avg)"
+        }
+        if (priceAction.isBreakout || priceAction.isBullishRetest) {
+            bullConfirmations += priceAction.patternName
+        } else if (priceAction.isBreakdown || priceAction.isBearishRetest) {
+            bearConfirmations += priceAction.patternName
+        }
+        if (pdh != null && spot > pdh) bullConfirmations += "Above Previous High (${fmt2(pdh)})"
+        if (pdl != null && spot < pdl) bearConfirmations += "Below Previous Low (${fmt2(pdl)})"
         if (orbBullish) bullConfirmations += "Opening Range / Upper-Quartile Breakout"
         if (orbBearish) bearConfirmations += "Opening Range / Lower-Quartile Breakdown"
 
@@ -242,43 +344,71 @@ object AdvancedTradingEngine {
             if (pcr >= 1.05 && putChg >= callChg) bullConfirmations += "PCR ${fmt2(pcr)} with stronger Put writing"
             else if (pcr <= 0.85 && callChg > putChg) bearConfirmations += "PCR ${fmt2(pcr)} with aggressive Call writing"
         }
+        if (optionsIntel != null) {
+            if (optionsIntel.recommendation == OptionActionRecommendation.BUY_CE) {
+                bullConfirmations += "Options Intelligence BUY CE (${optionsIntel.confidenceScore}%)"
+            } else if (optionsIntel.recommendation == OptionActionRecommendation.BUY_PE) {
+                bearConfirmations += "Options Intelligence BUY PE (${optionsIntel.confidenceScore}%)"
+            }
+        }
 
-        // Strict multi-confirmation & anti-conflict / anti-sideways rules:
-        // Never fire from a single indicator; require >= 4 aligned confirmations & dominant direction.
-        val isSideways = abs(quote.changePercent ?: 0.0) < 0.22 && abs(bullConfirmations.size - bearConfirmations.size) <= 1
+        // Strict data-freshness safety check: NEVER issue live BUY/SELL when feed is delayed, closed, stale, missing, future, or unavailable
+        val safeStatus = MarketSessionEngine.sanitizeStatusForSymbol(symbol, quote.dataStatus, nowEpochMs)
+        val dataValidation = MarketSessionEngine.validateIntradayData(safeStatus, quote.lastUpdatedEpochMs, nowEpochMs)
+        val isFreshLive = dataValidation.isValid
+        val blockReason = dataValidation.failureReasonEn ?: safeStatus.labelEn
+
+        // Strict multi-confirmation & anti-conflict / anti-sideways / anti-false-breakout rules
+        val lowAtrChop = atrPct != null && atrPct < 0.035 && abs(quote.changePercent ?: 0.0) < 0.20
+        val isSideways = lowAtrChop || (abs(quote.changePercent ?: 0.0) < 0.22 && abs(bullConfirmations.size - bearConfirmations.size) <= 1)
         val emaVwapBull = (ema9 != null && ema21 != null && ema9 > ema21) && (vwapProxy != null && spot > vwapProxy)
         val emaVwapBear = (ema9 != null && ema21 != null && ema9 < ema21) && (vwapProxy != null && spot < vwapProxy)
 
-        val action: IntradayTipAction
+        var action: IntradayTipAction
         val confirmations: List<String>
-        val conflicts: List<String>
+        val conflicts = mutableListOf<String>()
+
         when {
-            !isSideways && emaVwapBull && bullConfirmations.size >= 4 && bullConfirmations.size >= bearConfirmations.size + 2 -> {
-                action = IntradayTipAction.BUY_CE
-                confirmations = bullConfirmations
-                conflicts = bearConfirmations
+            safeStatus == DataStatus.UNAVAILABLE ||
+                dataValidation.failure == MarketSessionEngine.DataFreshnessFailure.MISSING_TIMESTAMP ||
+                dataValidation.failure == MarketSessionEngine.DataFreshnessFailure.FUTURE_TIMESTAMP -> {
+                action = IntradayTipAction.NO_TRADE
+                confirmations = emptyList()
+                conflicts += "$blockReason — live trade signals disabled for safety."
             }
-            !isSideways && emaVwapBear && bearConfirmations.size >= 4 && bearConfirmations.size >= bullConfirmations.size + 2 -> {
-                action = IntradayTipAction.BUY_PE
-                confirmations = bearConfirmations
-                conflicts = bullConfirmations
-            }
-            else -> {
+            !isFreshLive -> {
                 action = IntradayTipAction.WAIT
                 confirmations = if (bullConfirmations.size >= bearConfirmations.size) bullConfirmations else bearConfirmations
-                conflicts = buildList {
-                    if (isSideways) add("Sideways/choppy index action (${fmtSigned(quote.changePercent ?: 0.0)}%) — avoiding low-edge trade.")
-                    addAll(if (bullConfirmations.size >= bearConfirmations.size) bearConfirmations else bullConfirmations)
-                    if (bullConfirmations.size < 4 && bearConfirmations.size < 4) {
-                        add("Fewer than 4 multi-indicator confirmations aligned (single-indicator signals blocked).")
-                    }
+                conflicts += "$blockReason — live BUY/SELL blocked until fresh LIVE data (≤15m) is available."
+                conflicts += if (bullConfirmations.size >= bearConfirmations.size) bearConfirmations else bullConfirmations
+            }
+            !isSideways && !priceAction.isFalseBreakout && emaVwapBull &&
+                bullConfirmations.size >= 4 && bullConfirmations.size >= bearConfirmations.size + 2 -> {
+                action = IntradayTipAction.BUY_CE
+                confirmations = bullConfirmations
+                conflicts += bearConfirmations
+            }
+            !isSideways && !priceAction.isFalseBreakdown && emaVwapBear &&
+                bearConfirmations.size >= 4 && bearConfirmations.size >= bullConfirmations.size + 2 -> {
+                action = IntradayTipAction.BUY_PE
+                confirmations = bearConfirmations
+                conflicts += bullConfirmations
+            }
+            else -> {
+                action = if (priceAction.isFalseBreakout || priceAction.isFalseBreakdown) IntradayTipAction.NO_TRADE else IntradayTipAction.WAIT
+                confirmations = if (bullConfirmations.size >= bearConfirmations.size) bullConfirmations else bearConfirmations
+                if (priceAction.isFalseBreakout) conflicts += "Bull Trap / False Breakout detected — avoid chasing upside."
+                if (priceAction.isFalseBreakdown) conflicts += "Bear Trap / False Breakdown detected — avoid chasing downside."
+                if (isSideways) conflicts += "Sideways/low-ATR chop (${fmtSigned(quote.changePercent ?: 0.0)}%) — avoiding low-edge trade."
+                conflicts += if (bullConfirmations.size >= bearConfirmations.size) bearConfirmations else bullConfirmations
+                if (bullConfirmations.size < 4 && bearConfirmations.size < 4) {
+                    conflicts += "Fewer than 4 multi-indicator confirmations aligned (single-indicator signals blocked)."
                 }
             }
         }
 
-        val atr = bars.takeLast(14).map { it.high - it.low }.takeIf { it.isNotEmpty() }?.average()
-            ?: (spot * 0.008)
-        val riskUnit = (atr * 0.55).coerceAtLeast(spot * 0.0035)
+        val atrForRisk = atr14 ?: (spot * 0.008)
+        val riskUnit = (atrForRisk * 0.85).coerceAtLeast(spot * 0.0035)
 
         val (entryLow, entryHigh, sl, t1, t2, t3, rr) = computeTradeLevels(
             action = action,
@@ -290,8 +420,8 @@ object AdvancedTradingEngine {
 
         val strengthScore = computeStrengthScore(action, confirmations.size, conflicts.size)
         val tier = when {
-            action != IntradayTipAction.WAIT && strengthScore >= 75 -> SignalStrengthTier.HIGH
-            action != IntradayTipAction.WAIT && strengthScore >= 55 -> SignalStrengthTier.MODERATE
+            (action == IntradayTipAction.BUY_CE || action == IntradayTipAction.BUY_PE) && strengthScore >= 75 -> SignalStrengthTier.HIGH
+            (action == IntradayTipAction.BUY_CE || action == IntradayTipAction.BUY_PE) && strengthScore >= 55 -> SignalStrengthTier.MODERATE
             else -> SignalStrengthTier.WEAK
         }
 
@@ -307,28 +437,83 @@ object AdvancedTradingEngine {
 
         val pdhPdlText = if (pdh != null && pdl != null) "PDH ${fmt2(pdh)} | PDL ${fmt2(pdl)}" else "PDH/PDL unavailable"
         val oiText = if (pcr != null) {
-            "PCR ${fmt2(pcr)} • MaxPain ${derivatives?.maxPainStrike?.let { fmt0(it) } ?: "—"}"
+            "PCR ${fmt2(pcr)} • MaxPain ${derivatives?.maxPainStrike?.let { fmt0(it) } ?: "—"}" +
+                (optionsIntel?.expiryRiskNote?.let { " • $it" } ?: "")
         } else {
             "NSE F&O OI unavailable (mobile IP / broker feed needed)"
         }
 
         val cancelList = when (action) {
             IntradayTipAction.BUY_CE -> listOf(
-                "Cancel if 5m/15m candle closes below VWAP (${vwapProxy?.let { fmt2(it) } ?: "—"})",
-                "Cancel if EMA 9 crosses below EMA 21 or Stop Loss ${sl?.let { fmt2(it) } ?: "—"} breaks",
+                "Invalidate if candle closes below VWAP (${vwapProxy?.let { fmt2(it) } ?: "—"}) or Stop Loss ${sl?.let { fmt2(it) } ?: "—"}",
+                "Cancel if EMA 9 crosses below EMA 21 or false breakout trap develops",
                 "Cancel if Call writing surges sharply above spot resistance"
             )
             IntradayTipAction.BUY_PE -> listOf(
-                "Cancel if 5m/15m candle reclaims VWAP (${vwapProxy?.let { fmt2(it) } ?: "—"})",
-                "Cancel if EMA 9 crosses above EMA 21 or Stop Loss ${sl?.let { fmt2(it) } ?: "—"} breaks",
+                "Invalidate if candle reclaims VWAP (${vwapProxy?.let { fmt2(it) } ?: "—"}) or Stop Loss ${sl?.let { fmt2(it) } ?: "—"}",
+                "Cancel if EMA 9 crosses above EMA 21 or false breakdown reverses",
                 "Cancel if Put writing builds sharply below spot support"
             )
             else -> listOf(
-                "Wait for >=4 aligned confirmations (EMA 9/21 + VWAP + RSI + MACD/Supertrend/Breadth)"
+                if (!isFreshLive) "Do not take live trade ($blockReason — fresh LIVE feed required)."
+                else "Wait for >=4 aligned confirmations (EMA 9/21/50 + VWAP + RSI + MACD/Supertrend/Structure)"
             )
         }
 
-        val safeStatus = MarketSessionEngine.sanitizeStatusForSymbol(symbol, quote.dataStatus, nowEpochMs)
+        // Only attach verified ATM CE/PE strike & premium when BUY_CE/BUY_PE AND real chain exists
+        var recStrike: Double? = null
+        var optType: String? = null
+        var optExpiry: String? = null
+        var optPremium: Double? = null
+
+        if ((action == IntradayTipAction.BUY_CE || action == IntradayTipAction.BUY_PE) &&
+            derivatives != null && derivatives.strikeRows.isNotEmpty()
+        ) {
+            val atmRow = derivatives.strikeRows.minByOrNull { abs(it.strikePrice - spot) }
+            if (atmRow != null) {
+                val ltp = if (action == IntradayTipAction.BUY_CE) atmRow.ceLtp else atmRow.peLtp
+                if (ltp != null && ltp > 0.0) {
+                    recStrike = atmRow.strikePrice
+                    optExpiry = derivatives.expiryDate
+                    optType = if (action == IntradayTipAction.BUY_CE) "CE" else "PE"
+                    optPremium = ltp
+                }
+            }
+        }
+
+        val trendText = when {
+            ema9 != null && ema21 != null && ema50 != null && ema9 > ema21 && spot > ema50 ->
+                "Strong Bullish (Price > EMA 50 & EMA 9 > 21)"
+            ema9 != null && ema21 != null && ema50 != null && ema9 < ema21 && spot < ema50 ->
+                "Strong Bearish (Price < EMA 50 & EMA 9 < 21)"
+            emaVwapBull -> "Bullish Intraday (Above VWAP & EMA 9 > 21)"
+            emaVwapBear -> "Bearish Intraday (Below VWAP & EMA 9 < 21)"
+            else -> "Neutral / Range-Bound"
+        }
+
+        val entryCond = when (action) {
+            IntradayTipAction.BUY_CE ->
+                "Enter inside ₹${entryLow?.let { fmt2(it) } ?: fmt2(spot)}–${entryHigh?.let { fmt2(it) } ?: fmt2(spot)} on candle hold above VWAP (${vwapProxy?.let { fmt2(it) } ?: "—"}) & EMA 9."
+            IntradayTipAction.BUY_PE ->
+                "Enter inside ₹${entryLow?.let { fmt2(it) } ?: fmt2(spot)}–${entryHigh?.let { fmt2(it) } ?: fmt2(spot)} on candle hold below VWAP (${vwapProxy?.let { fmt2(it) } ?: "—"}) & EMA 9."
+            else ->
+                if (!isFreshLive) "Entry blocked ($blockReason): requires fresh LIVE feed (≤15m)."
+                else "Wait for breakout/retest candle close aligned with EMA 9/21, VWAP, RSI 14 & MACD."
+        }
+
+        val snapshotLine = buildString {
+            append("EMA9 ${ema9?.let { fmt2(it) } ?: "—"} • EMA21 ${ema21?.let { fmt2(it) } ?: "—"}")
+            if (ema50 != null) append(" • EMA50 ${fmt2(ema50)}")
+            if (ema200 != null) append(" • EMA200 ${fmt2(ema200)}")
+            append(" • VWAP ${vwapProxy?.let { fmt2(it) } ?: "—"}")
+            append(" • RSI ${rsi?.let { fmt1(it) } ?: "—"}")
+            append(" • MACD ${macd?.let { fmtSigned(it.histogram) } ?: "—"}")
+            append(" • ATR ${atr14?.let { fmt2(it) } ?: "—"}")
+            if (rvol != null) append(" • RVOL ${fmt2(rvol)}x")
+        }
+
+        val srText = "S: ${supports.take(2).joinToString(" / ") { fmt2(it) }.ifBlank { fmt2(dayLow) }} | " +
+            "R: ${resistances.take(2).joinToString(" / ") { fmt2(it) }.ifBlank { fmt2(dayHigh) }}"
 
         return IntradayTipSignal(
             id = "TIP_${symbol}_${nowEpochMs / 60_000L}",
@@ -354,105 +539,285 @@ object AdvancedTradingEngine {
             oiPcrSummary = oiText,
             signalTimestampEpochMs = nowEpochMs,
             dataTimestampEpochMs = quote.lastUpdatedEpochMs,
-            validityNote = if (action == IntradayTipAction.WAIT) {
-                "Monitoring — no valid entry until multi-indicator confluence aligns."
-            } else {
-                "Valid for current intraday session (until 15:15 IST) while price respects Entry Zone & VWAP."
+            validityNote = when {
+                !isFreshLive -> "Safety Hold ($blockReason) — live intraday BUY/SELL suppressed until fresh LIVE quote (≤15m)."
+                action == IntradayTipAction.NO_TRADE -> "No Trade — false breakout trap or unavailable data detected."
+                action == IntradayTipAction.WAIT -> "Monitoring — no valid entry until multi-indicator confluence aligns."
+                else -> "Valid for current intraday session (until 15:15 IST) while price respects Entry Zone & VWAP."
             },
             cancellationConditions = cancelList,
             dataStatus = safeStatus,
-            source = quote.source
+            source = quote.source,
+            timeframe = timeframeLabel,
+            setupType = when (action) {
+                IntradayTipAction.BUY_CE -> if (priceAction.isBullishRetest) "Breakout Retest • BUY CE" else "Bullish Index Options Momentum"
+                IntradayTipAction.BUY_PE -> if (priceAction.isBearishRetest) "Breakdown Retest • BUY PE" else "Bearish Index Options Momentum"
+                IntradayTipAction.WAIT -> "Waiting for Multi-Indicator Alignment"
+                IntradayTipAction.NO_TRADE -> if (priceAction.isFalseBreakout || priceAction.isFalseBreakdown) priceAction.patternName else "No Trade / Unavailable"
+                else -> "Index Strategy"
+            },
+            recommendedStrike = recStrike,
+            optionType = optType,
+            optionExpiry = optExpiry,
+            optionPremium = optPremium,
+            trendSummary = trendText,
+            entryConfirmationCondition = entryCond,
+            indicatorSnapshotSummary = snapshotLine,
+            supportResistanceSummary = srText,
+            candlePatternSummary = priceAction.summary,
+            isDataDelayedOrStale = !isFreshLive
         )
     }
 
     private fun evaluateStockTip(
         stock: StockQuote,
         marketBreadth: MarketBreadthSummary?,
-        nowEpochMs: Long
+        nowEpochMs: Long,
+        intradayBars: List<OhlcvBar> = emptyList(),
+        timeframe: ChartTimeframe = ChartTimeframe.M15,
+        scannerSetup: ScannerSetupResult? = null
     ): IntradayTipSignal {
-        val t = stock.technicals
         val price = stock.price
+        val hasChartBars = intradayBars.size >= 15
+        val closes = intradayBars.map { it.close }
+
+        val ema9 = if (hasChartBars) TechnicalIndicatorEngine.calculateEma(closes, 9) else stock.technicals.ema9
+        val ema21 = if (hasChartBars) TechnicalIndicatorEngine.calculateEma(closes, 21) else stock.technicals.ema21
+        val ema50 = if (hasChartBars) TechnicalIndicatorEngine.calculateEma(closes, 50) else stock.technicals.ema50
+        val ema200 = if (hasChartBars) TechnicalIndicatorEngine.calculateEma(closes, 200) else stock.technicals.ema200
+        val rsi14 = if (hasChartBars) TechnicalIndicatorEngine.calculateRsi(closes, 14) else stock.technicals.rsi14
+        val macd = if (hasChartBars) TechnicalIndicatorEngine.calculateMacd(closes) else {
+            val mLine = stock.technicals.macdLine
+            val mSig = stock.technicals.macdSignal
+            val mHist = stock.technicals.macdHistogram
+            if (mLine != null && mSig != null && mHist != null) TechnicalIndicatorEngine.MacdResult(mLine, mSig, mHist) else null
+        }
+        val vwap = if (hasChartBars) {
+            TechnicalIndicatorEngine.calculateVwap(intradayBars.takeLast(60)) ?: stock.technicals.vwap
+        } else {
+            stock.technicals.vwap
+        }
+        val atr14 = if (hasChartBars) TechnicalIndicatorEngine.calculateAtr(intradayBars, 14) else null
+        val atrPct = if (atr14 != null && price > 0.0) (atr14 / price) * 100.0 else null
+
+        val rvol = if (hasChartBars) {
+            val histVols = intradayBars.dropLast(1).map { it.volume }.filter { it > 0L }
+            val lastVol = intradayBars.lastOrNull()?.volume ?: 0L
+            if (lastVol > 0L && histVols.isNotEmpty()) {
+                TechnicalIndicatorEngine.calculateRelativeVolume(lastVol, histVols) ?: stock.technicals.relativeVolume
+            } else {
+                stock.technicals.relativeVolume
+            }
+        } else {
+            stock.technicals.relativeVolume
+        }
+
+        val (supports, resistances) = if (hasChartBars) {
+            MarketDecisionEngine.computeSupportResistanceLevels(intradayBars, price)
+        } else {
+            listOfNotNull(stock.dayLow.takeIf { it > 0.0 && it < price }) to
+                listOfNotNull(stock.dayHigh.takeIf { it > price })
+        }
+        val priceAction = if (hasChartBars) {
+            TechnicalIndicatorEngine.analyzePriceActionPatterns(intradayBars, price, supports, resistances)
+        } else {
+            TechnicalIndicatorEngine.PriceActionAnalysis(
+                patternName = "Intraday Range Action",
+                isBreakout = false,
+                isBreakdown = false,
+                isBullishRetest = false,
+                isBearishRetest = false,
+                isFalseBreakout = false,
+                isFalseBreakdown = false,
+                summary = "Day H ₹${fmt2(stock.dayHigh)} • L ₹${fmt2(stock.dayLow)}"
+            )
+        }
+
+        val ema9Series = if (hasChartBars) TechnicalIndicatorEngine.calculateEmaSeries(closes, 9) else emptyList()
+        val ema21Series = if (hasChartBars) TechnicalIndicatorEngine.calculateEmaSeries(closes, 21) else emptyList()
+        val prevEma9 = if (ema9Series.size >= 2) ema9Series[ema9Series.size - 2].takeIf { !it.isNaN() } else null
+        val prevEma21 = if (ema21Series.size >= 2) ema21Series[ema21Series.size - 2].takeIf { !it.isNaN() } else null
+        val freshEmaBullCross = if (hasChartBars && ema9 != null && ema21 != null && prevEma9 != null && prevEma21 != null) {
+            prevEma9 <= prevEma21 && ema9 > ema21
+        } else {
+            stock.technicals.isEma921BullishCross
+        }
+        val freshEmaBearCross = if (hasChartBars && ema9 != null && ema21 != null && prevEma9 != null && prevEma21 != null) {
+            prevEma9 >= prevEma21 && ema9 < ema21
+        } else {
+            stock.technicals.isEma921BearishCross
+        }
+
         val bull = mutableListOf<String>()
         val bear = mutableListOf<String>()
 
-        if (t.ema9 != null && t.ema21 != null) {
-            if (t.ema9 > t.ema21) bull += if (t.isEma921BullishCross) "Fresh EMA 9/21 Bullish Crossover" else "EMA 9 > EMA 21"
-            else if (t.ema9 < t.ema21) bear += if (t.isEma921BearishCross) "Fresh EMA 9/21 Bearish Crossover" else "EMA 9 < EMA 21"
+        if (ema9 != null && ema21 != null) {
+            if (ema9 > ema21) bull += if (freshEmaBullCross) "Fresh EMA 9/21 Bullish Crossover" else "EMA 9 > EMA 21"
+            else if (ema9 < ema21) bear += if (freshEmaBearCross) "Fresh EMA 9/21 Bearish Crossover" else "EMA 9 < EMA 21"
         }
-        if (t.vwap != null) {
-            if (price > t.vwap) bull += "Above VWAP (₹${fmt2(t.vwap)})"
-            else if (price < t.vwap) bear += "Below VWAP (₹${fmt2(t.vwap)})"
+        if (ema50 != null) {
+            if (price > ema50) bull += "Above EMA 50 (₹${fmt2(ema50)})"
+            else if (price < ema50) bear += "Below EMA 50 (₹${fmt2(ema50)})"
         }
-        if (t.rsi14 != null) {
-            if (t.rsi14 in 55.0..78.0) bull += "RSI 14 Bullish (${fmt1(t.rsi14)})"
-            else if (t.rsi14 in 22.0..45.0) bear += "RSI 14 Bearish (${fmt1(t.rsi14)})"
+        if (ema200 != null) {
+            if (price > ema200) bull += "Above EMA 200 (₹${fmt2(ema200)})"
+            else if (price < ema200) bear += "Below EMA 200 (₹${fmt2(ema200)})"
         }
-        if (t.macdLine != null && t.macdSignal != null && t.macdHistogram != null) {
-            if (t.macdHistogram > 0.0 && t.macdLine > t.macdSignal) bull += "MACD Bullish (${fmtSigned(t.macdHistogram)})"
-            else if (t.macdHistogram < 0.0 && t.macdLine < t.macdSignal) bear += "MACD Bearish (${fmtSigned(t.macdHistogram)})"
+        if (vwap != null) {
+            if (price > vwap) bull += "Above VWAP (₹${fmt2(vwap)})"
+            else if (price < vwap) bear += "Below VWAP (₹${fmt2(vwap)})"
         }
-        val volBreakout = (t.relativeVolume ?: 0.0) >= 1.35
+        if (rsi14 != null) {
+            if (rsi14 in 55.0..78.0) bull += "RSI 14 Bullish (${fmt1(rsi14)})"
+            else if (rsi14 in 22.0..45.0) bear += "RSI 14 Bearish (${fmt1(rsi14)})"
+        }
+        if (macd != null) {
+            if (macd.histogram > 0.0 && macd.macd > macd.signal) bull += "MACD Bullish (${fmtSigned(macd.histogram)})"
+            else if (macd.histogram < 0.0 && macd.macd < macd.signal) bear += "MACD Bearish (${fmtSigned(macd.histogram)})"
+        }
+        val volBreakout = (rvol ?: 0.0) >= 1.35
         if (volBreakout) {
-            if (stock.changePercent > 0.4) bull += "Volume Breakout (${fmt2(t.relativeVolume!!)}x avg)"
-            else if (stock.changePercent < -0.4) bear += "High-Volume Breakdown (${fmt2(t.relativeVolume!!)}x avg)"
+            if (stock.changePercent > 0.4) bull += "Volume Breakout (${fmt2(rvol!!)}x avg)"
+            else if (stock.changePercent < -0.4) bear += "High-Volume Breakdown (${fmt2(rvol!!)}x avg)"
         }
         val range = (stock.dayHigh - stock.dayLow).coerceAtLeast(0.01)
         val posInRange = (price - stock.dayLow) / range
         if (posInRange >= 0.78 && stock.changePercent > 0.5) bull += "Opening Range / Day-High Breakout"
         else if (posInRange <= 0.22 && stock.changePercent < -0.5) bear += "Opening Range / Day-Low Breakdown"
 
+        if (priceAction.isBreakout || priceAction.isBullishRetest) {
+            bull += priceAction.patternName
+        } else if (priceAction.isBreakdown || priceAction.isBearishRetest) {
+            bear += priceAction.patternName
+        }
+
+        if (scannerSetup != null) {
+            if (scannerSetup.bias == SetupBias.BULLISH) bull += "Scanner Confluence (${scannerSetup.confirmationScore}/100)"
+            else if (scannerSetup.bias == SetupBias.BEARISH) bear += "Scanner Confluence (${scannerSetup.confirmationScore}/100)"
+        }
+
         if (marketBreadth != null && marketBreadth.trackedCount > 0) {
             if (marketBreadth.advancingPct >= 58.0 && stock.changePercent > 0.0) bull += "Aligned with positive Market Breadth"
             else if (marketBreadth.decliningPct >= 58.0 && stock.changePercent < 0.0) bear += "Aligned with negative Market Breadth"
         }
 
-        val isSideways = abs(stock.changePercent) < 0.35 && abs(bull.size - bear.size) <= 1
-        val emaVwapBull = (t.ema9 != null && t.ema21 != null && t.ema9 > t.ema21) && (t.vwap != null && price > t.vwap)
-        val emaVwapBear = (t.ema9 != null && t.ema21 != null && t.ema9 < t.ema21) && (t.vwap != null && price < t.vwap)
+        val safeStatus = MarketSessionEngine.sanitizeStatusForSymbol(stock.symbol, stock.dataStatus, nowEpochMs)
+        val dataValidation = MarketSessionEngine.validateIntradayData(safeStatus, stock.lastUpdatedEpochMs, nowEpochMs)
+        val isFreshLive = dataValidation.isValid
+        val blockReason = dataValidation.failureReasonEn ?: safeStatus.labelEn
+
+        val lowAtrChop = atrPct != null && atrPct < 0.04 && abs(stock.changePercent) < 0.25
+        val isSideways = lowAtrChop || (abs(stock.changePercent) < 0.35 && abs(bull.size - bear.size) <= 1)
+        val emaVwapBull = (ema9 != null && ema21 != null && ema9 > ema21) && (vwap != null && price > vwap)
+        val emaVwapBear = (ema9 != null && ema21 != null && ema9 < ema21) && (vwap != null && price < vwap)
 
         val action: IntradayTipAction
         val confirmations: List<String>
-        val conflicts: List<String>
+        val conflicts = mutableListOf<String>()
         when {
-            !isSideways && emaVwapBull && bull.size >= 4 && bull.size >= bear.size + 2 -> {
-                action = IntradayTipAction.BUY_STOCK
-                confirmations = bull
-                conflicts = bear
+            safeStatus == DataStatus.UNAVAILABLE ||
+                dataValidation.failure == MarketSessionEngine.DataFreshnessFailure.MISSING_TIMESTAMP ||
+                dataValidation.failure == MarketSessionEngine.DataFreshnessFailure.FUTURE_TIMESTAMP -> {
+                action = IntradayTipAction.NO_TRADE
+                confirmations = emptyList()
+                conflicts += "$blockReason — trade signal suppressed for safety."
             }
-            !isSideways && emaVwapBear && bear.size >= 4 && bear.size >= bull.size + 2 -> {
-                action = IntradayTipAction.SELL_STOCK
-                confirmations = bear
-                conflicts = bull
-            }
-            else -> {
+            !isFreshLive -> {
                 action = IntradayTipAction.WAIT
                 confirmations = if (bull.size >= bear.size) bull else bear
-                conflicts = buildList {
-                    if (isSideways) add("Sideways consolidation (${fmtSigned(stock.changePercent)}%) — no forced entry.")
-                    addAll(if (bull.size >= bear.size) bear else bull)
-                    if (bull.size < 4 && bear.size < 4) add("Requires >=4 confirming indicators.")
-                }
+                conflicts += "$blockReason — live BUY/SELL blocked until fresh LIVE data (≤15m)."
+                conflicts += if (bull.size >= bear.size) bear else bull
+            }
+            !isSideways && !priceAction.isFalseBreakout && emaVwapBull && bull.size >= 4 && bull.size >= bear.size + 2 -> {
+                action = IntradayTipAction.BUY_STOCK
+                confirmations = bull
+                conflicts += bear
+            }
+            !isSideways && !priceAction.isFalseBreakdown && emaVwapBear && bear.size >= 4 && bear.size >= bull.size + 2 -> {
+                action = IntradayTipAction.SELL_STOCK
+                confirmations = bear
+                conflicts += bull
+            }
+            else -> {
+                action = if (priceAction.isFalseBreakout || priceAction.isFalseBreakdown) IntradayTipAction.NO_TRADE else IntradayTipAction.WAIT
+                confirmations = if (bull.size >= bear.size) bull else bear
+                if (priceAction.isFalseBreakout) conflicts += "False Breakout (Bull Trap) detected — avoid chasing."
+                if (priceAction.isFalseBreakdown) conflicts += "False Breakdown (Bear Trap) detected — avoid chasing."
+                if (isSideways) conflicts += "Sideways consolidation (${fmtSigned(stock.changePercent)}%) — no forced entry."
+                conflicts += if (bull.size >= bear.size) bear else bull
+                if (bull.size < 4 && bear.size < 4) conflicts += "Requires >=4 confirming indicators."
             }
         }
 
-        val riskUnit = ((stock.dayHigh - stock.dayLow) * 0.45).coerceAtLeast(price * 0.008)
+        val atrRisk = atr14?.let { it * 1.15 } ?: ((stock.dayHigh - stock.dayLow) * 0.45)
+        val riskUnit = atrRisk.coerceAtLeast(price * 0.008)
         val (entryLow, entryHigh, sl, t1, t2, t3, rr) = computeTradeLevels(
             action = action,
             price = price,
             riskUnit = riskUnit,
-            nearestSupport = stock.dayLow.takeIf { it > 0.0 && it < price },
-            nearestResistance = stock.dayHigh.takeIf { it > price }
+            nearestSupport = supports.firstOrNull(),
+            nearestResistance = resistances.firstOrNull()
         )
 
         val strengthScore = computeStrengthScore(action, confirmations.size, conflicts.size)
         val tier = when {
-            action != IntradayTipAction.WAIT && strengthScore >= 75 -> SignalStrengthTier.HIGH
-            action != IntradayTipAction.WAIT && strengthScore >= 55 -> SignalStrengthTier.MODERATE
+            (action == IntradayTipAction.BUY_STOCK || action == IntradayTipAction.SELL_STOCK) && strengthScore >= 75 -> SignalStrengthTier.HIGH
+            (action == IntradayTipAction.BUY_STOCK || action == IntradayTipAction.SELL_STOCK) && strengthScore >= 55 -> SignalStrengthTier.MODERATE
             else -> SignalStrengthTier.WEAK
         }
 
-        val safeStatus = MarketSessionEngine.sanitizeStatusForSymbol(stock.symbol, stock.dataStatus, nowEpochMs)
         val lot = NSE_FNO_LOT_SIZES[stock.shortSymbol]
+
+        val setupType = when {
+            priceAction.isFalseBreakout -> "False Breakout (Bull Trap)"
+            priceAction.isFalseBreakdown -> "False Breakdown (Bear Trap)"
+            priceAction.isBullishRetest -> "Breakout & Bullish Retest"
+            priceAction.isBearishRetest -> "Breakdown & Bearish Retest"
+            posInRange >= 0.78 && stock.changePercent > 0.5 -> "Opening Range Breakout (ORB)"
+            posInRange <= 0.22 && stock.changePercent < -0.5 -> "Opening Range Breakdown (ORB)"
+            volBreakout && stock.changePercent > 0.4 -> "Volume Expansion Breakout"
+            volBreakout && stock.changePercent < -0.4 -> "High-Volume Breakdown"
+            freshEmaBullCross -> "EMA 9/21 Bullish Crossover"
+            freshEmaBearCross -> "EMA 9/21 Bearish Crossover"
+            emaVwapBull -> "VWAP & EMA Trend Continuation"
+            emaVwapBear -> "VWAP & EMA Breakdown Continuation"
+            isSideways -> "Sideways Consolidation"
+            else -> "Chart-Based Multi-Indicator Confluence"
+        }
+
+        val trendText = when {
+            ema9 != null && ema21 != null && ema50 != null && ema9 > ema21 && price > ema50 ->
+                "Strong Bullish (Above EMA 9/21/50)"
+            ema9 != null && ema21 != null && ema50 != null && ema9 < ema21 && price < ema50 ->
+                "Strong Bearish (Below EMA 9/21/50)"
+            emaVwapBull -> "Bullish (Above VWAP & EMA 9>21)"
+            emaVwapBear -> "Bearish (Below VWAP & EMA 9<21)"
+            else -> "Neutral / Consolidating"
+        }
+
+        val entryCond = when (action) {
+            IntradayTipAction.BUY_STOCK ->
+                "Enter ₹${entryLow?.let { fmt2(it) } ?: fmt2(price)}–${entryHigh?.let { fmt2(it) } ?: fmt2(price)} on ${timeframe.label} close above VWAP (₹${vwap?.let { fmt2(it) } ?: "—"}) with volume."
+            IntradayTipAction.SELL_STOCK ->
+                "Enter ₹${entryLow?.let { fmt2(it) } ?: fmt2(price)}–${entryHigh?.let { fmt2(it) } ?: fmt2(price)} on ${timeframe.label} close below VWAP (₹${vwap?.let { fmt2(it) } ?: "—"}) with supply."
+            else ->
+                if (!isFreshLive) "Entry blocked ($blockReason): requires fresh LIVE feed (≤15m)."
+                else "Wait for >=4 chart confirmations (${timeframe.label} EMA 9/21 + VWAP + RSI + MACD + Volume/Structure)."
+        }
+
+        val snapshotLine = buildString {
+            append("EMA9 ${ema9?.let { fmt2(it) } ?: "—"} • EMA21 ${ema21?.let { fmt2(it) } ?: "—"}")
+            if (ema50 != null) append(" • EMA50 ${fmt2(ema50)}")
+            if (ema200 != null) append(" • EMA200 ${fmt2(ema200)}")
+            append(" • VWAP ${vwap?.let { fmt2(it) } ?: "—"}")
+            append(" • RSI ${rsi14?.let { fmt1(it) } ?: "—"}")
+            append(" • MACD ${macd?.let { fmtSigned(it.histogram) } ?: "—"}")
+            if (atr14 != null) append(" • ATR ${fmt2(atr14)}")
+            if (rvol != null) append(" • RVOL ${fmt2(rvol)}x")
+        }
+
+        val srText = "S: ${supports.take(2).joinToString(" / ") { "₹${fmt2(it)}" }.ifBlank { "₹${fmt2(stock.dayLow)}" }} | " +
+            "R: ${resistances.take(2).joinToString(" / ") { "₹${fmt2(it)}" }.ifBlank { "₹${fmt2(stock.dayHigh)}" }}"
 
         return IntradayTipSignal(
             id = "TIP_${stock.symbol}_${nowEpochMs / 60_000L}",
@@ -472,30 +837,42 @@ object AdvancedTradingEngine {
             strengthTier = tier,
             confirmationIndicators = confirmations,
             conflictingIndicators = conflicts,
-            supertrendSummary = if (emaVwapBull) "Trend Bullish (EMA+VWAP)" else if (emaVwapBear) "Trend Bearish (EMA+VWAP)" else "Neutral",
+            supertrendSummary = trendText,
             orbSummary = "Day H ₹${fmt2(stock.dayHigh)} • Day L ₹${fmt2(stock.dayLow)}",
             pdhPdlSummary = "Prev Close ₹${fmt2(stock.previousClose)}",
-            oiPcrSummary = if (lot != null) "NSE F&O Lot: $lot • Tap stock -> Options tab for live chain" else "Cash Equity",
+            oiPcrSummary = if (lot != null) "NSE F&O Lot: $lot • Tap Chart & Options for chain" else "Cash Equity",
             signalTimestampEpochMs = nowEpochMs,
             dataTimestampEpochMs = stock.lastUpdatedEpochMs,
-            validityNote = if (action == IntradayTipAction.WAIT) {
-                "WAIT — monitoring for breakout + volume + EMA/VWAP alignment."
-            } else {
-                "Intraday F&O setup valid until 15:15 IST if price stays aligned with VWAP & Stop Loss."
+            validityNote = when {
+                !isFreshLive -> "Safety Hold ($blockReason) — live BUY/SELL suppressed until fresh LIVE quote (≤15m)."
+                action == IntradayTipAction.NO_TRADE -> "NO TRADE — false breakout/breakdown trap or missing data."
+                action == IntradayTipAction.WAIT -> "WAIT — monitoring for breakout + volume + EMA/VWAP alignment."
+                else -> "Intraday F&O setup valid until 15:15 IST if price stays aligned with VWAP & Stop Loss."
             },
             cancellationConditions = when (action) {
                 IntradayTipAction.BUY_STOCK -> listOf(
-                    "Invalidated below VWAP (₹${t.vwap?.let { fmt2(it) } ?: "—"}) or Stop Loss ₹${sl?.let { fmt2(it) } ?: "—"}",
-                    "Cancel if EMA 9 reverses below EMA 21 on 5m/15m"
+                    "Invalidate below VWAP (₹${vwap?.let { fmt2(it) } ?: "—"}) or Stop Loss ₹${sl?.let { fmt2(it) } ?: "—"}",
+                    "Cancel if EMA 9 reverses below EMA 21 on ${timeframe.label}"
                 )
                 IntradayTipAction.SELL_STOCK -> listOf(
-                    "Invalidated above VWAP (₹${t.vwap?.let { fmt2(it) } ?: "—"}) or Stop Loss ₹${sl?.let { fmt2(it) } ?: "—"}",
-                    "Cancel if EMA 9 reverses above EMA 21 on 5m/15m"
+                    "Invalidate above VWAP (₹${vwap?.let { fmt2(it) } ?: "—"}) or Stop Loss ₹${sl?.let { fmt2(it) } ?: "—"}",
+                    "Cancel if EMA 9 reverses above EMA 21 on ${timeframe.label}"
                 )
-                else -> listOf("Wait for clean multi-indicator breakout confirmation.")
+                else -> listOf(
+                    if (!isFreshLive) "Live signals blocked ($blockReason)."
+                    else "Wait for clean multi-indicator breakout confirmation."
+                )
             },
             dataStatus = safeStatus,
-            source = stock.source
+            source = stock.source,
+            timeframe = timeframe.label,
+            setupType = setupType,
+            trendSummary = trendText,
+            entryConfirmationCondition = entryCond,
+            indicatorSnapshotSummary = snapshotLine,
+            supportResistanceSummary = srText,
+            candlePatternSummary = priceAction.summary,
+            isDataDelayedOrStale = !isFreshLive
         )
     }
 
@@ -545,16 +922,109 @@ object AdvancedTradingEngine {
                     rr = "1 : 2.0 (T3 1:3)"
                 )
             }
-            IntradayTipAction.WAIT -> TradeLevels(null, null, null, null, null, null, "—")
+            IntradayTipAction.WAIT, IntradayTipAction.NO_TRADE -> TradeLevels(null, null, null, null, null, null, "—")
         }
     }
 
     private fun computeStrengthScore(action: IntradayTipAction, confirmCount: Int, conflictCount: Int): Int {
-        if (action == IntradayTipAction.WAIT) {
+        if (action == IntradayTipAction.WAIT || action == IntradayTipAction.NO_TRADE) {
             return (30 + confirmCount * 7 - conflictCount * 8).coerceIn(10, 49)
         }
         return (48 + confirmCount * 9 - conflictCount * 6).coerceIn(55, 96)
     }
+
+    /**
+     * Evaluates an active actionable IntradayTipSignal against a fresh live price to trigger
+     * informational notifications when Entry Zone, Stop Loss, Target 1, Target 2, or Target 3 is reached.
+     * Returns null for WAIT/NO_TRADE or non-positive prices. Never places broker orders.
+     */
+    fun evaluateTipSignalMilestone(
+        tip: IntradayTipSignal,
+        livePrice: Double?,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): Pair<String, LiveTradeAlertEvent>? {
+        if (livePrice == null || livePrice <= 0.0 || tip.isDataDelayedOrStale) return null
+        val isBull = tip.action == IntradayTipAction.BUY_CE || tip.action == IntradayTipAction.BUY_STOCK
+        val isBear = tip.action == IntradayTipAction.BUY_PE || tip.action == IntradayTipAction.SELL_STOCK
+        if (!isBull && !isBear) return null
+
+        val sl = tip.stopLoss ?: return null
+        val t1 = tip.target1
+        val t2 = tip.target2
+        val t3 = tip.target3
+        val eLow = tip.entryZoneLow
+        val eHigh = tip.entryZoneHigh
+
+        val (milestoneKey, title, msg, severity) = when {
+            isBull && livePrice <= sl -> Quad(
+                "SL",
+                "SL HIT: ${tip.displayName}",
+                "${tip.action.labelEn} Stop Loss ₹${fmt2(sl)} breached at ₹${fmt2(livePrice)}.",
+                FactorImpact.NEGATIVE
+            )
+            isBear && livePrice >= sl -> Quad(
+                "SL",
+                "SL HIT: ${tip.displayName}",
+                "${tip.action.labelEn} Stop Loss ₹${fmt2(sl)} breached at ₹${fmt2(livePrice)}.",
+                FactorImpact.NEGATIVE
+            )
+            isBull && t3 != null && livePrice >= t3 -> Quad(
+                "T3",
+                "TARGET 3 REACHED: ${tip.displayName}",
+                "Price ₹${fmt2(livePrice)} hit Target 3 (₹${fmt2(t3)}).",
+                FactorImpact.POSITIVE
+            )
+            isBear && t3 != null && livePrice <= t3 -> Quad(
+                "T3",
+                "TARGET 3 REACHED: ${tip.displayName}",
+                "Price ₹${fmt2(livePrice)} hit Target 3 (₹${fmt2(t3)}).",
+                FactorImpact.POSITIVE
+            )
+            isBull && t2 != null && livePrice >= t2 -> Quad(
+                "T2",
+                "TARGET 2 REACHED: ${tip.displayName}",
+                "Price ₹${fmt2(livePrice)} hit Target 2 (₹${fmt2(t2)}).",
+                FactorImpact.POSITIVE
+            )
+            isBear && t2 != null && livePrice <= t2 -> Quad(
+                "T2",
+                "TARGET 2 REACHED: ${tip.displayName}",
+                "Price ₹${fmt2(livePrice)} hit Target 2 (₹${fmt2(t2)}).",
+                FactorImpact.POSITIVE
+            )
+            isBull && t1 != null && livePrice >= t1 -> Quad(
+                "T1",
+                "TARGET 1 REACHED: ${tip.displayName}",
+                "Price ₹${fmt2(livePrice)} hit Target 1 (₹${fmt2(t1)}).",
+                FactorImpact.POSITIVE
+            )
+            isBear && t1 != null && livePrice <= t1 -> Quad(
+                "T1",
+                "TARGET 1 REACHED: ${tip.displayName}",
+                "Price ₹${fmt2(livePrice)} hit Target 1 (₹${fmt2(t1)}).",
+                FactorImpact.POSITIVE
+            )
+            eLow != null && eHigh != null && livePrice in eLow..eHigh -> Quad(
+                "ENTRY",
+                "ENTRY REACHED: ${tip.displayName}",
+                "Price ₹${fmt2(livePrice)} is inside ${tip.action.labelEn} Entry Zone (₹${fmt2(eLow)}–₹${fmt2(eHigh)}).",
+                FactorImpact.NEUTRAL
+            )
+            else -> return null
+        }
+
+        return milestoneKey to LiveTradeAlertEvent(
+            tradeId = tip.symbol.hashCode().toLong(),
+            symbol = tip.symbol,
+            displayName = tip.displayName,
+            title = title,
+            message = msg,
+            severity = severity,
+            timestampEpochMs = nowEpochMs
+        )
+    }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     // =========================================================================
     // 3. LIVE TRADE MONITORING EVALUATOR (P/L, Trailing SL, Real Alerts, Analytics)

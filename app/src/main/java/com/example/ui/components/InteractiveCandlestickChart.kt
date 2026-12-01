@@ -51,6 +51,8 @@ import androidx.compose.ui.unit.dp
 import com.example.domain.engine.ChartViewportState
 import com.example.domain.model.ChartIndicatorConfig
 import com.example.domain.model.ChartPriceLevel
+import com.example.domain.model.IntradayTipAction
+import com.example.domain.model.IntradayTipSignal
 import com.example.domain.model.StockDeepAnalysis
 import com.example.ui.theme.BearishCrimson
 import com.example.ui.theme.BullishEmerald
@@ -83,10 +85,20 @@ fun InteractiveCandlestickChart(
     config: ChartIndicatorConfig,
     modifier: Modifier = Modifier,
     savedPriceLevels: List<ChartPriceLevel> = emptyList(),
+    activeTipSignal: IntradayTipSignal? = null,
     onAddPriceLevel: (Double) -> Unit = {},
     onDeletePriceLevel: (Long) -> Unit = {},
     onClearPriceLevels: () -> Unit = {}
 ) {
+    val matchingTip = activeTipSignal?.takeIf {
+        it.symbol == analysis.symbol &&
+            (it.action == IntradayTipAction.BUY_CE ||
+                it.action == IntradayTipAction.BUY_PE ||
+                it.action == IntradayTipAction.BUY_STOCK ||
+                it.action == IntradayTipAction.SELL_STOCK) &&
+            it.entryZoneLow != null &&
+            it.stopLoss != null
+    }
     val totalBars = analysis.bars.size
     var viewport by remember(analysis.symbol, analysis.timeframe) {
         mutableStateOf(ChartViewportState(visibleCount = 55, panOffsetFromRight = 0))
@@ -259,6 +271,68 @@ fun InteractiveCandlestickChart(
                 }
             }
 
+            if (matchingTip != null) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("chart_signal_markers_strip")
+                ) {
+                    item {
+                        Surface(
+                            color = TelemetryCyanBg,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.7f))
+                        ) {
+                            Text(
+                                text = "${matchingTip.action.labelEn} (${matchingTip.timeframe}) • Entry ${analysis.currencySymbol}${matchingTip.entryZoneLow?.let { fmtPrice(it) } ?: "—"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TelemetryCyan,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    item {
+                        Surface(
+                            color = ObsidianCanvas,
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, BearishCrimson.copy(alpha = 0.7f))
+                        ) {
+                            Text(
+                                text = "SL ${analysis.currencySymbol}${matchingTip.stopLoss?.let { fmtPrice(it) } ?: "—"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = BearishCrimson,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    listOfNotNull(
+                        matchingTip.target1?.let { "T1" to it },
+                        matchingTip.target2?.let { "T2" to it },
+                        matchingTip.target3?.let { "T3" to it }
+                    ).forEach { (label, target) ->
+                        item(key = label) {
+                            Surface(
+                                color = ObsidianCanvas,
+                                shape = RoundedCornerShape(6.dp),
+                                border = BorderStroke(1.dp, BullishEmerald.copy(alpha = 0.7f))
+                            ) {
+                                Text(
+                                    text = "$label ${analysis.currencySymbol}${fmtPrice(target)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = BullishEmerald,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Inspected OHLCV Bar Strip
             val activeBar = inspectedIndex?.let { bars.getOrNull(it) } ?: bars.lastOrNull()
             if (activeBar != null) {
@@ -326,6 +400,16 @@ fun InteractiveCandlestickChart(
                 overlaySamples += bbLower.filter { !it.isNaN() }
             }
             if (config.showSupertrend) overlaySamples += stValues.filter { !it.isNaN() }
+            if (matchingTip != null) {
+                listOfNotNull(
+                    matchingTip.entryZoneLow,
+                    matchingTip.entryZoneHigh,
+                    matchingTip.stopLoss,
+                    matchingTip.target1,
+                    matchingTip.target2,
+                    matchingTip.target3
+                ).filter { it > 0.0 }.forEach { overlaySamples += it }
+            }
 
             val rawMax = maxOf(bars.maxOf { it.high }, overlaySamples.maxOrNull() ?: Double.MIN_VALUE)
             val rawMin = minOf(bars.minOf { it.low }, overlaySamples.minOrNull() ?: Double.MAX_VALUE)
@@ -447,6 +531,46 @@ fun InteractiveCandlestickChart(
                                     end = Offset(w, ly),
                                     strokeWidth = 2f,
                                     pathEffect = levelDash
+                                )
+                            }
+                        }
+                    }
+
+                    // Signal Entry Zone, Stop Loss & Target 1/2/3 markers when opened from an Intraday Tip
+                    matchingTip?.let { tip ->
+                        tip.entryZoneLow?.let { eLow ->
+                            val eHigh = tip.entryZoneHigh ?: eLow
+                            val yTop = yForPrice(maxOf(eLow, eHigh))
+                            val yBot = yForPrice(minOf(eLow, eHigh))
+                            drawRect(
+                                color = TelemetryCyan.copy(alpha = 0.14f),
+                                topLeft = Offset(0f, yTop),
+                                size = Size(w, (yBot - yTop).coerceAtLeast(3f))
+                            )
+                            drawLine(
+                                color = TelemetryCyan,
+                                start = Offset(0f, (yTop + yBot) / 2f),
+                                end = Offset(w, (yTop + yBot) / 2f),
+                                strokeWidth = 2f
+                            )
+                        }
+                        val slDash = PathEffect.dashPathEffect(floatArrayOf(10f, 5f), 0f)
+                        tip.stopLoss?.let { sl ->
+                            if (sl in minPrice..maxPrice) {
+                                val sy = yForPrice(sl)
+                                drawLine(BearishCrimson, Offset(0f, sy), Offset(w, sy), strokeWidth = 2.2f, pathEffect = slDash)
+                            }
+                        }
+                        val tgtDash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                        listOfNotNull(tip.target1, tip.target2, tip.target3).forEachIndexed { i, t ->
+                            if (t in minPrice..maxPrice) {
+                                val ty = yForPrice(t)
+                                drawLine(
+                                    color = BullishEmerald.copy(alpha = if (i == 0) 0.95f else 0.75f),
+                                    start = Offset(0f, ty),
+                                    end = Offset(w, ty),
+                                    strokeWidth = if (i == 0) 2.1f else 1.7f,
+                                    pathEffect = tgtDash
                                 )
                             }
                         }

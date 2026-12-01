@@ -133,7 +133,7 @@ class AdvancedTerminalUpgradeTest {
             previousClose = bullishBars.last().close - 180.0,
             dayHigh = spot + 10.0,
             dayLow = spot - 220.0,
-            dataStatus = DataStatus.DELAYED,
+            dataStatus = DataStatus.LIVE,
             source = "Yahoo Finance",
             lastUpdatedEpochMs = now
         )
@@ -150,7 +150,7 @@ class AdvancedTerminalUpgradeTest {
             indexChangePercent = 0.95,
             overallStrengthEn = "Strong",
             overallStrengthHi = "मजबूत",
-            dataStatus = DataStatus.DELAYED,
+            dataStatus = DataStatus.LIVE,
             source = "Yahoo Finance",
             lastUpdatedEpochMs = now,
             coverageNote = "50/50"

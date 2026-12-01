@@ -17,6 +17,7 @@ import com.example.domain.model.StockTechnicals
 import com.example.domain.model.TrackingDimension
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -224,10 +225,11 @@ class MarketIntelligenceEngineTest {
 
     @Test
     fun `intraday signal engine blocks signals on incomplete or unavailable data and generates BUY on strong confluence`() {
-        val strongStock = buildSampleQuote("HAL.NS", pctChange = 2.8, price = 4200.0)
+        val strongStock = buildSampleQuote("HAL.NS", pctChange = 2.8, price = 4200.0, status = DataStatus.LIVE)
         val incompleteStock = buildSampleQuote(
             "TCS.NS",
             pctChange = 2.5,
+            status = DataStatus.LIVE,
             technicals = StockTechnicals(null, null, null, null, null, null, null, null)
         )
         val unavailableStock = buildSampleQuote("INFY.NS", pctChange = 2.5, status = DataStatus.UNAVAILABLE)
@@ -247,12 +249,17 @@ class MarketIntelligenceEngineTest {
             sectorMap = sectors
         )
 
-        assertEquals(1, signals.size)
-        assertEquals("HAL", signals.first().shortSymbol)
-        assertEquals(SignalAction.BUY, signals.first().action)
-        assertNotNull(signals.first().stopLoss)
-        assertNotNull(signals.first().target1)
-        assertNotNull(signals.first().target2)
+        assertEquals(2, signals.size)
+        val hal = signals.first { it.shortSymbol == "HAL" }
+        assertEquals(SignalAction.BUY, hal.action)
+        assertNotNull(hal.stopLoss)
+        assertNotNull(hal.target1)
+        assertNotNull(hal.target2)
+
+        val infy = signals.first { it.shortSymbol == "INFY" }
+        assertEquals(SignalAction.WAIT, infy.action)
+        assertNull(infy.stopLoss)
+        assertNull(infy.target1)
     }
 
     @Test

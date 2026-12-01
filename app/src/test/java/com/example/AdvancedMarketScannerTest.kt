@@ -15,6 +15,7 @@ class AdvancedMarketScannerTest {
 
     @Test
     fun testIntradayScannerBullishSetup() {
+        val nowMs = System.currentTimeMillis()
         val tech = StockTechnicals(
             vwap = 1000.0,
             ema9 = 1010.0,
@@ -28,7 +29,7 @@ class AdvancedMarketScannerTest {
             ema50 = 995.0,
             ema200 = 950.0
         )
-        val stock = StockQuote(
+        val liveStock = StockQuote(
             symbol = "RELIANCE.NS",
             shortSymbol = "RELIANCE",
             name = "Reliance Industries",
@@ -42,16 +43,25 @@ class AdvancedMarketScannerTest {
             dayHigh = 1020.0,
             dayLow = 995.0,
             technicals = tech,
-            dataStatus = DataStatus.DELAYED,
-            source = "Yahoo Finance",
-            lastUpdatedEpochMs = System.currentTimeMillis()
+            dataStatus = DataStatus.LIVE,
+            source = "NSE Live",
+            lastUpdatedEpochMs = nowMs - 60_000L
         )
-        val results = AdvancedMarketScannerEngine.scanIntraday(listOf(stock), "5m")
-        assertTrue("Should detect bullish intraday setup", results.isNotEmpty())
+        val results = AdvancedMarketScannerEngine.scanIntraday(listOf(liveStock), "5m", nowEpochMs = nowMs)
+        assertTrue("Should detect bullish intraday setup on fresh LIVE feed", results.isNotEmpty())
         val setup = results.first()
         assertEquals(SetupBias.BULLISH, setup.bias)
         assertEquals(ScannerMode.INTRADAY, setup.mode)
         assertTrue("Confirmation score must be >= 55", setup.confirmationScore >= 55)
+
+        val delayedResults = AdvancedMarketScannerEngine.scanIntraday(
+            listOf(liveStock.copy(dataStatus = DataStatus.DELAYED)),
+            "5m",
+            nowEpochMs = nowMs
+        )
+        assertEquals(SetupBias.WAIT, delayedResults.first().bias)
+        assertEquals(0, delayedResults.first().confirmationScore)
+        assertEquals("—", delayedResults.first().stopLoss)
     }
 
     @Test
@@ -90,6 +100,7 @@ class AdvancedMarketScannerTest {
 
     @Test
     fun testSwingScannerTrendAlignment() {
+        val nowMs = System.currentTimeMillis()
         val tech = StockTechnicals(
             vwap = 2000.0,
             ema9 = 2020.0,
@@ -103,7 +114,7 @@ class AdvancedMarketScannerTest {
             ema50 = 1980.0,
             ema200 = 1850.0
         )
-        val stock = StockQuote(
+        val eodStock = StockQuote(
             symbol = "TCS.NS",
             shortSymbol = "TCS",
             name = "Tata Consultancy Services",
@@ -117,15 +128,23 @@ class AdvancedMarketScannerTest {
             dayHigh = 2040.0,
             dayLow = 1990.0,
             technicals = tech,
-            dataStatus = DataStatus.DELAYED,
+            dataStatus = DataStatus.EOD,
             source = "Yahoo Finance",
-            lastUpdatedEpochMs = System.currentTimeMillis()
+            lastUpdatedEpochMs = nowMs - 6 * 60 * 60 * 1000L
         )
-        val results = AdvancedMarketScannerEngine.scanSwing(listOf(stock))
-        assertTrue("Should detect swing bullish alignment", results.isNotEmpty())
+        val results = AdvancedMarketScannerEngine.scanSwing(listOf(eodStock), nowEpochMs = nowMs)
+        assertTrue("Should detect swing bullish alignment on valid EOD feed", results.isNotEmpty())
         val setup = results.first()
         assertEquals(SetupBias.BULLISH, setup.bias)
         assertEquals(ScannerMode.SWING, setup.mode)
+        assertTrue("EOD Swing must be explicitly labeled EOD / SWING", setup.timeframe.contains("EOD / SWING"))
         assertTrue("Swing confirmation score >= 60", setup.confirmationScore >= 60)
+
+        val delayedSwing = AdvancedMarketScannerEngine.scanSwing(
+            listOf(eodStock.copy(dataStatus = DataStatus.DELAYED)),
+            nowEpochMs = nowMs
+        )
+        assertEquals(SetupBias.WAIT, delayedSwing.first().bias)
+        assertEquals(0, delayedSwing.first().confirmationScore)
     }
 }

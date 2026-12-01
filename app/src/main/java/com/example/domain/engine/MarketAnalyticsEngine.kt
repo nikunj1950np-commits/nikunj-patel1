@@ -323,8 +323,9 @@ object MarketAnalyticsEngine {
     }
 
     /**
-     * Generates intraday trading intelligence strictly respecting data freshness & completeness.
-     * NEVER generates BUY/SELL from UNAVAILABLE or incomplete indicator data.
+     * Generates intraday trading intelligence strictly respecting the unified Intraday Data Validation Policy.
+     * NEVER generates BUY/SELL from UNAVAILABLE, DELAYED, EOD, HISTORICAL, stale (>15 min),
+     * missing-timestamp, or future-timestamp data.
      */
     fun generateIntradaySignals(
         stocks: List<StockQuote>,
@@ -332,15 +333,41 @@ object MarketAnalyticsEngine {
         sectorMap: Map<NseSector, SectorMetrics>,
         nowEpochMs: Long = System.currentTimeMillis()
     ): List<IntradaySignal> {
-        val staleThresholdMs = 72L * 60L * 60L * 1000L // 72h covers weekend EOD historical safely for educational review
-
         return stocks.mapNotNull { stock ->
             val tech = stock.technicals
             val sectorMetrics = sectorMap[stock.primarySector]
-            val isTooStale = stock.lastUpdatedEpochMs <= 0L || (nowEpochMs - stock.lastUpdatedEpochMs) > staleThresholdMs
-
-            if (stock.dataStatus == DataStatus.UNAVAILABLE || !tech.isComplete || isTooStale || stock.price <= 0.0) {
+            if (!tech.isComplete || stock.price <= 0.0) {
                 return@mapNotNull null
+            }
+
+            val dataValidation = MarketSessionEngine.validateIntradayData(
+                dataStatus = stock.dataStatus,
+                dataTimestampEpochMs = stock.lastUpdatedEpochMs,
+                nowEpochMs = nowEpochMs
+            )
+            if (!dataValidation.isValid) {
+                val blockReasonEn = dataValidation.failureReasonEn ?: "LIVE DATA UNAVAILABLE"
+                val blockReasonHi = dataValidation.failureReasonHi ?: "लाइव डेटा अनुपलब्ध"
+                return@mapNotNull IntradaySignal(
+                    symbol = stock.symbol,
+                    shortSymbol = stock.shortSymbol,
+                    stockName = stock.name,
+                    sectorName = stock.primarySector.titleEn,
+                    action = SignalAction.WAIT,
+                    currentPrice = stock.price,
+                    entryZoneLow = null,
+                    entryZoneHigh = null,
+                    stopLoss = null,
+                    target1 = null,
+                    target2 = null,
+                    riskRewardRatio = "N/A",
+                    supportingIndicators = listOf("Blocked: $blockReasonEn (LIVE ≤15m required)"),
+                    confidenceScore = 0,
+                    explanationEn = "$blockReasonEn — intraday BUY/SELL blocked until fresh LIVE quote (≤15 min) is available.",
+                    explanationHi = "$blockReasonHi — लाइव (≤15 मिनट) डेटा उपलब्ध होने तक इंट्राडे BUY/SELL रोका गया है।",
+                    timestampEpochMs = stock.lastUpdatedEpochMs,
+                    dataStatus = stock.dataStatus
+                )
             }
 
             var bullScore = 0

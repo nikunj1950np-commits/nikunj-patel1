@@ -33,15 +33,15 @@ object AdvancedMarketScannerEngine {
     fun scanIntraday(
         stocks: List<StockQuote>,
         timeframe: String = "5m",
-        marketBreadth: MarketBreadthSummary? = null
+        marketBreadth: MarketBreadthSummary? = null,
+        nowEpochMs: Long = System.currentTimeMillis()
     ): List<ScannerSetupResult> {
         val results = mutableListOf<ScannerSetupResult>()
         for (stock in stocks) {
             val tech = stock.technicals
             val currentPrice = stock.price
-            val prevClose = currentPrice / (1.0 + (stock.changePercent / 100.0))
-            val currentVolume = stock.volume
             if (currentPrice <= 0.0) continue
+            val prevClose = currentPrice / (1.0 + (stock.changePercent / 100.0))
 
             val ema9 = tech.ema9
             val ema21 = tech.ema21
@@ -64,13 +64,13 @@ object AdvancedMarketScannerEngine {
             val bullCount = listOf(isEmaBull, priceAboveVwap, volumeExpansion, orbBull, (rsi != null && rsi in 55.0..78.0), (macdHist != null && macdHist > 0)).count { it }
             val bearCount = listOf(isEmaBear, priceBelowVwap, volumeExpansion, orbBear, (rsi != null && rsi in 22.0..45.0), (macdHist != null && macdHist < 0)).count { it }
 
-            val bias = when {
+            val technicalBias = when {
                 bullCount >= 3 && bullCount > bearCount -> SetupBias.BULLISH
                 bearCount >= 3 && bearCount > bullCount -> SetupBias.BEARISH
                 else -> SetupBias.WAIT
             }
 
-            if (bias == SetupBias.WAIT) continue
+            if (technicalBias == SetupBias.WAIT) continue
 
             val confScore = (listOf(
                 if (isEmaBull || isEmaBear) 20 else 5,
@@ -82,6 +82,36 @@ object AdvancedMarketScannerEngine {
             ).sum()).coerceIn(0, 100)
 
             if (confScore < 55) continue
+
+            val dataValidation = MarketSessionEngine.validateIntradayData(
+                dataStatus = stock.dataStatus,
+                dataTimestampEpochMs = stock.lastUpdatedEpochMs,
+                nowEpochMs = nowEpochMs
+            )
+
+            if (!dataValidation.isValid) {
+                val blockReason = dataValidation.failureReasonEn ?: "LIVE DATA UNAVAILABLE"
+                results += ScannerSetupResult(
+                    symbol = stock.symbol,
+                    stockName = stock.name,
+                    mode = ScannerMode.INTRADAY,
+                    timeframe = timeframe,
+                    bias = SetupBias.WAIT,
+                    confirmationScore = 0,
+                    entryZone = "WAIT ($blockReason)",
+                    stopLoss = "—",
+                    target1 = "—",
+                    target2 = "—",
+                    riskRewardRatio = 0.0,
+                    supportingIndicators = listOf("Blocked: $blockReason — Intraday LIVE feed (≤15 min) required"),
+                    volumeBreadthEvidence = listOf("Technical candidate suppressed due to $blockReason"),
+                    invalidationCondition = "Requires fresh LIVE quote (≤15 min) before actionable entry",
+                    dataFreshness = stock.dataStatus,
+                    sourceTimestampEpochMs = stock.lastUpdatedEpochMs,
+                    patternDetected = "Blocked ($blockReason)"
+                )
+                continue
+            }
 
             val supporting = mutableListOf<String>()
             if (isEmaBull) supporting += "EMA 9 > EMA 21" else if (isEmaBear) supporting += "EMA 9 < EMA 21"
@@ -100,9 +130,9 @@ object AdvancedMarketScannerEngine {
                 else -> "Trend Continuation Setup"
             }
 
-            val sl = if (bias == SetupBias.BULLISH) currentPrice * 0.993 else currentPrice * 1.007
-            val t1 = if (bias == SetupBias.BULLISH) currentPrice * 1.012 else currentPrice * 0.988
-            val t2 = if (bias == SetupBias.BULLISH) currentPrice * 1.025 else currentPrice * 0.975
+            val sl = if (technicalBias == SetupBias.BULLISH) currentPrice * 0.993 else currentPrice * 1.007
+            val t1 = if (technicalBias == SetupBias.BULLISH) currentPrice * 1.012 else currentPrice * 0.988
+            val t2 = if (technicalBias == SetupBias.BULLISH) currentPrice * 1.025 else currentPrice * 0.975
             val rr = abs(t1 - currentPrice) / abs(currentPrice - sl).coerceAtLeast(0.01)
 
             results += ScannerSetupResult(
@@ -110,7 +140,7 @@ object AdvancedMarketScannerEngine {
                 stockName = stock.name,
                 mode = ScannerMode.INTRADAY,
                 timeframe = timeframe,
-                bias = bias,
+                bias = technicalBias,
                 confirmationScore = confScore,
                 entryZone = String.format(java.util.Locale.US, "₹%.2f - ₹%.2f", currentPrice * 0.998, currentPrice * 1.002),
                 stopLoss = String.format(java.util.Locale.US, "₹%.2f", sl),
@@ -119,7 +149,7 @@ object AdvancedMarketScannerEngine {
                 riskRewardRatio = if (rr.isNaN() || rr.isInfinite()) 1.5 else rr,
                 supportingIndicators = supporting,
                 volumeBreadthEvidence = volumeEvidence,
-                invalidationCondition = if (bias == SetupBias.BULLISH) "Price breaks below VWAP & EMA 9" else "Price reclaims VWAP & EMA 9",
+                invalidationCondition = if (technicalBias == SetupBias.BULLISH) "Price breaks below VWAP & EMA 9" else "Price reclaims VWAP & EMA 9",
                 dataFreshness = stock.dataStatus,
                 sourceTimestampEpochMs = stock.lastUpdatedEpochMs,
                 patternDetected = pattern
@@ -129,28 +159,29 @@ object AdvancedMarketScannerEngine {
     }
 
     fun scanSwing(
-        stocks: List<StockQuote>
+        stocks: List<StockQuote>,
+        nowEpochMs: Long = System.currentTimeMillis()
     ): List<ScannerSetupResult> {
         val results = mutableListOf<ScannerSetupResult>()
         for (stock in stocks) {
             val tech = stock.technicals
             val currentPrice = stock.price
+            if (currentPrice <= 0.0) continue
             val ema20 = tech.ema20 ?: tech.ema9
             val ema50 = tech.ema50 ?: tech.ema21
-            val ema200 = tech.ema200
             val rsi = tech.rsi14
             val macdHist = tech.macdHistogram
 
             val trendAlignedBull = ema20 != null && ema50 != null && currentPrice > ema20 && ema20 >= ema50
             val trendAlignedBear = ema20 != null && ema50 != null && currentPrice < ema20 && ema20 <= ema50
 
-            val bias = when {
+            val technicalBias = when {
                 trendAlignedBull -> SetupBias.BULLISH
                 trendAlignedBear -> SetupBias.BEARISH
                 else -> SetupBias.WAIT
             }
 
-            if (bias == SetupBias.WAIT) continue
+            if (technicalBias == SetupBias.WAIT) continue
 
             val confScore = (listOf(
                 if (trendAlignedBull || trendAlignedBear) 35 else 10,
@@ -161,25 +192,62 @@ object AdvancedMarketScannerEngine {
 
             if (confScore < 60) continue
 
+            val swingValidation = MarketSessionEngine.validateSwingData(
+                dataStatus = stock.dataStatus,
+                dataTimestampEpochMs = stock.lastUpdatedEpochMs,
+                nowEpochMs = nowEpochMs
+            )
+
+            if (!swingValidation.isValid) {
+                val blockReason = swingValidation.failureReasonEn ?: "DATA UNAVAILABLE"
+                results += ScannerSetupResult(
+                    symbol = stock.symbol,
+                    stockName = stock.name,
+                    mode = ScannerMode.SWING,
+                    timeframe = "EOD / SWING",
+                    bias = SetupBias.WAIT,
+                    confirmationScore = 0,
+                    entryZone = "WAIT ($blockReason)",
+                    stopLoss = "—",
+                    target1 = "—",
+                    target2 = "—",
+                    riskRewardRatio = 0.0,
+                    supportingIndicators = listOf("Swing blocked: $blockReason — requires verified LIVE or EOD close (≤96h)"),
+                    volumeBreadthEvidence = listOf("Delayed/historical/stale data cannot trigger Swing BUY/SELL"),
+                    invalidationCondition = "Requires verified LIVE or EOD closing quote (≤96h)",
+                    dataFreshness = stock.dataStatus,
+                    sourceTimestampEpochMs = stock.lastUpdatedEpochMs,
+                    patternDetected = "Blocked ($blockReason)"
+                )
+                continue
+            }
+
             val supporting = mutableListOf<String>()
+            if (swingValidation.isEodSwing) {
+                supporting += "EOD/SWING Analysis (verified closing data, not live tick)"
+            }
             if (ema20 != null && ema50 != null) supporting += "EMA 20/50 Trend Alignment"
             if (rsi != null) supporting += "RSI(14): ${String.format(java.util.Locale.US, "%.1f", rsi)}"
             if (macdHist != null) supporting += "MACD Histogram: ${String.format(java.util.Locale.US, "%.2f", macdHist)}"
 
-            val volEvidence = listOf("Volume Expansion & Accumulation")
-            val pattern = if (bias == SetupBias.BULLISH) "Daily Resistance Breakout & Pullback" else "Support Breakdown & Continuation"
+            val volEvidence = if (swingValidation.isEodSwing) {
+                listOf("EOD / SWING verified close", "Volume Expansion & Accumulation")
+            } else {
+                listOf("Volume Expansion & Accumulation")
+            }
+            val pattern = if (technicalBias == SetupBias.BULLISH) "Daily Resistance Breakout & Pullback" else "Support Breakdown & Continuation"
 
-            val sl = if (bias == SetupBias.BULLISH) currentPrice * 0.975 else currentPrice * 1.025
-            val t1 = if (bias == SetupBias.BULLISH) currentPrice * 1.05 else currentPrice * 0.95
-            val t2 = if (bias == SetupBias.BULLISH) currentPrice * 1.09 else currentPrice * 0.91
+            val sl = if (technicalBias == SetupBias.BULLISH) currentPrice * 0.975 else currentPrice * 1.025
+            val t1 = if (technicalBias == SetupBias.BULLISH) currentPrice * 1.05 else currentPrice * 0.95
+            val t2 = if (technicalBias == SetupBias.BULLISH) currentPrice * 1.09 else currentPrice * 0.91
             val rr = abs(t1 - currentPrice) / abs(currentPrice - sl).coerceAtLeast(0.01)
 
             results += ScannerSetupResult(
                 symbol = stock.symbol,
                 stockName = stock.name,
                 mode = ScannerMode.SWING,
-                timeframe = "Daily / Weekly",
-                bias = bias,
+                timeframe = if (swingValidation.isEodSwing) "EOD / SWING (Daily/Weekly)" else "LIVE / SWING (Daily/Weekly)",
+                bias = technicalBias,
                 confirmationScore = confScore,
                 entryZone = String.format(java.util.Locale.US, "₹%.2f - ₹%.2f", currentPrice * 0.99, currentPrice * 1.01),
                 stopLoss = String.format(java.util.Locale.US, "₹%.2f", sl),
@@ -188,7 +256,7 @@ object AdvancedMarketScannerEngine {
                 riskRewardRatio = if (rr.isNaN() || rr.isInfinite()) 2.0 else rr,
                 supportingIndicators = supporting,
                 volumeBreadthEvidence = volEvidence,
-                invalidationCondition = if (bias == SetupBias.BULLISH) "Close below EMA 50" else "Close above EMA 50",
+                invalidationCondition = if (technicalBias == SetupBias.BULLISH) "Close below EMA 50" else "Close above EMA 50",
                 dataFreshness = stock.dataStatus,
                 sourceTimestampEpochMs = stock.lastUpdatedEpochMs,
                 patternDetected = pattern

@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -94,7 +95,9 @@ import com.example.data.remote.iifl.DataStoreIiflBackendSettingsStore
 import com.example.data.remote.iifl.IiflReadOnlyMarketDataProvider
 import com.example.data.remote.iifl.IiflReadOnlyRepository
 import com.example.domain.model.AppLanguage
+import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.IndexListCategory
+import com.example.domain.model.IntradayTipSignal
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.performGoogleSignOut
 import com.example.ui.screens.BreadthAndSectorsScreen
@@ -282,7 +285,7 @@ private val terminalTabs = listOf(
 
 private sealed interface TerminalOverlay {
     data class IndexConstituents(val category: IndexListCategory) : TerminalOverlay
-    data class StockAnalysis(val symbol: String) : TerminalOverlay
+    data class StockAnalysis(val symbol: String, val tipSignal: IntradayTipSignal? = null) : TerminalOverlay
     data class MarketDecision(val initialSubTab: Int = 0) : TerminalOverlay
     data object FiiDiiIntel : TerminalOverlay
     data object CommandCenter : TerminalOverlay
@@ -382,13 +385,30 @@ private fun IndiaUsWatchTerminalHost(
 
     fun pushOverlay(overlay: TerminalOverlay) {
         if (overlay is TerminalOverlay.StockAnalysis) {
-            viewModel.loadStockDeepAnalysis(overlay.symbol)
+            val tip = overlay.tipSignal
+            viewModel.setActiveChartTip(tip)
+            if (tip != null) {
+                val tipTf = when {
+                    tip.timeframe.startsWith("1m") -> ChartTimeframe.M1
+                    tip.timeframe.startsWith("3m") -> ChartTimeframe.M3
+                    tip.timeframe.startsWith("5m") -> ChartTimeframe.M5
+                    tip.timeframe.startsWith("15m") -> ChartTimeframe.M15
+                    else -> uiState.selectedTipsTimeframe
+                }
+                viewModel.loadStockDeepAnalysis(overlay.symbol, tipTf)
+            } else {
+                viewModel.loadStockDeepAnalysis(overlay.symbol)
+            }
         }
         overlayStack = overlayStack + overlay
     }
 
     fun popOverlay() {
         if (overlayStack.isNotEmpty()) {
+            val popped = overlayStack.last()
+            if (popped is TerminalOverlay.StockAnalysis) {
+                viewModel.setActiveChartTip(null)
+            }
             overlayStack = overlayStack.dropLast(1)
         }
     }
@@ -623,6 +643,7 @@ private fun IndiaUsWatchTerminalHost(
                                         )
                                     },
                                     savedPriceLevels = activeChartPriceLevels,
+                                    activeTipSignal = activeOverlay.tipSignal ?: uiState.activeChartTipSignal,
                                     onAddChartPriceLevel = { price ->
                                         viewModel.addChartPriceLevel(activeOverlay.symbol, price)
                                     },
@@ -726,12 +747,19 @@ private fun IndiaUsWatchTerminalHost(
                                     analytics = liveTradeHistoryAnalytics,
                                     initialTab = activeOverlay.initialTab,
                                     onBack = ::popOverlay,
-                                    onRefresh = { viewModel.refreshMarketData(context) },
+                                    onRefresh = {
+                                        viewModel.refreshMarketData(context)
+                                        viewModel.refreshIntradayTipsCharts(context, force = true)
+                                    },
                                     onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
                                     onTrackTipLive = viewModel::trackTipInLiveMonitor,
                                     onCloseLiveTrade = { trade -> viewModel.closeLiveMonitoredTrade(trade) },
                                     onDeleteLiveTrade = viewModel::deleteLiveMonitoredTrade,
-                                    onRefreshActiveTrades = { viewModel.refreshActiveMonitoredTrades(context, force = true) }
+                                    onRefreshActiveTrades = { viewModel.refreshActiveMonitoredTrades(context, force = true) },
+                                    onSelectTimeframe = { tf -> viewModel.selectTipsTimeframe(tf, context) },
+                                    onToggleAlerts = viewModel::toggleIntradaySignalAlerts,
+                                    onEnsureTipsChartsLoaded = { viewModel.refreshIntradayTipsCharts(context, force = false) },
+                                    onOpenTipChart = { tip -> pushOverlay(TerminalOverlay.StockAnalysis(tip.symbol, tip)) }
                                 )
                             }
                         } else when (selectedTab) {
@@ -865,7 +893,7 @@ private fun IndiaUsWatchTerminalHost(
                                         displayName = name,
                                         category = cat,
                                         sector = sec,
-                                        currentPrice = cur,
+                                        currencySymbol = cur,
                                         notes = notes
                                     )
                                 },
@@ -882,12 +910,19 @@ private fun IndiaUsWatchTerminalHost(
                                 analytics = liveTradeHistoryAnalytics,
                                 initialTab = 0,
                                 onBack = { selectedTab = 0 },
-                                onRefresh = { viewModel.refreshMarketData(context) },
+                                onRefresh = {
+                                    viewModel.refreshMarketData(context)
+                                    viewModel.refreshIntradayTipsCharts(context, force = true)
+                                },
                                 onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
                                 onTrackTipLive = viewModel::trackTipInLiveMonitor,
                                 onCloseLiveTrade = { trade -> viewModel.closeLiveMonitoredTrade(trade) },
                                 onDeleteLiveTrade = viewModel::deleteLiveMonitoredTrade,
-                                onRefreshActiveTrades = { viewModel.refreshActiveMonitoredTrades(context, force = true) }
+                                onRefreshActiveTrades = { viewModel.refreshActiveMonitoredTrades(context, force = true) },
+                                onSelectTimeframe = { tf -> viewModel.selectTipsTimeframe(tf, context) },
+                                onToggleAlerts = viewModel::toggleIntradaySignalAlerts,
+                                onEnsureTipsChartsLoaded = { viewModel.refreshIntradayTipsCharts(context, force = false) },
+                                onOpenTipChart = { tip -> pushOverlay(TerminalOverlay.StockAnalysis(tip.symbol, tip)) }
                             )
 
                             else -> WatchlistAndSettingsScreen(

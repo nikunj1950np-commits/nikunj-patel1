@@ -656,8 +656,10 @@ class FreePublicMarketDataProvider(
                         .build()
 
                     httpClient.newCall(request).execute().use { response ->
-                        if ((response.code == 429 || response.code >= 500) && attempt < 2) {
-                            delay(450L * (attempt + 1))
+                        if ((response.code == 429 || response.code == 403 || response.code >= 500) && attempt < 2) {
+                            val retryAfterHeader = response.header("Retry-After")
+                            val backoffMs = parseRetryAfterHeader(retryAfterHeader) ?: (1000L * (attempt + 1) * (attempt + 1))
+                            delay(backoffMs)
                             return@use
                         }
                         if (!response.isSuccessful) return@withPermit null
@@ -668,10 +670,21 @@ class FreePublicMarketDataProvider(
                     if (attempt == 2) {
                         Log.w(TAG, "Chart fetch failed for $symbol: ${e.message}")
                     } else {
-                        delay(350L * (attempt + 1))
+                        delay(500L * (attempt + 1))
                     }
                 }
             }
+            null
+        }
+    }
+
+    private fun parseRetryAfterHeader(headerValue: String?): Long? {
+        if (headerValue.isNullOrBlank()) return null
+        return headerValue.toLongOrNull()?.let { it * 1000L } ?: try {
+            val fmt = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
+            val date = fmt.parse(headerValue)
+            if (date != null) (date.time - System.currentTimeMillis()).coerceAtLeast(0L) else null
+        } catch (_: Exception) {
             null
         }
     }

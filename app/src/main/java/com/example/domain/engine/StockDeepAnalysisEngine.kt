@@ -121,10 +121,19 @@ object StockDeepAnalysisEngine {
             ?: (currentPrice * 0.015)
         val riskUnit = (atr * 0.85).coerceAtLeast(currentPrice * 0.006)
 
-        val isBullishConfirmed = dataStatus != DataStatus.UNAVAILABLE &&
+        val isSwingTimeframe = timeframe in listOf(
+            ChartTimeframe.H1, ChartTimeframe.H4, ChartTimeframe.D1, ChartTimeframe.W1, ChartTimeframe.MO1
+        )
+        val dataValidation = if (isSwingTimeframe) {
+            MarketSessionEngine.validateSwingData(dataStatus, dataTimestampEpochMs, nowEpochMs)
+        } else {
+            MarketSessionEngine.validateIntradayData(dataStatus, dataTimestampEpochMs, nowEpochMs)
+        }
+
+        val isBullishConfirmed = dataValidation.isValid &&
             emaBull && rsiBull && macdBull && vwapBull && (isVolBreakout || brokeResistance || emaFreshBullCross)
 
-        val isBearishConfirmed = dataStatus != DataStatus.UNAVAILABLE &&
+        val isBearishConfirmed = dataValidation.isValid &&
             emaBear && rsiBear && macdBear && vwapBear && (isVolBreakout || brokeSupport || emaFreshBearCross)
 
         val recommendation: StockRecommendation
@@ -135,9 +144,26 @@ object StockDeepAnalysisEngine {
         var target2: Double? = null
         var rrText = "—"
         val setupExplanation: String
+        val eodSwingPrefix = if (dataValidation.isEodSwing) "EOD/SWING Analysis (${timeframe.label}) — " else ""
 
-        if (isBullishConfirmed) {
+        if (!dataValidation.isValid) {
+            recommendation = StockRecommendation.WAIT
+            val blockReason = dataValidation.failureReasonEn ?: dataStatus.labelEn
+            val scopeLabel = if (isSwingTimeframe) "Swing/Positional" else "Intraday"
+            val requirementNote = if (isSwingTimeframe) {
+                "requires verified LIVE or EOD close (≤96h)"
+            } else {
+                "requires fresh LIVE feed (≤15 min)"
+            }
+            conflicts += "$scopeLabel signal blocked ($blockReason): $requirementNote."
+            reasons += "Signal suppressed ($blockReason) — price $currencySymbol${fmt2(currentPrice)} is monitored between Support $currencySymbol${supports.firstOrNull()?.let { fmt2(it) } ?: "—"} and Resistance $currencySymbol${resistances.firstOrNull()?.let { fmt2(it) } ?: "—"}."
+            reasons += "WAIT until $requirementNote before acting on BUY/SELL levels."
+            setupExplanation = "$scopeLabel BUY/SELL blocked ($blockReason) on ${timeframe.label} timeframe. $requirementNote."
+        } else if (isBullishConfirmed) {
             recommendation = StockRecommendation.BUY_BULLISH
+            if (dataValidation.isEodSwing) {
+                reasons += "EOD/SWING Analysis (${timeframe.label}) — based on verified closing candle data, not live intraday ticks."
+            }
             if (emaFreshBullCross) reasons += "EMA 9 crossed above EMA 21 (${fmt2(ema9!!)} > ${fmt2(ema21!!)})."
             else reasons += "EMA 9 is above EMA 21 (${fmt2(ema9!!)} > ${fmt2(ema21!!)}), confirming uptrend."
             reasons += "RSI 14 is bullish at ${fmt1(rsi14!!)} (above 55 momentum threshold)."
@@ -154,9 +180,12 @@ object StockDeepAnalysisEngine {
             target1 = currentPrice + risk * 1.5
             target2 = currentPrice + risk * 2.5
             rrText = "1 : 2.0"
-            setupExplanation = "Bullish multi-indicator confluence on ${timeframe.label} timeframe. Verify live spread before execution; no guaranteed return."
+            setupExplanation = "${eodSwingPrefix}Bullish multi-indicator confluence on ${timeframe.label} timeframe. Verify live spread before execution; no guaranteed return."
         } else if (isBearishConfirmed) {
             recommendation = StockRecommendation.SELL_BEARISH
+            if (dataValidation.isEodSwing) {
+                reasons += "EOD/SWING Analysis (${timeframe.label}) — based on verified closing candle data, not live intraday ticks."
+            }
             if (emaFreshBearCross) reasons += "EMA 9 crossed below EMA 21 (${fmt2(ema9!!)} < ${fmt2(ema21!!)})."
             else reasons += "EMA 9 is below EMA 21 (${fmt2(ema9!!)} < ${fmt2(ema21!!)}), confirming downtrend."
             reasons += "RSI 14 shows bearish momentum at ${fmt1(rsi14!!)} (below 45)."
@@ -173,7 +202,7 @@ object StockDeepAnalysisEngine {
             target1 = currentPrice - risk * 1.5
             target2 = currentPrice - risk * 2.5
             rrText = "1 : 2.0"
-            setupExplanation = "Bearish multi-indicator confluence on ${timeframe.label} timeframe. Strict stop-loss discipline required."
+            setupExplanation = "${eodSwingPrefix}Bearish multi-indicator confluence on ${timeframe.label} timeframe. Strict stop-loss discipline required."
         } else {
             recommendation = StockRecommendation.WAIT
             if (ema9 == null || ema21 == null || rsi14 == null || macd == null) {
@@ -191,12 +220,16 @@ object StockDeepAnalysisEngine {
                 reasons += "Current price $currencySymbol${fmt2(currentPrice)} is between Support $currencySymbol${supports.firstOrNull()?.let { fmt2(it) } ?: "—"} and Resistance $currencySymbol${resistances.firstOrNull()?.let { fmt2(it) } ?: "—"}."
                 reasons += "WAIT until EMA 9/21, RSI 14, MACD, VWAP, and Volume align cleanly."
             }
-            setupExplanation = "Confirmation missing on ${timeframe.label} timeframe. WAIT is preferred over forcing a low-quality setup."
+            setupExplanation = "${eodSwingPrefix}Confirmation missing on ${timeframe.label} timeframe. WAIT is preferred over forcing a low-quality setup."
         }
 
         val rsVsSector = sectorPerfPct?.let { changePct - it }
         val rsVsBenchmark = benchmarkPerfPct?.let { changePct - it }
-        val sanitizedStatus = MarketSessionEngine.sanitizeStatusForSymbol(symbol, dataStatus, nowEpochMs)
+        val holdingPeriodLabel = if (dataValidation.isEodSwing) {
+            "EOD/SWING • ${timeframe.holdingPeriodEn}"
+        } else {
+            timeframe.holdingPeriodEn
+        }
 
         return StockDeepAnalysis(
             symbol = symbol,
@@ -249,11 +282,11 @@ object StockDeepAnalysisEngine {
             target1 = target1,
             target2 = target2,
             riskRewardRatio = rrText,
-            suggestedHoldingPeriod = timeframe.holdingPeriodEn,
+            suggestedHoldingPeriod = holdingPeriodLabel,
             setupExplanation = setupExplanation,
             signalTimestampEpochMs = nowEpochMs,
             dataTimestampEpochMs = dataTimestampEpochMs,
-            dataStatus = sanitizedStatus,
+            dataStatus = dataStatus,
             source = source,
             openPrice = openPrice,
             fiftyTwoWeekHigh = fiftyTwoWeekHigh,

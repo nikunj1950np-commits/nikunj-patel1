@@ -699,7 +699,7 @@ private fun AdvancedScannerSetupCard(
                     border = BorderStroke(1.dp, biasColor.copy(alpha = 0.7f))
                 ) {
                     Text(
-                        text = "POTENTIAL ${setup.bias.name}",
+                        text = if (setup.bias == SetupBias.WAIT) "WAIT • BLOCKED" else "POTENTIAL ${setup.bias.name}",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = biasColor,
@@ -727,34 +727,50 @@ private fun AdvancedScannerSetupCard(
                 color = SaffronAmber
             )
 
-            // Trade Levels Grid: Entry, SL, T1, T2, R:R
-            Surface(
-                color = SlateCard,
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+            // Trade Levels Grid: Entry, SL, T1, R:R (shown only for active BULLISH/BEARISH setups)
+            if (setup.bias == SetupBias.BULLISH || setup.bias == SetupBias.BEARISH) {
+                Surface(
+                    color = SlateCard,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column {
-                        Text("ENTRY ZONE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Text(setup.entryZone, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Text("ENTRY ZONE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(setup.entryZone, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        Column {
+                            Text("STOP LOSS", style = MaterialTheme.typography.labelSmall, color = BearishCrimson)
+                            Text(setup.stopLoss, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = BearishCrimson)
+                        }
+                        Column {
+                            Text("TARGET 1", style = MaterialTheme.typography.labelSmall, color = BullishEmerald)
+                            Text(setup.target1, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = BullishEmerald)
+                        }
+                        Column {
+                            Text("R : R", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
+                            Text(String.format(Locale.US, "1 : %.2f", setup.riskRewardRatio), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = TelemetryCyan)
+                        }
                     }
-                    Column {
-                        Text("STOP LOSS", style = MaterialTheme.typography.labelSmall, color = BearishCrimson)
-                        Text(setup.stopLoss, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = BearishCrimson)
-                    }
-                    Column {
-                        Text("TARGET 1", style = MaterialTheme.typography.labelSmall, color = BullishEmerald)
-                        Text(setup.target1, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = BullishEmerald)
-                    }
-                    Column {
-                        Text("R : R", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
-                        Text(String.format(Locale.US, "1 : %.2f", setup.riskRewardRatio), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = TelemetryCyan)
-                    }
+                }
+            } else {
+                Surface(
+                    color = SlateCard,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = setup.entryZone,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = SaffronAmber,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
                 }
             }
 

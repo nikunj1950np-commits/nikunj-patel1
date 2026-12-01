@@ -351,10 +351,153 @@ object MarketSessionEngine {
     }
 
     const val SIGNAL_MAX_STALENESS_MS = 15L * 60L * 1000L
+    const val SWING_MAX_STALENESS_MS = 96L * 60L * 60L * 1000L // 96h covers weekend + holiday EOD close
+
+    enum class DataFreshnessFailure(val reasonEn: String, val reasonHi: String) {
+        UNAVAILABLE("LIVE DATA UNAVAILABLE", "लाइव डेटा अनुपलब्ध"),
+        DELAYED("DELAYED DATA", "विलंबित डेटा"),
+        EOD("EOD DATA", "ईओडी डेटा"),
+        HISTORICAL("HISTORICAL DATA", "ऐतिहासिक डेटा"),
+        DEMO("DEMO DATA", "डेमो डेटा"),
+        MISSING_TIMESTAMP("MISSING TIMESTAMP", "टाइमस्टैम्प अनुपलब्ध"),
+        FUTURE_TIMESTAMP("FUTURE TIMESTAMP", "भविष्य का टाइमस्टैम्प अमान्य"),
+        STALE("STALE DATA (>15 min)", "पुराना डेटा (>15 मिनट)")
+    }
+
+    data class DataValidationResult(
+        val isValid: Boolean,
+        val effectiveStatus: DataStatus,
+        val isEodSwing: Boolean = false,
+        val failure: DataFreshnessFailure? = null,
+        val failureReasonEn: String? = null,
+        val failureReasonHi: String? = null
+    )
+
+    /**
+     * Unified Intraday Signal Data Validation Policy:
+     * - Strictly requires [DataStatus.LIVE]
+     * - Strictly requires non-missing timestamp (> 0)
+     * - Strictly rejects future timestamps (dataTimestampEpochMs > nowEpochMs)
+     * - Strictly requires data age <= [maxAgeMs] (default 15 minutes)
+     */
+    fun validateIntradayData(
+        dataStatus: DataStatus,
+        dataTimestampEpochMs: Long,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        maxAgeMs: Long = SIGNAL_MAX_STALENESS_MS
+    ): DataValidationResult {
+        if (dataStatus != DataStatus.LIVE) {
+            val failure = when (dataStatus) {
+                DataStatus.UNAVAILABLE -> DataFreshnessFailure.UNAVAILABLE
+                DataStatus.DELAYED -> DataFreshnessFailure.DELAYED
+                DataStatus.EOD -> DataFreshnessFailure.EOD
+                DataStatus.HISTORICAL -> DataFreshnessFailure.HISTORICAL
+                DataStatus.DEMO -> DataFreshnessFailure.DEMO
+                DataStatus.LIVE -> DataFreshnessFailure.UNAVAILABLE
+            }
+            return DataValidationResult(
+                isValid = false,
+                effectiveStatus = dataStatus,
+                failure = failure,
+                failureReasonEn = failure.reasonEn,
+                failureReasonHi = failure.reasonHi
+            )
+        }
+        if (dataTimestampEpochMs <= 0L) {
+            return DataValidationResult(
+                isValid = false,
+                effectiveStatus = dataStatus,
+                failure = DataFreshnessFailure.MISSING_TIMESTAMP,
+                failureReasonEn = DataFreshnessFailure.MISSING_TIMESTAMP.reasonEn,
+                failureReasonHi = DataFreshnessFailure.MISSING_TIMESTAMP.reasonHi
+            )
+        }
+        if (dataTimestampEpochMs > nowEpochMs) {
+            return DataValidationResult(
+                isValid = false,
+                effectiveStatus = dataStatus,
+                failure = DataFreshnessFailure.FUTURE_TIMESTAMP,
+                failureReasonEn = DataFreshnessFailure.FUTURE_TIMESTAMP.reasonEn,
+                failureReasonHi = DataFreshnessFailure.FUTURE_TIMESTAMP.reasonHi
+            )
+        }
+        if ((nowEpochMs - dataTimestampEpochMs) > maxAgeMs) {
+            return DataValidationResult(
+                isValid = false,
+                effectiveStatus = dataStatus,
+                failure = DataFreshnessFailure.STALE,
+                failureReasonEn = "STALE DATA (>15 min)",
+                failureReasonHi = "पुराना डेटा (>15 मिनट)"
+            )
+        }
+        return DataValidationResult(isValid = true, effectiveStatus = DataStatus.LIVE)
+    }
+
+    /**
+     * Unified Swing / Positional Data Validation Policy:
+     * - Accepts [DataStatus.LIVE] or verified [DataStatus.EOD] closing data within [maxAgeMs] (96h)
+     * - Rejects DELAYED, UNAVAILABLE, HISTORICAL, DEMO, missing timestamps (<= 0), and future timestamps (> now)
+     * - Marks EOD feeds with [DataValidationResult.isEodSwing] = true so callers explicitly label EOD/SWING analysis
+     */
+    fun validateSwingData(
+        dataStatus: DataStatus,
+        dataTimestampEpochMs: Long,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        maxAgeMs: Long = SWING_MAX_STALENESS_MS
+    ): DataValidationResult {
+        if (dataStatus != DataStatus.LIVE && dataStatus != DataStatus.EOD) {
+            val failure = when (dataStatus) {
+                DataStatus.UNAVAILABLE -> DataFreshnessFailure.UNAVAILABLE
+                DataStatus.DELAYED -> DataFreshnessFailure.DELAYED
+                DataStatus.HISTORICAL -> DataFreshnessFailure.HISTORICAL
+                DataStatus.DEMO -> DataFreshnessFailure.DEMO
+                else -> DataFreshnessFailure.UNAVAILABLE
+            }
+            return DataValidationResult(
+                isValid = false,
+                effectiveStatus = dataStatus,
+                failure = failure,
+                failureReasonEn = failure.reasonEn,
+                failureReasonHi = failure.reasonHi
+            )
+        }
+        if (dataTimestampEpochMs <= 0L) {
+            return DataValidationResult(
+                isValid = false,
+                effectiveStatus = dataStatus,
+                failure = DataFreshnessFailure.MISSING_TIMESTAMP,
+                failureReasonEn = DataFreshnessFailure.MISSING_TIMESTAMP.reasonEn,
+                failureReasonHi = DataFreshnessFailure.MISSING_TIMESTAMP.reasonHi
+            )
+        }
+        if (dataTimestampEpochMs > nowEpochMs) {
+            return DataValidationResult(
+                isValid = false,
+                effectiveStatus = dataStatus,
+                failure = DataFreshnessFailure.FUTURE_TIMESTAMP,
+                failureReasonEn = DataFreshnessFailure.FUTURE_TIMESTAMP.reasonEn,
+                failureReasonHi = DataFreshnessFailure.FUTURE_TIMESTAMP.reasonHi
+            )
+        }
+        if ((nowEpochMs - dataTimestampEpochMs) > maxAgeMs) {
+            return DataValidationResult(
+                isValid = false,
+                effectiveStatus = dataStatus,
+                failure = DataFreshnessFailure.STALE,
+                failureReasonEn = "STALE DATA (>96h swing limit)",
+                failureReasonHi = "पुराना डेटा (>96 घंटे स्विंग सीमा)"
+            )
+        }
+        return DataValidationResult(
+            isValid = true,
+            effectiveStatus = dataStatus,
+            isEodSwing = (dataStatus == DataStatus.EOD)
+        )
+    }
 
     /**
      * Strict trade-signal freshness gate: never confirm actionable BUY/SELL signals on
-     * non-LIVE, zero-timestamp, or stale (>15m) market quotes.
+     * non-LIVE, zero/missing-timestamp, future-timestamp, or stale (>15m) market quotes.
      */
     fun isDataFreshForSignal(
         dataStatus: DataStatus,
@@ -362,8 +505,7 @@ object MarketSessionEngine {
         nowEpochMs: Long = System.currentTimeMillis(),
         maxAgeMs: Long = SIGNAL_MAX_STALENESS_MS
     ): Boolean {
-        if (dataStatus != DataStatus.LIVE || dataTimestampEpochMs <= 0L) return false
-        return (nowEpochMs - dataTimestampEpochMs) <= maxAgeMs
+        return validateIntradayData(dataStatus, dataTimestampEpochMs, nowEpochMs, maxAgeMs).isValid
     }
 
     fun isIndianSymbol(symbol: String): Boolean {

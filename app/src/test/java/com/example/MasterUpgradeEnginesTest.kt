@@ -279,7 +279,7 @@ class MasterUpgradeEnginesTest {
             dayHigh = last.high * 1.005,
             dayLow = last.low,
             volume = 1_500_000L, // 3x volume breakout
-            dataStatus = DataStatus.DELAYED,
+            dataStatus = DataStatus.EOD,
             source = "Yahoo Finance (NSE)",
             dataTimestampEpochMs = System.currentTimeMillis(),
             allNews = emptyList()
@@ -292,6 +292,7 @@ class MasterUpgradeEnginesTest {
         assertNotNull(bullAnalysis.vwap)
         assertTrue(bullAnalysis.isVolumeBreakout)
         assertEquals(StockRecommendation.BUY_BULLISH, bullAnalysis.recommendation)
+        assertTrue(bullAnalysis.suggestedHoldingPeriod.startsWith("EOD/SWING"))
         assertTrue(bullAnalysis.reasons.size >= 3)
         assertTrue(bullAnalysis.deliveryDataNote.contains("DATA NOT AVAILABLE"))
 
@@ -307,7 +308,7 @@ class MasterUpgradeEnginesTest {
             dayHigh = overboughtBars.last().high,
             dayLow = overboughtBars.last().low,
             volume = 1_500_000L,
-            dataStatus = DataStatus.DELAYED,
+            dataStatus = DataStatus.EOD,
             source = "Yahoo Finance (NSE)",
             dataTimestampEpochMs = System.currentTimeMillis(),
             allNews = emptyList()
@@ -328,7 +329,7 @@ class MasterUpgradeEnginesTest {
             dayHigh = bearLast.high,
             dayLow = bearLast.low * 0.995,
             volume = 1_600_000L,
-            dataStatus = DataStatus.DELAYED,
+            dataStatus = DataStatus.LIVE,
             source = "Yahoo Finance (NSE)",
             dataTimestampEpochMs = System.currentTimeMillis(),
             allNews = emptyList()

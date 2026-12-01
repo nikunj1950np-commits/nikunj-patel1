@@ -844,13 +844,12 @@ object MarketDecisionEngine {
             else conflicts += "Option PCR Neutral (${fmt2(pcr)})"
         }
 
-        val isFreshLive = MarketSessionEngine.isDataFreshForSignal(status, dataTs, nowEpochMs)
+        val dataValidation = MarketSessionEngine.validateIntradayData(status, dataTs, nowEpochMs)
+        val isFreshLive = dataValidation.isValid
 
-        // Strict guard: NEVER emit active BUY CE/PE on delayed/stale/EOD/unavailable feeds
-        if (status != DataStatus.LIVE) {
-            conflicts += "Data status is ${status.labelEn} (not real-time LIVE tick feed)"
-        } else if (!isFreshLive) {
-            conflicts += "Data timestamp is stale (>15 min old) — waiting for fresh LIVE quote"
+        // Strict guard: NEVER emit active BUY CE/PE on delayed/stale/EOD/unavailable/invalid-timestamp feeds
+        if (!isFreshLive) {
+            conflicts += "${dataValidation.failureReasonEn ?: "LIVE DATA UNAVAILABLE"} — live BUY CE/PE blocked until fresh LIVE quote (≤15 min)"
         }
         if (!volConfirmed) {
             conflicts += "Volume / Breadth breakout confirmation missing"
@@ -938,15 +937,15 @@ object MarketDecisionEngine {
             else -> {
                 val waitReasonEn = buildString {
                     append("WAIT preferred: ")
-                    if (status != DataStatus.LIVE) {
-                        append("Current feed is ${status.labelEn} (live tick confirmation required for options). ")
+                    if (!isFreshLive) {
+                        append("${dataValidation.failureReasonEn ?: status.labelEn} (live tick confirmation required for options). ")
                     }
                     if (!emaBull && !emaBear) append("EMA trend flat. ")
                     if (!volConfirmed) append("Volume/breadth breakout unconfirmed. ")
                     if (conflicts.isEmpty()) append("Full trend + momentum + breakout confluence not yet met.")
                 }.trim()
-                val waitReasonHi = if (status != DataStatus.LIVE) {
-                    "WAIT: वर्तमान डेटा ${status.labelHi} है — ऑप्शन एंट्री के लिए लाइव कन्फर्मेशन और सभी इंडिकेटर का मिलान आवश्यक है।"
+                val waitReasonHi = if (!isFreshLive) {
+                    "WAIT: ${dataValidation.failureReasonHi ?: status.labelHi} — ऑप्शन एंट्री के लिए लाइव कन्फर्मेशन आवश्यक है।"
                 } else {
                     "WAIT: इंडिकेटर में स्पष्ट कन्फर्मेशन नहीं है या बाजार साइडवेज़ है।"
                 }
