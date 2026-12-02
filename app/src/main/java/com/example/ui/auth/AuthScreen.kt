@@ -167,16 +167,12 @@ fun onGoogleSignInClicked(
         onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
         return
     }
-    Log.d("Auth", "Preparing Google Sign-In with GetGoogleIdOption (serverClientId prefix: ${clientId.take(6)}...)")
+    Log.d("Auth", "Preparing Google Sign-In with GetSignInWithGoogleOption (serverClientId prefix: ${clientId.take(6)}...)")
 
-    val googleIdOption = GetGoogleIdOption.Builder()
-        .setServerClientId(clientId)
-        .setFilterByAuthorizedAccounts(false)
-        .setAutoSelectEnabled(false)
-        .build()
+    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
 
     val request = GetCredentialRequest.Builder()
-        .addCredentialOption(googleIdOption)
+        .addCredentialOption(signInOption)
         .build()
 
     scope.launch {
