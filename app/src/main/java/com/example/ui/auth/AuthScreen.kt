@@ -64,6 +64,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.R
 import com.example.data.firebase.isFirebaseConfigured
@@ -166,35 +167,47 @@ fun onGoogleSignInClicked(
         onAuthError("Google Sign-In configuration missing: default_web_client_id not found")
         return
     }
-    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
+    Log.d("Auth", "Preparing Google Sign-In with GetGoogleIdOption (serverClientId prefix: ${clientId.take(6)}...)")
+
+    val googleIdOption = GetGoogleIdOption.Builder()
+        .setServerClientId(clientId)
+        .setFilterByAuthorizedAccounts(false)
+        .setAutoSelectEnabled(false)
+        .build()
+
     val request = GetCredentialRequest.Builder()
-        .addCredentialOption(signInOption)
+        .addCredentialOption(googleIdOption)
         .build()
 
     scope.launch {
         try {
             val activityContext = context.findActivity() ?: context
-            val cred = credentialManager.getCredential(activityContext, request).credential
+            Log.d("Auth", "Launching CredentialManager.getCredential on activity/context: ${activityContext.javaClass.simpleName}")
+            val result = credentialManager.getCredential(activityContext, request)
+            val cred = result.credential
+            Log.d("Auth", "Credential obtained successfully. Type: ${cred.type}")
+
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                Log.d("Auth", "Google ID token retrieved successfully. Authenticating with Firebase...")
                 Firebase.auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                Log.d("Auth", "Firebase authentication successful.")
                 onAuthSuccess()
             } else {
+                Log.e("Auth", "Unexpected credential type returned: ${cred.type}")
                 onAuthError("Unexpected credential type returned.")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
+            Log.w("Auth", "GetCredentialCancellationException: User cancelled or dialog dismissed before/during selection. message=${e.message}", e)
             onAuthCancelled()
-            onAuthError(
-                "Google Sign-In was cancelled or dismissed. On Android Preview emulators without a Google account signed in, you can tap 'Continue to Live Terminal (Preview)' below."
-            )
         } catch (e: NoCredentialException) {
-            Log.w("Auth", "No Google account available on device: ${e.message}", e)
-            onAuthError(
-                "No Google account found on this device/preview. Sign in to Google in device settings, or tap 'Continue to Live Terminal (Preview)' below."
-            )
+            Log.w("Auth", "NoCredentialException: No Google accounts found on device. message=${e.message}", e)
+            onAuthCancelled()
+        } catch (e: GetCredentialException) {
+            Log.e("Auth", "GetCredentialException occurred: type=${e.javaClass.name}, errCode=${e.type}, message=${e.message}", e)
+            onAuthError("Google Sign-In error (${e.type}): ${e.localizedMessage ?: e.message}")
         } catch (e: Exception) {
-            Log.e("Auth", "Google Sign-In failed", e)
+            Log.e("Auth", "General Exception during Google Sign-In: type=${e.javaClass.name}, message=${e.message}", e)
             onAuthError(
                 (e.localizedMessage ?: "Sign in failed.") +
                     " You can also tap 'Continue to Live Terminal (Preview)' below to use live markets immediately."
