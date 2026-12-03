@@ -94,6 +94,8 @@ import com.example.data.local.MarketHistoryDatabase
 import com.example.data.remote.iifl.DataStoreIiflBackendSettingsStore
 import com.example.data.remote.iifl.IiflReadOnlyMarketDataProvider
 import com.example.data.remote.iifl.IiflReadOnlyRepository
+import com.example.data.remote.upstox.EncryptedUpstoxTokenStorage
+import com.example.data.remote.upstox.UpstoxV3MarketDataClient
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.IndexListCategory
@@ -333,13 +335,17 @@ private fun IndiaUsWatchTerminalHost(
                 val marketProvider = IiflReadOnlyMarketDataProvider(
                     iiflRepository = iiflRepo
                 )
+                val upstoxStorage = EncryptedUpstoxTokenStorage(app)
+                val upstoxClient = UpstoxV3MarketDataClient(tokenStorage = upstoxStorage)
                 MarketTerminalViewModel(
                     currentUserId = currentUserId,
                     cloudRepository = cloudRepo,
                     historyDao = historyDao,
                     marketProvider = marketProvider,
                     aiService = aiRepo,
-                    iiflRepository = iiflRepo
+                    iiflRepository = iiflRepo,
+                    upstoxTokenStorage = upstoxStorage,
+                    upstoxClient = upstoxClient
                 )
             }
         }
@@ -804,6 +810,9 @@ private fun IndiaUsWatchTerminalHost(
                                 onOpenGlobalSearch = {
                                     viewModel.searchGlobalStocks("")
                                     pushOverlay(TerminalOverlay.GlobalSearch)
+                                },
+                                onRefreshNiftySignal = {
+                                    viewModel.refreshNiftyOptionSignal(context)
                                 }
                             )
 
@@ -901,7 +910,10 @@ private fun IndiaUsWatchTerminalHost(
                                 iiflSettings = iiflSettings,
                                 onSaveIiflBackendConfig = viewModel::saveIiflBackendConfig,
                                 onTestIiflBackendConnection = viewModel::testIiflBackendConnection,
-                                onSyncIiflContractMaster = { viewModel.syncIiflInstrumentMaster() }
+                                onSyncIiflContractMaster = { viewModel.syncIiflInstrumentMaster() },
+                                onSaveUpstoxToken = viewModel::saveUpstoxAnalyticsToken,
+                                onClearUpstoxToken = viewModel::clearUpstoxAnalyticsToken,
+                                onReconnectUpstox = viewModel::reconnectUpstoxFeed
                             )
 
                             5 -> IntradayTipsAndLiveMonitorScreen(
@@ -967,7 +979,10 @@ private fun IndiaUsWatchTerminalHost(
                                 iiflSettings = iiflSettings,
                                 onSaveIiflBackendConfig = viewModel::saveIiflBackendConfig,
                                 onTestIiflBackendConnection = viewModel::testIiflBackendConnection,
-                                onSyncIiflContractMaster = { viewModel.syncIiflInstrumentMaster() }
+                                onSyncIiflContractMaster = { viewModel.syncIiflInstrumentMaster() },
+                                onSaveUpstoxToken = viewModel::saveUpstoxAnalyticsToken,
+                                onClearUpstoxToken = viewModel::clearUpstoxAnalyticsToken,
+                                onReconnectUpstox = viewModel::reconnectUpstoxFeed
                             )
                         }
                     }

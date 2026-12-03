@@ -47,6 +47,7 @@ import com.example.domain.engine.MarketAnalyticsEngine
 import com.example.domain.engine.MarketBiasAssessment
 import com.example.domain.engine.MarketDecisionEngine
 import com.example.domain.engine.MarketSessionEngine
+import com.example.domain.engine.NiftyOptionSignalEngine
 import com.example.domain.engine.OhlcvBar
 import com.example.domain.engine.OptionsAnalysisSummary
 import com.example.domain.engine.ScannerSetupResult
@@ -88,6 +89,7 @@ import com.example.domain.model.MarketUniverse
 import com.example.domain.model.NewsCountry
 import com.example.domain.model.NewsImpactAnalysis
 import com.example.domain.model.NewsSentiment
+import com.example.domain.model.NiftySignalResult
 import com.example.domain.model.NseSector
 import com.example.domain.model.OfficialNewsItem
 import com.example.domain.model.SectorMetrics
@@ -105,6 +107,11 @@ import com.example.domain.model.TradingJournalAnalytics
 import com.example.domain.model.TradingJournalItem
 import com.example.domain.model.UniverseDetailedBreadth
 import com.example.domain.model.WatchlistCategory
+import com.example.data.remote.upstox.InMemoryUpstoxTokenStorage
+import com.example.data.remote.upstox.UpstoxConnectionState
+import com.example.data.remote.upstox.UpstoxInstrumentMapping
+import com.example.data.remote.upstox.UpstoxTokenStorage
+import com.example.data.remote.upstox.UpstoxV3MarketDataClient
 import com.example.util.BreakingNewsNotifier
 import com.google.firebase.firestore.FirebaseFirestoreException
 import java.util.Calendar
@@ -144,6 +151,9 @@ data class TerminalUiState(
     val connectionStatus: ApiConnectionStatus = ApiConnectionStatus.SYNCING,
     val providerName: String = "Yahoo Finance Public NSE/BSE",
     val brokerAdapterConfigured: Boolean = false,
+    val upstoxTokenConfigured: Boolean = false,
+    val upstoxConnectionState: UpstoxConnectionState = UpstoxConnectionState.DISCONNECTED,
+    val upstoxLastTickMs: Long = 0L,
     val statusDetail: String = "Connecting to free NSE/BSE & official RSS feeds...",
     val lastSyncEpochMs: Long = 0L,
 
@@ -261,6 +271,9 @@ data class TerminalUiState(
     // Phase 3C: Advanced Macro Bias Assessment
     val marketBiasAssessment: MarketBiasAssessment? = null,
 
+    // NIFTY 50 Intraday CE/PE Signal Engine
+    val niftySignalResult: NiftySignalResult? = null,
+
     // Transient UI Banner / Snackbar feedback
     val userMessage: String? = null
 )
@@ -274,12 +287,15 @@ class MarketTerminalViewModel(
     private val newsService: OfficialNewsRssService = OfficialNewsRssService(),
     private val aiService: MarketAiRepository = PlaceholderMarketAiRepository(),
     private val brokerAdapter: ConfigurableBrokerAdapter = ConfigurableBrokerAdapter(),
-    private val iiflRepository: IiflReadOnlyRepository? = null
+    private val iiflRepository: IiflReadOnlyRepository? = null,
+    private val upstoxTokenStorage: UpstoxTokenStorage = InMemoryUpstoxTokenStorage(),
+    private val upstoxClient: UpstoxV3MarketDataClient = UpstoxV3MarketDataClient(tokenStorage = upstoxTokenStorage)
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
         TerminalUiState(
-            brokerAdapterConfigured = brokerAdapter.isConfigured() || (iiflRepository?.isBackendUrlValid() == true),
+            brokerAdapterConfigured = brokerAdapter.isConfigured() || (iiflRepository?.isBackendUrlValid() == true) || upstoxClient.isConfigured(),
+            upstoxTokenConfigured = upstoxTokenStorage.isTokenConfigured(),
             aiPlaceholderNotice = aiService.isPlaceholderMode,
             iiflTelemetry = iiflRepository?.telemetry?.value ?: IiflIntegrationTelemetry()
         )
@@ -516,7 +532,8 @@ class MarketTerminalViewModel(
 
     private data class CachedIntradayBars(
         val bars: List<OhlcvBar>,
-        val fetchedAtMs: Long
+        val fetchedAtMs: Long,
+        val dataStatus: DataStatus = DataStatus.DELAYED
     )
     private val intradayBarsCache = mutableMapOf<Pair<String, ChartTimeframe>, CachedIntradayBars>()
     private val tipsChartsMutex = Mutex()
@@ -536,12 +553,229 @@ class MarketTerminalViewModel(
     init {
         observeUserPreferences()
         observeIiflTelemetry()
+        observeUpstoxTicks()
         hydrateCachedRoomBreadth()
         searchGlobalStocks("")
         refreshAllData()
         startAutoRefreshLoop()
         startActiveTradeMonitorLoop()
         startIntradayReportScheduler()
+    }
+
+    private fun observeUpstoxTicks() {
+        viewModelScope.launch {
+            upstoxTokenStorage.isConfiguredFlow.collect { configured ->
+                _uiState.update { st ->
+                    st.copy(
+                        upstoxTokenConfigured = configured,
+                        brokerAdapterConfigured = brokerAdapter.isConfigured() || (iiflRepository?.isBackendUrlValid() == true) || configured
+                    )
+                }
+                if (configured) {
+                    upstoxClient.connect()
+                } else {
+                    upstoxClient.disconnect()
+                }
+            }
+        }
+        viewModelScope.launch {
+            upstoxClient.connectionState.collect { state ->
+                _uiState.update { it.copy(upstoxConnectionState = state) }
+            }
+        }
+        viewModelScope.launch {
+            upstoxClient.lastTickTimestampMs.collect { ts ->
+                _uiState.update { it.copy(upstoxLastTickMs = ts) }
+            }
+        }
+        viewModelScope.launch {
+            upstoxClient.latestTicks.collect { ticks ->
+                if (ticks.isEmpty()) return@collect
+                _uiState.update { st ->
+                    val updatedIndices = st.indices.toMutableMap()
+                    ticks[UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50]?.let { tick ->
+                        val existing = updatedIndices[UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_50]
+                        if (existing != null && tick.ltp > 0.0) {
+                            val change = tick.ltp - (existing.previousClose ?: tick.ltp)
+                            val pct = if (existing.previousClose != null && existing.previousClose > 0.0) {
+                                (change / existing.previousClose) * 100.0
+                            } else existing.changePercent
+                            updatedIndices[UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_50] = existing.copy(
+                                price = tick.ltp,
+                                change = change,
+                                changePercent = pct,
+                                dataStatus = DataStatus.LIVE,
+                                lastUpdatedEpochMs = tick.timestampEpochMs
+                            )
+                        }
+                    }
+                    ticks[UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_BANK]?.let { tick ->
+                        val existing = updatedIndices[UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_BANK]
+                        if (existing != null && tick.ltp > 0.0) {
+                            val change = tick.ltp - (existing.previousClose ?: tick.ltp)
+                            val pct = if (existing.previousClose != null && existing.previousClose > 0.0) {
+                                (change / existing.previousClose) * 100.0
+                            } else existing.changePercent
+                            updatedIndices[UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_BANK] = existing.copy(
+                                price = tick.ltp,
+                                change = change,
+                                changePercent = pct,
+                                dataStatus = DataStatus.LIVE,
+                                lastUpdatedEpochMs = tick.timestampEpochMs
+                            )
+                        }
+                    }
+                    val cached15m = intradayBarsCache["^NSEI" to ChartTimeframe.M15]
+                    val cached3m = intradayBarsCache["^NSEI" to ChartTimeframe.M3]
+                    val tickNowMs = System.currentTimeMillis()
+                    val isBarCacheFresh = cached15m != null && cached3m != null &&
+                        (tickNowMs - cached15m.fetchedAtMs) <= 3 * 60 * 1000L &&
+                        (tickNowMs - cached3m.fetchedAtMs) <= 3 * 60 * 1000L
+                    val updatedNifty = updatedIndices[UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_50]
+                    val signalResult = updatedNifty?.let { nQuote ->
+                        if (nQuote.price != null && nQuote.price > 0.0) {
+                            NiftyOptionSignalEngine.evaluateNiftySignal(
+                                cmp = nQuote.price,
+                                change = nQuote.change ?: 0.0,
+                                changePercent = nQuote.changePercent ?: 0.0,
+                                bars15m = cached15m?.bars ?: emptyList(),
+                                bars3m = cached3m?.bars ?: emptyList(),
+                                dataStatus = nQuote.dataStatus,
+                                lastUpdatedEpochMs = nQuote.lastUpdatedEpochMs,
+                                dataSource = "Upstox V3 Market Feed (Live WebSocket)",
+                                nowEpochMs = tickNowMs,
+                                bars15mDataStatus = cached15m?.dataStatus ?: DataStatus.UNAVAILABLE,
+                                bars3mDataStatus = cached3m?.dataStatus ?: DataStatus.UNAVAILABLE,
+                                isFromCache = !isBarCacheFresh,
+                                previousSignal = st.niftySignalResult
+                            )
+                        } else null
+                    }
+                    st.copy(
+                        indices = updatedIndices,
+                        niftySignalResult = signalResult ?: st.niftySignalResult
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveUpstoxAnalyticsToken(token: String) {
+        val wasConfigured = upstoxTokenStorage.isTokenConfigured()
+        if (token.isBlank()) {
+            _uiState.update { it.copy(userMessage = "Enter a valid Upstox Analytics Token.") }
+            return
+        }
+        val ok = upstoxTokenStorage.saveAnalyticsToken(token)
+        if (ok) {
+            upstoxClient.reconnect()
+            _uiState.update {
+                it.copy(
+                    userMessage = if (wasConfigured) {
+                        "Upstox Analytics Token replaced securely in KeyStore. Reconnecting feed..."
+                    } else {
+                        "Upstox Analytics Token saved securely in KeyStore. Connecting feed..."
+                    }
+                )
+            }
+        } else {
+            upstoxClient.disconnect()
+            _uiState.update {
+                it.copy(userMessage = "Could not store token securely. Check format and KeyStore availability.")
+            }
+        }
+    }
+
+    fun clearUpstoxAnalyticsToken() {
+        upstoxTokenStorage.clearAnalyticsToken()
+        upstoxClient.disconnect()
+        _uiState.update {
+            it.copy(
+                upstoxLastTickMs = 0L,
+                userMessage = "Upstox Analytics Token cleared from secure storage."
+            )
+        }
+    }
+
+    fun reconnectUpstoxFeed() {
+        upstoxClient.reconnect()
+    }
+
+    fun refreshNiftyOptionSignal(context: Context? = null) {
+        viewModelScope.launch {
+            try {
+                evaluateNiftyOptionSignal(context)
+            } catch (e: Exception) {
+                Log.w(TAG, "Manual Nifty option signal refresh failed: ${e.message}")
+            }
+        }
+    }
+
+    private suspend fun evaluateNiftyOptionSignal(context: Context? = null) {
+        val st = _uiState.value
+        val niftyQuote = st.indices[UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_50]
+            ?: st.indices["^NSEI"]
+            ?: return
+        val cmp = niftyQuote.price ?: return
+        if (cmp <= 0.0) return
+
+        val nowMs = System.currentTimeMillis()
+
+        val prev15m = intradayBarsCache["^NSEI" to ChartTimeframe.M15]
+        var bars15m = prev15m?.bars
+        var status15m = prev15m?.dataStatus ?: DataStatus.UNAVAILABLE
+        var fetchedFresh15m = false
+        if (bars15m.isNullOrEmpty() || (nowMs - (prev15m?.fetchedAtMs ?: 0L)) > 3 * 60 * 1000L) {
+            val fetched15m = marketProvider.fetchStockTimeframeBars("^NSEI", ChartTimeframe.M15)
+            if (fetched15m != null && fetched15m.bars.isNotEmpty()) {
+                bars15m = fetched15m.bars
+                status15m = fetched15m.dataStatus
+                fetchedFresh15m = true
+                intradayBarsCache["^NSEI" to ChartTimeframe.M15] = CachedIntradayBars(bars15m, nowMs, status15m)
+            }
+        }
+
+        val prev3m = intradayBarsCache["^NSEI" to ChartTimeframe.M3]
+        var bars3m = prev3m?.bars
+        var status3m = prev3m?.dataStatus ?: DataStatus.UNAVAILABLE
+        var fetchedFresh3m = false
+        if (bars3m.isNullOrEmpty() || (nowMs - (prev3m?.fetchedAtMs ?: 0L)) > 60 * 1000L) {
+            val fetched3m = marketProvider.fetchStockTimeframeBars("^NSEI", ChartTimeframe.M3)
+            if (fetched3m != null && fetched3m.bars.isNotEmpty()) {
+                bars3m = fetched3m.bars
+                status3m = fetched3m.dataStatus
+                fetchedFresh3m = true
+                intradayBarsCache["^NSEI" to ChartTimeframe.M3] = CachedIntradayBars(bars3m, nowMs, status3m)
+            }
+        }
+
+        val safeBars15m = bars15m ?: emptyList()
+        val safeBars3m = bars3m ?: emptyList()
+        val isStaleCache = (!fetchedFresh15m && (nowMs - (prev15m?.fetchedAtMs ?: 0L)) > 3 * 60 * 1000L) ||
+            (!fetchedFresh3m && (nowMs - (prev3m?.fetchedAtMs ?: 0L)) > 3 * 60 * 1000L)
+
+        val signalResult = NiftyOptionSignalEngine.evaluateNiftySignal(
+            cmp = cmp,
+            change = niftyQuote.change ?: 0.0,
+            changePercent = niftyQuote.changePercent ?: 0.0,
+            bars15m = safeBars15m,
+            bars3m = safeBars3m,
+            dataStatus = niftyQuote.dataStatus,
+            lastUpdatedEpochMs = niftyQuote.lastUpdatedEpochMs,
+            dataSource = niftyQuote.source,
+            nowEpochMs = nowMs,
+            bars15mDataStatus = status15m,
+            bars3mDataStatus = status3m,
+            isFromCache = isStaleCache,
+            previousSignal = st.niftySignalResult
+        )
+
+        _uiState.update { it.copy(niftySignalResult = signalResult) }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        upstoxClient.disconnect()
     }
 
     private fun observeIiflTelemetry() {
@@ -1522,6 +1756,11 @@ class MarketTerminalViewModel(
                 } else {
                     resetMarketRetryBackoff()
                 }
+                try {
+                    evaluateNiftyOptionSignal(context)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Nifty option signal evaluation skipped: ${e.message}")
+                }
     }
 
     private suspend fun persistHistoricalSnapshots(
@@ -2156,15 +2395,15 @@ class MarketTerminalViewModel(
                             sem.withPermit {
                                 val parsed = marketProvider.fetchStockTimeframeBars(sym, tf)
                                 if (parsed != null && parsed.bars.isNotEmpty()) {
-                                    sym to parsed.bars
+                                    Triple(sym, parsed.bars, parsed.dataStatus)
                                 } else null
                             }
                         }
                     }.awaitAll().filterNotNull()
                 }
                 val doneMs = System.currentTimeMillis()
-                fetchedPairs.forEach { (sym, bars) ->
-                    intradayBarsCache[sym to tf] = CachedIntradayBars(bars, doneMs)
+                fetchedPairs.forEach { (sym, bars, status) ->
+                    intradayBarsCache[sym to tf] = CachedIntradayBars(bars, doneMs, status)
                 }
                 _uiState.update { it.copy(isLoadingTipsCharts = false) }
                 recomputeIntradayTipsFromCache(context)

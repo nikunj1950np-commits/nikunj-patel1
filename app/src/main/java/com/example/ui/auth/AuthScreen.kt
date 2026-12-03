@@ -80,6 +80,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CoroutineScope
@@ -202,6 +203,9 @@ fun onGoogleSignInClicked(
         } catch (e: GetCredentialException) {
             Log.e("Auth", "GetCredentialException occurred: type=${e.javaClass.name}, errCode=${e.type}, message=${e.message}", e)
             onAuthError("Google Sign-In error (${e.type}): ${e.localizedMessage ?: e.message}")
+        } catch (e: FirebaseAuthException) {
+            Log.e("Auth", "FirebaseAuthException during Firebase exchange: errorCode=${e.errorCode}, message=${e.message}", e)
+            onAuthError("Firebase sign-in failed (${e.errorCode}): ${e.localizedMessage ?: "Authentication failed"}. Tap 'Continue to Live Terminal (Preview)' below.")
         } catch (e: Exception) {
             Log.e("Auth", "General Exception during Google Sign-In: type=${e.javaClass.name}, message=${e.message}", e)
             onAuthError(

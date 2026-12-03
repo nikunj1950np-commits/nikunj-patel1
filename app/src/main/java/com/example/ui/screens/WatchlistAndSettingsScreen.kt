@@ -29,6 +29,11 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import com.example.data.remote.upstox.UpstoxConnectionState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,6 +52,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -121,7 +127,10 @@ fun WatchlistAndSettingsScreen(
     iiflSettings: IiflBackendSettings = IiflBackendSettings(),
     onSaveIiflBackendConfig: (String, Boolean) -> Unit = { _, _ -> },
     onTestIiflBackendConnection: (String?) -> Unit = {},
-    onSyncIiflContractMaster: () -> Unit = {}
+    onSyncIiflContractMaster: () -> Unit = {},
+    onSaveUpstoxToken: (String) -> Unit = {},
+    onClearUpstoxToken: () -> Unit = {},
+    onReconnectUpstox: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -921,6 +930,159 @@ fun WatchlistAndSettingsScreen(
                                     .testTag("iifl_sync_contracts_btn")
                             ) {
                                 Text("Sync NSEEQ Contract Master (Read-Only)", color = MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        color = SlateCard,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, if (state.upstoxTokenConfigured) BullishEmerald.copy(alpha = 0.45f) else HairlineBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("upstox_v3_config_card")
+                    ) {
+                        var upstoxTokenInput by remember { mutableStateOf("") }
+                        var showTokenText by remember { mutableStateOf(false) }
+
+                        DisposableEffect(Unit) {
+                            onDispose {
+                                upstoxTokenInput = ""
+                                showTokenText = false
+                            }
+                        }
+
+                        val upstoxAccent = when (state.upstoxConnectionState) {
+                            UpstoxConnectionState.CONNECTED -> BullishEmerald
+                            UpstoxConnectionState.CONNECTING, UpstoxConnectionState.AUTHENTICATING -> SaffronAmber
+                            UpstoxConnectionState.ERROR -> BearishCrimson
+                            UpstoxConnectionState.MARKET_CLOSED -> MaterialTheme.colorScheme.onSurfaceVariant
+                            UpstoxConnectionState.DISCONNECTED -> if (state.upstoxTokenConfigured) SaffronAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Upstox V3 Market Feed",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TelemetryCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = if (state.upstoxTokenConfigured) state.upstoxConnectionState.name else "NOT CONFIGURED",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = upstoxAccent,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.testTag("upstox_status_badge")
+                                )
+                            }
+                            Text(
+                                text = "Hardware-backed Android KeyStore AES-256-GCM secure storage. Zero tokens compiled into APK, BuildConfig, or logs. Used strictly for read-only V3 WebSocket ticks (NIFTY 50 & NIFTY BANK).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Storage Status: ${if (state.upstoxTokenConfigured) "Encrypted KeyStore Active" else "No Token Stored"} • Last Broker Tick: ${formatEpochTimestamp(state.upstoxLastTickMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.testTag("upstox_last_tick_label")
+                            )
+
+                            OutlinedTextField(
+                                value = upstoxTokenInput,
+                                onValueChange = { upstoxTokenInput = it },
+                                label = { Text("Upstox Analytics Token") },
+                                placeholder = {
+                                    Text(
+                                        if (state.upstoxTokenConfigured) "•••••••••••••••• (Enter new token to replace)"
+                                        else "Paste Analytics Token here"
+                                    )
+                                },
+                                singleLine = true,
+                                visualTransformation = if (showTokenText) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { showTokenText = !showTokenText },
+                                        modifier = Modifier.testTag("upstox_toggle_visibility_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (showTokenText) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (showTokenText) "Hide Token" else "Show Token",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("upstox_token_input")
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        if (upstoxTokenInput.isNotBlank()) {
+                                            onSaveUpstoxToken(upstoxTokenInput)
+                                            upstoxTokenInput = ""
+                                            showTokenText = false
+                                        }
+                                    },
+                                    enabled = upstoxTokenInput.isNotBlank(),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = TelemetryCyan,
+                                        contentColor = ObsidianCanvas
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("upstox_save_token_btn")
+                                ) {
+                                    Text(
+                                        text = if (state.upstoxTokenConfigured) "Replace Token" else "Save Token",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        onClearUpstoxToken()
+                                        upstoxTokenInput = ""
+                                        showTokenText = false
+                                    },
+                                    enabled = state.upstoxTokenConfigured,
+                                    border = BorderStroke(1.dp, BearishCrimson.copy(alpha = 0.6f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BearishCrimson),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("upstox_clear_token_btn")
+                                ) {
+                                    Text("Clear Token")
+                                }
+                            }
+
+                            if (state.upstoxTokenConfigured && state.upstoxConnectionState != UpstoxConnectionState.CONNECTED) {
+                                OutlinedButton(
+                                    onClick = onReconnectUpstox,
+                                    border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.6f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TelemetryCyan),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("upstox_reconnect_btn")
+                                ) {
+                                    Text("Reconnect Upstox Live Feed")
+                                }
                             }
                         }
                     }
