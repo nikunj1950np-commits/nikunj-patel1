@@ -134,7 +134,7 @@ object MarketProviderRegistry {
     fun activeBrokerReadinessSummary(): String {
         val configured = brokerAdapters.filter { it.isConfigured() }
         return if (configured.isEmpty()) {
-            "Public NSE/Yahoo feeds active (read-only). Configure IIFL Read-Only Backend URL in Settings for private IIFL market feeds."
+            "Upstox V3 & official NSE feeds active (read-only). Configure IIFL Read-Only Backend URL in Settings for private IIFL market feeds."
         } else {
             "Read-only adapter configured: ${configured.joinToString { it.displayName }} (auto-orders disabled)."
         }

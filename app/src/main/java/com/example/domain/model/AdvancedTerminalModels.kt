@@ -216,7 +216,9 @@ data class GlobalSearchSuggestion(
     val exchange: String,           // e.g. "NSE", "BSE", "NASDAQ", "NYSE"
     val quoteType: String,          // EQUITY, INDEX, ETF
     val region: GlobalMarketRegion,
-    val currencySymbol: String      // "₹" or "$"
+    val currencySymbol: String,     // "₹" or "$"
+    val isin: String? = null,
+    val upstoxInstrumentKey: String? = null
 )
 
 // =========================================================================

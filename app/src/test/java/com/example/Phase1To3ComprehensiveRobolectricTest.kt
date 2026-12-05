@@ -483,7 +483,7 @@ class Phase1To3ComprehensiveRobolectricTest {
             signalTimestampEpochMs = 1_764_220_000_000L,
             dataTimestampEpochMs = 1_764_220_000_000L,
             dataStatus = DataStatus.DELAYED,
-            source = "Yahoo Finance",
+            source = "NASDAQ Feed",
             currencySymbol = "$",
             exchangeName = "NASDAQ"
         )

@@ -4,12 +4,14 @@ import android.content.Context
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.Transaction
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.flow.Flow
@@ -186,6 +188,40 @@ data class ChartPriceLevelEntity(
     val createdAtEpochMs: Long
 )
 
+@Entity(
+    tableName = "upstox_instruments",
+    indices = [
+        Index(value = ["tradingSymbol"]),
+        Index(value = ["isin"]),
+        Index(value = ["segment"]),
+        Index(value = ["name"])
+    ]
+)
+data class UpstoxInstrumentEntity(
+    @PrimaryKey val instrumentKey: String,
+    val tradingSymbol: String,
+    val exchange: String,
+    val segment: String,
+    val instrumentType: String,
+    val isin: String?,
+    val name: String,
+    val expiry: Long?,
+    val strikePrice: Double?,
+    val lastSyncedEpochMs: Long
+)
+
+@Entity(tableName = "upstox_sync_metadata")
+data class UpstoxSyncMetadataEntity(
+    @PrimaryKey val id: String = "DEFAULT",
+    val lastSyncedEpochMs: Long,
+    val totalCount: Int,
+    val nseEqCount: Int,
+    val nseIndexCount: Int,
+    val bseIndexCount: Int,
+    val bseEqCount: Int,
+    val statusNote: String
+)
+
 @Dao
 interface MarketHistoryDao {
 
@@ -301,6 +337,119 @@ interface MarketHistoryDao {
     fun observeChartPriceLevels(symbol: String): Flow<List<ChartPriceLevelEntity>>
 }
 
+@Dao
+interface UpstoxInstrumentDao {
+
+    @Query("SELECT * FROM upstox_instruments WHERE instrumentKey = :instrumentKey LIMIT 1")
+    suspend fun getByInstrumentKey(instrumentKey: String): UpstoxInstrumentEntity?
+
+    @Query(
+        """
+        SELECT * FROM upstox_instruments
+        WHERE UPPER(isin) = UPPER(:isin)
+        ORDER BY CASE WHEN segment = 'NSE_EQ' THEN 0 ELSE 1 END
+        LIMIT 10
+        """
+    )
+    suspend fun findByIsin(isin: String): List<UpstoxInstrumentEntity>
+
+    @Query(
+        """
+        SELECT * FROM upstox_instruments
+        WHERE UPPER(tradingSymbol) = UPPER(:symbol)
+        ORDER BY CASE
+            WHEN segment = 'NSE_EQ' THEN 0
+            WHEN segment = 'NSE_INDEX' THEN 1
+            WHEN segment = 'BSE_INDEX' THEN 2
+            ELSE 3
+        END
+        LIMIT 10
+        """
+    )
+    suspend fun findByTradingSymbol(symbol: String): List<UpstoxInstrumentEntity>
+
+    @Query("SELECT * FROM upstox_instruments WHERE segment IN ('NSE_INDEX', 'BSE_INDEX')")
+    suspend fun getAllIndices(): List<UpstoxInstrumentEntity>
+
+    @Query(
+        """
+        SELECT * FROM upstox_instruments
+        WHERE UPPER(tradingSymbol) LIKE UPPER(:containsPattern)
+           OR UPPER(name) LIKE UPPER(:containsPattern)
+           OR UPPER(instrumentKey) LIKE UPPER(:containsPattern)
+           OR (isin IS NOT NULL AND UPPER(isin) LIKE UPPER(:containsPattern))
+        ORDER BY
+            CASE
+                WHEN UPPER(tradingSymbol) = UPPER(:rawQuery) THEN 0
+                WHEN UPPER(tradingSymbol) LIKE UPPER(:prefixPattern) THEN 1
+                WHEN segment = 'NSE_INDEX' OR segment = 'BSE_INDEX' THEN 2
+                WHEN segment = 'NSE_EQ' THEN 3
+                ELSE 4
+            END,
+            LENGTH(tradingSymbol) ASC,
+            tradingSymbol ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchInstruments(
+        rawQuery: String,
+        prefixPattern: String,
+        containsPattern: String,
+        limit: Int = 30
+    ): List<UpstoxInstrumentEntity>
+
+    @Query(
+        """
+        SELECT * FROM upstox_instruments
+        WHERE segment IN ('NSE_INDEX', 'BSE_INDEX', 'NSE_EQ')
+        ORDER BY
+            CASE
+                WHEN segment IN ('NSE_INDEX', 'BSE_INDEX') THEN 0
+                ELSE 1
+            END,
+            tradingSymbol ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getFeaturedInstruments(limit: Int = 25): List<UpstoxInstrumentEntity>
+
+    @Query("SELECT COUNT(*) FROM upstox_instruments")
+    suspend fun getTotalCount(): Int
+
+    @Query("SELECT COUNT(*) FROM upstox_instruments WHERE segment = :segment")
+    suspend fun getCountBySegment(segment: String): Int
+
+    @Query("SELECT MAX(lastSyncedEpochMs) FROM upstox_instruments")
+    suspend fun getLastSyncedEpochMs(): Long?
+
+    @Query("SELECT * FROM upstox_sync_metadata WHERE id = 'DEFAULT' LIMIT 1")
+    fun observeSyncMetadata(): Flow<UpstoxSyncMetadataEntity?>
+
+    @Query("SELECT * FROM upstox_sync_metadata WHERE id = 'DEFAULT' LIMIT 1")
+    suspend fun getSyncMetadata(): UpstoxSyncMetadataEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertBatch(items: List<UpstoxInstrumentEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSyncMetadata(metadata: UpstoxSyncMetadataEntity)
+
+    @Query("DELETE FROM upstox_instruments")
+    suspend fun deleteAllInstruments()
+
+    @Transaction
+    suspend fun replaceRegistryAtomically(
+        instruments: List<UpstoxInstrumentEntity>,
+        metadata: UpstoxSyncMetadataEntity
+    ) {
+        deleteAllInstruments()
+        instruments.chunked(500).forEach { chunk ->
+            insertBatch(chunk)
+        }
+        upsertSyncMetadata(metadata)
+    }
+}
+
 @Database(
     entities = [
         BreadthSnapshotEntity::class,
@@ -312,13 +461,16 @@ interface MarketHistoryDao {
         SmartAlertEntity::class,
         LiveMonitoredTradeEntity::class,
         CategorizedWatchlistEntity::class,
-        ChartPriceLevelEntity::class
+        ChartPriceLevelEntity::class,
+        UpstoxInstrumentEntity::class,
+        UpstoxSyncMetadataEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 abstract class MarketHistoryDatabase : RoomDatabase() {
     abstract fun marketHistoryDao(): MarketHistoryDao
+    abstract fun upstoxInstrumentDao(): UpstoxInstrumentDao
 
     companion object {
         @Volatile
@@ -484,11 +636,61 @@ abstract class MarketHistoryDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6: Migration = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `upstox_instruments` (
+                        `instrumentKey` TEXT NOT NULL,
+                        `tradingSymbol` TEXT NOT NULL,
+                        `exchange` TEXT NOT NULL,
+                        `segment` TEXT NOT NULL,
+                        `instrumentType` TEXT NOT NULL,
+                        `isin` TEXT,
+                        `name` TEXT NOT NULL,
+                        `expiry` INTEGER,
+                        `strikePrice` REAL,
+                        `lastSyncedEpochMs` INTEGER NOT NULL,
+                        PRIMARY KEY(`instrumentKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_upstox_instruments_tradingSymbol` ON `upstox_instruments` (`tradingSymbol`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_upstox_instruments_isin` ON `upstox_instruments` (`isin`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_upstox_instruments_segment` ON `upstox_instruments` (`segment`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_upstox_instruments_name` ON `upstox_instruments` (`name`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `upstox_sync_metadata` (
+                        `id` TEXT NOT NULL,
+                        `lastSyncedEpochMs` INTEGER NOT NULL,
+                        `totalCount` INTEGER NOT NULL,
+                        `nseEqCount` INTEGER NOT NULL,
+                        `nseIndexCount` INTEGER NOT NULL,
+                        `bseIndexCount` INTEGER NOT NULL,
+                        `bseEqCount` INTEGER NOT NULL,
+                        `statusNote` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_1_2,
             MIGRATION_2_3,
             MIGRATION_3_4,
-            MIGRATION_4_5
+            MIGRATION_4_5,
+            MIGRATION_5_6
         )
 
         fun getInstance(context: Context): MarketHistoryDatabase {

@@ -381,7 +381,7 @@ object MarketDecisionEngine {
             currentValue = usDisplay,
             previousValue = usAvg?.let { "Composite ${fmtSignedPct(it)}" } ?: "—",
             direction = directionFromPct(usAvg),
-            dataSource = sp500?.source ?: "Yahoo Finance Global",
+            dataSource = sp500?.source ?: "Global Macro Feed Unavailable",
             lastUpdatedEpochMs = sp500?.lastUpdatedEpochMs ?: 0L,
             dataStatus = sp500?.dataStatus ?: DataStatus.UNAVAILABLE,
             impact = impactFromPct(usAvg, 0.30),
@@ -404,7 +404,7 @@ object MarketDecisionEngine {
             currentValue = vix?.price?.let { "${fmt2(it)} (${fmtSignedPct(vix.changePercent)})" } ?: "DATA NOT AVAILABLE",
             previousValue = "Calm <14 | Elevated >18",
             direction = directionFromPct(vix?.changePercent),
-            dataSource = vix?.source ?: "Yahoo Finance (NSE)",
+            dataSource = vix?.source ?: "NSE / VIX Feed Unavailable",
             lastUpdatedEpochMs = vix?.lastUpdatedEpochMs ?: 0L,
             dataStatus = vix?.dataStatus ?: DataStatus.UNAVAILABLE,
             impact = when {
@@ -546,7 +546,7 @@ object MarketDecisionEngine {
                 b50.decliningPct >= 55 -> MovementDirection.DOWN
                 else -> MovementDirection.FLAT
             },
-            dataSource = b50?.source ?: "Yahoo Finance (NSE)",
+            dataSource = b50?.source ?: "NSE Breadth Feed Unavailable",
             lastUpdatedEpochMs = b50?.lastUpdatedEpochMs ?: 0L,
             dataStatus = b50?.dataStatus ?: DataStatus.UNAVAILABLE,
             impact = when {
@@ -602,7 +602,7 @@ object MarketDecisionEngine {
             currentValue = usdinr?.price?.let { "₹${fmt2(it)} (${fmtSignedPct(usdinr.changePercent)})" } ?: "DATA NOT AVAILABLE",
             previousValue = "Stronger INR supports FIIs",
             direction = directionFromPct(usdinr?.changePercent),
-            dataSource = usdinr?.source ?: "Yahoo Finance FX",
+            dataSource = usdinr?.source ?: "FX Feed Unavailable",
             lastUpdatedEpochMs = usdinr?.lastUpdatedEpochMs ?: 0L,
             dataStatus = usdinr?.dataStatus ?: DataStatus.UNAVAILABLE,
             impact = when {
@@ -630,7 +630,7 @@ object MarketDecisionEngine {
             currentValue = crudeDisplay,
             previousValue = "India net oil importer & FII rate cue",
             direction = directionFromPct(crude?.changePercent),
-            dataSource = crude?.source ?: ust10y?.source ?: "Yahoo Finance Commodities",
+            dataSource = crude?.source ?: ust10y?.source ?: "Commodities Feed Unavailable",
             lastUpdatedEpochMs = crude?.lastUpdatedEpochMs ?: ust10y?.lastUpdatedEpochMs ?: 0L,
             dataStatus = crude?.dataStatus ?: ust10y?.dataStatus ?: DataStatus.UNAVAILABLE,
             impact = when {
@@ -694,7 +694,7 @@ object MarketDecisionEngine {
                 techScore < -0.2 -> MovementDirection.DOWN
                 else -> MovementDirection.FLAT
             },
-            dataSource = niftyQuote?.source ?: "Yahoo Finance (NSE)",
+            dataSource = niftyQuote?.source ?: "Upstox V3 / NSE Index Feed",
             lastUpdatedEpochMs = niftyQuote?.lastUpdatedEpochMs ?: 0L,
             dataStatus = niftyQuote?.dataStatus ?: DataStatus.UNAVAILABLE,
             impact = when {

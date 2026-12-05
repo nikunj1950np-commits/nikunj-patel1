@@ -2,14 +2,13 @@ package com.example.data.remote
 
 import android.util.Log
 import com.example.BuildConfig
+import com.example.data.remote.upstox.UpstoxInstrumentMasterManager
 import com.example.domain.engine.AdvancedTradingEngine
 import com.example.domain.engine.IntradaySuiteEngine
 import com.example.domain.engine.MarketSessionEngine
 import com.example.domain.engine.NseUniverseRegistry
 import com.example.domain.engine.OhlcvBar
 import com.example.domain.engine.OptionsAnalyticsEngine
-import com.example.domain.engine.StockMeta
-import com.example.domain.engine.TechnicalIndicatorEngine
 import com.example.domain.model.ApiConnectionStatus
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.DataStatus
@@ -27,12 +26,6 @@ import com.example.domain.model.StockOptionsChainData
 import com.example.domain.model.StockQuote
 import com.example.domain.model.UnusualOiAlert
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -128,86 +121,52 @@ interface MarketDataProvider {
 }
 
 /**
- * Primary zero-budget adapter backed by Yahoo Finance public v8 chart endpoints
- * (NSE/BSE/US/Asia/Commodities/FX/VIX) and official NSE public JSON checks
- * (FII/DII, Option Chain, Index Constituents) with transparent UNAVAILABLE fallback
- * when NSE Akamai WAF blocks mobile IPs. NEVER fabricates prices, OI, or FII/DII numbers.
+ * Primary zero-budget adapter providing official NSE public JSON checks
+ * (FII/DII, Option Chain, Index Constituents) and local curated symbol search,
+ * with transparent UNAVAILABLE fallback when an endpoint is restricted.
+ * Real-time NIFTY 50 / BANK NIFTY index prices and candles come from Upstox V3 WebSocket.
+ * NEVER fabricates prices, OI, or FII/DII numbers.
  */
 class FreePublicMarketDataProvider(
-    private val httpClient: OkHttpClient = defaultMarketHttpClient()
+    private val httpClient: OkHttpClient = defaultMarketHttpClient(),
+    private val upstoxInstrumentManager: UpstoxInstrumentMasterManager? = null
 ) : MarketDataProvider {
 
-    override val providerName: String = "Yahoo Finance Public NSE/BSE/Global + NSE Official Check"
+    override val providerName: String = "Upstox V3 Market Data Feed"
     override val requiresCredentials: Boolean = false
     override fun isConfigured(): Boolean = true
 
-    private val semaphore = Semaphore(10)
-
     override suspend fun fetchCoreIndicesAndMacros(): CoreMarketStageBundle = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        coroutineScope {
-            val idxDeferred = INDEX_SPECS.map { (sym, en, hi) ->
-                async {
-                    val useOneYear = sym in setOf("^NSEI", "^BSESN", "^NSEBANK", "^CNXFIN", "^NSEMDCP50")
-                    sym to fetchIndexQuoteAndBars(sym, en, hi, oneYear = useOneYear)
-                }
-            }
-            val macroDeferred = MACRO_SPECS.map { spec ->
-                async { fetchMacroQuote(spec) }
-            }
-            val idxPairs = idxDeferred.awaitAll()
-            val idxMap = idxPairs.associate { (sym, pair) -> sym to pair.first }
-            val indexBarsMap = idxPairs.mapNotNull { (sym, pair) ->
-                pair.second.takeIf { it.isNotEmpty() }?.let { sym to it }
-            }.toMap()
-
-            val macroList = macroDeferred.awaitAll() + MacroQuote(
-                id = "GIFTNIFTY",
-                symbol = "GIFTNIFTY",
-                labelEn = "GIFT NIFTY (NSE IX)",
-                labelHi = "GIFT निफ्टी (NSE IX)",
-                unit = "",
-                price = null,
-                changePercent = null,
-                dataStatus = DataStatus.UNAVAILABLE,
-                source = "NSE IX (Authorized Feed Required)",
-                lastUpdatedEpochMs = now
-            )
-
-            CoreMarketStageBundle(
-                indices = idxMap,
-                indexDailyBars = indexBarsMap,
-                macroQuotes = macroList,
-                lastSyncEpochMs = now
-            )
+        val idxMap = INDEX_SPECS.associate { (sym, en, hi) ->
+            sym to unavailableIndexQuote(sym, en, hi, now)
         }
+        val macroList = MACRO_SPECS.map { spec ->
+            unavailableMacroQuote(spec, now)
+        } + MacroQuote(
+            id = "GIFTNIFTY",
+            symbol = "GIFTNIFTY",
+            labelEn = "GIFT NIFTY (NSE IX)",
+            labelHi = "GIFT निफ्टी (NSE IX)",
+            unit = "",
+            price = null,
+            changePercent = null,
+            dataStatus = DataStatus.UNAVAILABLE,
+            source = "NSE IX (Authorized Feed Required)",
+            lastUpdatedEpochMs = now
+        )
+
+        CoreMarketStageBundle(
+            indices = idxMap,
+            indexDailyBars = emptyMap(),
+            macroQuotes = macroList,
+            lastSyncEpochMs = now
+        )
     }
 
-    override suspend fun fetchCoreBreadthStocks(): Map<String, StockQuote> = withContext(Dispatchers.IO) {
-        val coreSymbols = (
-            NseUniverseRegistry.symbolsForUniverse(MarketUniverse.NIFTY_50) +
-                NseUniverseRegistry.symbolsForUniverse(MarketUniverse.BANK_NIFTY) +
-                NseUniverseRegistry.symbolsForUniverse(MarketUniverse.FINNIFTY) +
-                NseUniverseRegistry.symbolsForUniverse(MarketUniverse.SENSEX_30)
-            ).toSet()
-        val metas = NseUniverseRegistry.allStocks.filter { it.symbol in coreSymbols }
-        coroutineScope {
-            metas.map { meta -> async { fetchStockWithTechnicals(meta) } }
-                .awaitAll()
-                .filterNotNull()
-                .associateBy { it.symbol }
-        }
-    }
+    override suspend fun fetchCoreBreadthStocks(): Map<String, StockQuote> = emptyMap()
 
-    override suspend fun fetchRemainingStocks(excludeSymbols: Set<String>): Map<String, StockQuote> = withContext(Dispatchers.IO) {
-        val metas = NseUniverseRegistry.allStocks.filter { it.symbol !in excludeSymbols }
-        coroutineScope {
-            metas.map { meta -> async { fetchStockWithTechnicals(meta) } }
-                .awaitAll()
-                .filterNotNull()
-                .associateBy { it.symbol }
-        }
-    }
+    override suspend fun fetchRemainingStocks(excludeSymbols: Set<String>): Map<String, StockQuote> = emptyMap()
 
     override suspend fun fetchNseDirectBundlePublic(): NseDirectPublicBundle = withContext(Dispatchers.IO) {
         val nseDirect = fetchNseDirectBundle(System.currentTimeMillis())
@@ -221,200 +180,69 @@ class FreePublicMarketDataProvider(
     }
 
     /**
-     * Lightweight quote poller strictly for active monitored trades (capped to 12 symbols per tick).
-     * Sanitizes DataStatus via MarketSessionEngine so delayed/closed feeds are NEVER labeled LIVE.
+     * Legacy public delayed quote fallback has been removed.
+     * Active trade quotes require an authorized broker feed (e.g. Upstox V3 or IIFL Read-Only).
      */
-    override suspend fun fetchQuickQuotes(symbols: List<String>): Map<String, QuickLiveQuote> = withContext(Dispatchers.IO) {
-        val unique = symbols.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(12)
-        if (unique.isEmpty()) return@withContext emptyMap()
-        val now = System.currentTimeMillis()
-        coroutineScope {
-            unique.map { sym ->
-                async {
-                    val chart = fetchYahooChart(sym, range = "1d", interval = "5m")
-                        ?: fetchYahooChart(sym, range = "5d", interval = "1d")
-                        ?: return@async null
-                    if (chart.regularMarketPrice <= 0.0) return@async null
-                    // Yahoo public chart feeds are delayed/EOD — never mark as LIVE
-                    val rawStatus = if (chart.dataStatus == DataStatus.LIVE) DataStatus.DELAYED else chart.dataStatus
-                    val safeStatus = MarketSessionEngine.sanitizeStatusForSymbol(sym, rawStatus, now)
-                    sym to QuickLiveQuote(
-                        symbol = sym,
-                        price = chart.regularMarketPrice,
-                        previousClose = chart.previousClose,
-                        dayHigh = chart.dayHigh,
-                        dayLow = chart.dayLow,
-                        volume = chart.regularMarketVolume,
-                        marketTimeMs = chart.marketTimeMs,
-                        dataStatus = safeStatus,
-                        source = "Yahoo Finance (${chart.exchangeName})"
-                    )
-                }
-            }.awaitAll().filterNotNull().toMap()
-        }
-    }
+    override suspend fun fetchQuickQuotes(symbols: List<String>): Map<String, QuickLiveQuote> = emptyMap()
 
     override suspend fun fetchFullMarketSnapshot(): MarketFeedBundle = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
+        val core = fetchCoreIndicesAndMacros()
+        val nseDirect = fetchNseDirectBundle(now)
 
-        val resultBundle = coroutineScope {
-            val coreDeferred = async { fetchCoreIndicesAndMacros() }
-            val stockDeferred = NseUniverseRegistry.allStocks.map { meta ->
-                async { fetchStockWithTechnicals(meta) }
-            }
-            val nseSessionDeferred = async { fetchNseDirectBundle(now) }
-
-            val core = coreDeferred.await()
-            val stockResult = stockDeferred.awaitAll().filterNotNull().associateBy { it.symbol }
-            val nseDirect = nseSessionDeferred.await()
-
-            NseSyncResult(
-                indices = core.indices,
-                indexBars = core.indexDailyBars,
-                macroQuotes = core.macroQuotes,
-                stocks = stockResult,
-                nseDirect = nseDirect
-            )
-        }
-
-        val liveIdxCount = resultBundle.indices.values.count { it.price != null }
-        val totalRequestedStocks = NseUniverseRegistry.allStocks.size
-        val fetchedStocks = resultBundle.stocks.size
-
-        val connectionStatus = when {
-            liveIdxCount == 0 && fetchedStocks == 0 -> ApiConnectionStatus.OFFLINE
-            fetchedStocks < totalRequestedStocks / 2 || liveIdxCount < 3 -> ApiConnectionStatus.PARTIAL
-            else -> ApiConnectionStatus.CONNECTED
-        }
-
-        val statusDetail = when (connectionStatus) {
-            ApiConnectionStatus.CONNECTED ->
-                "Connected: $liveIdxCount/${INDEX_SPECS.size} indices & $fetchedStocks/$totalRequestedStocks unique NSE equities synced."
-            ApiConnectionStatus.PARTIAL ->
-                "Partial feed: $liveIdxCount indices & $fetchedStocks/$totalRequestedStocks equities loaded. Some symbols temporarily throttled."
-            ApiConnectionStatus.OFFLINE ->
-                "Unable to reach market data API. Check internet connection and tap Refresh. No fabricated prices shown."
-            ApiConnectionStatus.SYNCING -> "Syncing..."
+        val nseAvail = nseDirect.niftyDerivatives.pcr != null || nseDirect.fiiDiiFlow.fiiNetCrore != null
+        val connectionStatus = if (nseAvail) ApiConnectionStatus.PARTIAL else ApiConnectionStatus.OFFLINE
+        val statusDetail = if (nseAvail) {
+            "Official NSE F&O/FII checks active. Connect Upstox V3 for real-time index ticks."
+        } else {
+            "Upstox V3 handles live NIFTY/BANKNIFTY ticks; equity/macro REST feed requires authorized broker backend."
         }
 
         MarketFeedBundle(
-            indices = resultBundle.indices,
-            macroQuotes = resultBundle.macroQuotes,
-            stockQuotes = resultBundle.stocks,
-            fiiDiiFlow = resultBundle.nseDirect.fiiDiiFlow,
+            indices = core.indices,
+            macroQuotes = core.macroQuotes,
+            stockQuotes = emptyMap(),
+            fiiDiiFlow = nseDirect.fiiDiiFlow,
             connectionStatus = connectionStatus,
             activeProviderName = providerName,
             lastSyncEpochMs = now,
             statusDetail = statusDetail,
-            indexDailyBars = resultBundle.indexBars,
-            niftyDerivatives = resultBundle.nseDirect.niftyDerivatives,
-            bankNiftyDerivatives = resultBundle.nseDirect.bankNiftyDerivatives,
-            fiiDiiDerivatives = resultBundle.nseDirect.fiiDiiDerivatives,
-            finniftyDerivatives = resultBundle.nseDirect.finniftyDerivatives
+            indexDailyBars = core.indexDailyBars,
+            niftyDerivatives = nseDirect.niftyDerivatives,
+            bankNiftyDerivatives = nseDirect.bankNiftyDerivatives,
+            fiiDiiDerivatives = nseDirect.fiiDiiDerivatives,
+            finniftyDerivatives = nseDirect.finniftyDerivatives
         )
     }
 
     override suspend fun fetchStockTimeframeBars(
         symbol: String,
         timeframe: ChartTimeframe
-    ): ParsedStockTimeframe? = withContext(Dispatchers.IO) {
-        val chart = fetchYahooChart(
-            symbol = symbol,
-            range = timeframe.yahooRange,
-            interval = timeframe.yahooInterval
-        ) ?: return@withContext null
-
-        val resampled = if (timeframe.resampleGroupSize > 1) {
-            TechnicalIndicatorEngine.resampleBars(chart.bars, timeframe.resampleGroupSize)
-        } else {
-            chart.bars
-        }
-
-        val safeStatus = MarketSessionEngine.sanitizeStatusForSymbol(symbol, chart.dataStatus)
-
-        ParsedStockTimeframe(
-            symbol = symbol,
-            timeframe = timeframe,
-            regularMarketPrice = chart.regularMarketPrice,
-            previousClose = chart.previousClose,
-            dayHigh = chart.dayHigh,
-            dayLow = chart.dayLow,
-            regularMarketVolume = chart.regularMarketVolume,
-            marketTimeMs = chart.marketTimeMs,
-            exchangeName = chart.exchangeName,
-            dataStatus = safeStatus,
-            bars = resampled,
-            openPrice = chart.openPrice,
-            fiftyTwoWeekHigh = chart.fiftyTwoWeekHigh,
-            fiftyTwoWeekLow = chart.fiftyTwoWeekLow,
-            marketCap = chart.marketCap,
-            currencySymbol = chart.currencySymbol,
-            displayName = chart.displayName
-        )
-    }
+    ): ParsedStockTimeframe? = null
 
     /**
-     * Global Stock Search connecting to Yahoo Finance public Search API (v1/finance/search)
-     * merged with local curated NSE + US quick-index registry for instant autocomplete.
+     * Searches the local Room-backed Upstox NSE/BSE instrument master (by symbol, company name,
+     * Upstox instrument_key, or ISIN) merged with curated US/Index/ETF suggestions.
+     * Falls back to curated symbols only when the local instrument master has not synced yet.
      */
     override suspend fun searchGlobalSymbols(query: String): List<GlobalSearchSuggestion> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
-        val localMatches = searchLocalCuratedSymbols(trimmed)
-        if (trimmed.length < 2) return@withContext localMatches
-
-        val remoteMatches = mutableListOf<GlobalSearchSuggestion>()
-        try {
-            val encoded = URLEncoder.encode(trimmed, "UTF-8")
-            val url = "https://query1.finance.yahoo.com/v1/finance/search?q=$encoded&quotesCount=16&newsCount=0"
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
-                .header("Accept", "application/json")
-                .build()
-
-            httpClient.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body?.string().orEmpty()
-                    val root = JSONObject(body)
-                    val quotes = root.optJSONArray("quotes")
-                    if (quotes != null) {
-                        for (i in 0 until quotes.length()) {
-                            val obj = quotes.getJSONObject(i)
-                            val sym = obj.optString("symbol", "").trim()
-                            if (sym.isBlank()) continue
-                            val qType = obj.optString("quoteType", "EQUITY").uppercase(Locale.US)
-                            if (qType !in setOf("EQUITY", "ETF", "INDEX", "MUTUALFUND")) continue
-                            val exch = obj.optString("exchDisp", obj.optString("exchange", "")).trim()
-                            val name = obj.optString("longname", obj.optString("shortname", sym)).trim()
-                            val isInd = MarketSessionEngine.isIndianSymbol(sym) ||
-                                exch.contains("NSE", true) || exch.contains("BSE", true) || exch.contains("Bombay", true)
-                            val isIdxOrEtf = qType == "INDEX" || qType == "ETF"
-                            val region = when {
-                                isIdxOrEtf -> GlobalMarketRegion.INDEX_ETF
-                                isInd -> GlobalMarketRegion.INDIA
-                                else -> GlobalMarketRegion.US
-                            }
-                            remoteMatches += GlobalSearchSuggestion(
-                                symbol = sym,
-                                shortSymbol = sym.removeSuffix(".NS").removeSuffix(".BO"),
-                                companyName = name,
-                                exchange = exch.ifBlank { if (isInd) "NSE" else "US" },
-                                quoteType = qType,
-                                region = region,
-                                currencySymbol = if (isInd) "₹" else "$"
-                            )
-                        }
-                    }
+        val manager = upstoxInstrumentManager
+        if (manager != null) {
+            val roomResults = runCatching {
+                manager.searchLocalSuggestions(trimmed, limit = 30)
+            }.getOrDefault(emptyList())
+            val curatedUsAndIndices = curatedUsAndIndexSuggestions(trimmed)
+            if (roomResults.isNotEmpty()) {
+                val combined = if (trimmed.isBlank()) {
+                    (curatedUsAndIndices + roomResults)
+                } else {
+                    (roomResults + curatedUsAndIndices)
                 }
+                return@withContext combined.distinctBy { it.symbol }.take(30)
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Global search API unavailable for '$trimmed': ${e.message}")
         }
-
-        val combined = LinkedHashMap<String, GlobalSearchSuggestion>()
-        localMatches.forEach { combined[it.symbol.uppercase(Locale.US)] = it }
-        remoteMatches.forEach { combined.putIfAbsent(it.symbol.uppercase(Locale.US), it) }
-        combined.values.take(25)
+        searchLocalCuratedSymbols(trimmed)
     }
 
     /**
@@ -510,288 +338,38 @@ class FreePublicMarketDataProvider(
         }
     }
 
-    private suspend fun fetchIndexQuoteAndBars(
+    private fun unavailableIndexQuote(
         symbol: String,
         nameEn: String,
         nameHi: String,
-        oneYear: Boolean
-    ): Pair<IndexQuote, List<OhlcvBar>> {
-        val chart = fetchYahooChart(
-            symbol = symbol,
-            range = if (oneYear) "1y" else "5d",
-            interval = "1d"
-        )
-        val now = System.currentTimeMillis()
-        if (chart == null) {
-            return IndexQuote(
-                symbol = symbol,
-                nameEn = nameEn,
-                nameHi = nameHi,
-                price = null,
-                change = null,
-                changePercent = null,
-                previousClose = null,
-                dayHigh = null,
-                dayLow = null,
-                dataStatus = DataStatus.UNAVAILABLE,
-                source = "Yahoo Finance (NSE/BSE)",
-                lastUpdatedEpochMs = now
-            ) to emptyList()
-        }
-        val change = chart.regularMarketPrice - chart.previousClose
-        val pct = if (chart.previousClose > 0.0) (change / chart.previousClose) * 100.0 else 0.0
-        val safeStatus = MarketSessionEngine.sanitizeStatusForSymbol(symbol, chart.dataStatus, now)
-        val quote = IndexQuote(
-            symbol = symbol,
-            nameEn = nameEn,
-            nameHi = nameHi,
-            price = chart.regularMarketPrice,
-            change = change,
-            changePercent = pct,
-            previousClose = chart.previousClose,
-            dayHigh = chart.dayHigh,
-            dayLow = chart.dayLow,
-            dataStatus = safeStatus,
-            source = "Yahoo Finance (${chart.exchangeName})",
-            lastUpdatedEpochMs = chart.marketTimeMs
-        )
-        return quote to chart.bars
-    }
+        nowMs: Long
+    ): IndexQuote = IndexQuote(
+        symbol = symbol,
+        nameEn = nameEn,
+        nameHi = nameHi,
+        price = null,
+        change = null,
+        changePercent = null,
+        previousClose = null,
+        dayHigh = null,
+        dayLow = null,
+        dataStatus = DataStatus.UNAVAILABLE,
+        source = if (symbol == "^NSEI" || symbol == "^NSEBANK") "Upstox V3 Feed Required" else "Index Feed Unavailable",
+        lastUpdatedEpochMs = nowMs
+    )
 
-    private suspend fun fetchMacroQuote(spec: MacroSpec): MacroQuote {
-        val chart = fetchYahooChart(spec.symbol, range = "5d", interval = "1d")
-        val now = System.currentTimeMillis()
-        if (chart == null) {
-            return MacroQuote(
-                id = spec.id,
-                symbol = spec.symbol,
-                labelEn = spec.labelEn,
-                labelHi = spec.labelHi,
-                unit = spec.unit,
-                price = null,
-                changePercent = null,
-                dataStatus = DataStatus.UNAVAILABLE,
-                source = "Yahoo Finance Global",
-                lastUpdatedEpochMs = now
-            )
-        }
-        val pct = if (chart.previousClose > 0.0) {
-            ((chart.regularMarketPrice - chart.previousClose) / chart.previousClose) * 100.0
-        } else 0.0
-        return MacroQuote(
-            id = spec.id,
-            symbol = spec.symbol,
-            labelEn = spec.labelEn,
-            labelHi = spec.labelHi,
-            unit = spec.unit,
-            price = chart.regularMarketPrice,
-            changePercent = pct,
-            dataStatus = chart.dataStatus,
-            source = "Yahoo Finance (${chart.exchangeName})",
-            lastUpdatedEpochMs = chart.marketTimeMs
-        )
-    }
-
-    private suspend fun fetchStockWithTechnicals(meta: StockMeta): StockQuote? {
-        val dailyChart = fetchYahooChart(meta.symbol, range = "1y", interval = "1d") ?: return null
-        val intradayBars = if (meta.shortSymbol in HIGH_PRIORITY_INTRADAY_SET) {
-            fetchYahooChart(meta.symbol, range = "1d", interval = "5m")?.bars ?: emptyList()
-        } else {
-            emptyList()
-        }
-
-        val price = dailyChart.regularMarketPrice
-        val prevClose = dailyChart.previousClose
-        if (price <= 0.0 || prevClose <= 0.0) return null
-
-        val change = price - prevClose
-        val pct = (change / prevClose) * 100.0
-        val volume = dailyChart.regularMarketVolume
-
-        val technicals = TechnicalIndicatorEngine.computeTechnicals(
-            intradayBars = intradayBars,
-            dailyBars = dailyChart.bars,
-            currentPrice = price,
-            currentVolume = volume
-        )
-
-        val safeStatus = MarketSessionEngine.sanitizeStatusForSymbol(meta.symbol, dailyChart.dataStatus)
-
-        return StockQuote(
-            symbol = meta.symbol,
-            shortSymbol = meta.shortSymbol,
-            name = meta.name,
-            primarySector = meta.primarySector,
-            sectors = meta.sectors,
-            price = price,
-            previousClose = prevClose,
-            change = change,
-            changePercent = pct,
-            volume = volume,
-            dayHigh = dailyChart.dayHigh,
-            dayLow = dailyChart.dayLow,
-            technicals = technicals,
-            dataStatus = safeStatus,
-            source = "Yahoo Finance (${dailyChart.exchangeName})",
-            lastUpdatedEpochMs = dailyChart.marketTimeMs,
-            openPrice = dailyChart.openPrice,
-            fiftyTwoWeekHigh = dailyChart.fiftyTwoWeekHigh,
-            fiftyTwoWeekLow = dailyChart.fiftyTwoWeekLow,
-            marketCap = dailyChart.marketCap,
-            currencySymbol = dailyChart.currencySymbol
-        )
-    }
-
-    private suspend fun fetchYahooChart(symbol: String, range: String, interval: String): ParsedYahooChart? {
-        return semaphore.withPermit {
-            for (attempt in 0..2) {
-                try {
-                    val encoded = URLEncoder.encode(symbol, "UTF-8")
-                    val host = if (attempt % 2 == 0) "query1.finance.yahoo.com" else "query2.finance.yahoo.com"
-                    val url = "https://$host/v8/finance/chart/$encoded?range=$range&interval=$interval&includePrePost=false"
-                    val request = Request.Builder()
-                        .url(url)
-                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36")
-                        .header("Accept", "application/json")
-                        .build()
-
-                    httpClient.newCall(request).execute().use { response ->
-                        if ((response.code == 429 || response.code == 403 || response.code >= 500) && attempt < 2) {
-                            val retryAfterHeader = response.header("Retry-After")
-                            val backoffMs = parseRetryAfterHeader(retryAfterHeader) ?: (1000L * (attempt + 1) * (attempt + 1))
-                            delay(backoffMs)
-                            return@use
-                        }
-                        if (!response.isSuccessful) return@withPermit null
-                        val body = response.body?.string() ?: return@withPermit null
-                        return@withPermit parseYahooChartJson(body)
-                    }
-                } catch (e: Exception) {
-                    if (attempt == 2) {
-                        Log.w(TAG, "Chart fetch failed for $symbol: ${e.message}")
-                    } else {
-                        delay(500L * (attempt + 1))
-                    }
-                }
-            }
-            null
-        }
-    }
-
-    private fun parseRetryAfterHeader(headerValue: String?): Long? {
-        if (headerValue.isNullOrBlank()) return null
-        return headerValue.toLongOrNull()?.let { it * 1000L } ?: try {
-            val fmt = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US)
-            val date = fmt.parse(headerValue)
-            if (date != null) (date.time - System.currentTimeMillis()).coerceAtLeast(0L) else null
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun parseYahooChartJson(body: String): ParsedYahooChart? {
-        val root = JSONObject(body)
-        val chartObj = root.optJSONObject("chart") ?: return null
-        val results = chartObj.optJSONArray("result") ?: return null
-        if (results.length() == 0) return null
-        val result0 = results.getJSONObject(0)
-        val meta = result0.optJSONObject("meta") ?: return null
-
-        val regularPrice = meta.optDouble("regularMarketPrice", Double.NaN)
-        if (regularPrice.isNaN() || regularPrice <= 0.0) return null
-
-        val chartPrevClose = meta.optDouble("chartPreviousClose", Double.NaN)
-        val prevCloseMeta = meta.optDouble("previousClose", Double.NaN)
-
-        val timestamps = result0.optJSONArray("timestamp")
-        val quoteArr = result0.optJSONObject("indicators")
-            ?.optJSONArray("quote")
-            ?.optJSONObject(0)
-
-        val bars = mutableListOf<OhlcvBar>()
-        if (timestamps != null && quoteArr != null) {
-            val opens = quoteArr.optJSONArray("open")
-            val highs = quoteArr.optJSONArray("high")
-            val lows = quoteArr.optJSONArray("low")
-            val closes = quoteArr.optJSONArray("close")
-            val volumes = quoteArr.optJSONArray("volume")
-            val len = timestamps.length()
-            for (i in 0 until len) {
-                val c = closes?.optDouble(i, Double.NaN) ?: Double.NaN
-                if (c.isNaN() || c <= 0.0) continue
-                val o = opens?.optDouble(i, c)?.takeIf { !it.isNaN() } ?: c
-                val h = highs?.optDouble(i, c)?.takeIf { !it.isNaN() } ?: c
-                val l = lows?.optDouble(i, c)?.takeIf { !it.isNaN() } ?: c
-                val v = volumes?.optLong(i, 0L) ?: 0L
-                bars.add(OhlcvBar(timestamps.optLong(i, 0L), o, h, l, c, v))
-            }
-        }
-
-        val previousClose = when {
-            !prevCloseMeta.isNaN() && prevCloseMeta > 0.0 -> prevCloseMeta
-            bars.size >= 2 -> bars[bars.size - 2].close
-            !chartPrevClose.isNaN() && chartPrevClose > 0.0 -> chartPrevClose
-            else -> regularPrice
-        }
-
-        val dayHigh = meta.optDouble("regularMarketDayHigh", Double.NaN)
-            .takeIf { !it.isNaN() && it > 0.0 }
-            ?: bars.lastOrNull()?.high ?: regularPrice
-        val dayLow = meta.optDouble("regularMarketDayLow", Double.NaN)
-            .takeIf { !it.isNaN() && it > 0.0 }
-            ?: bars.lastOrNull()?.low ?: regularPrice
-        val openPrice = meta.optDouble("regularMarketOpen", Double.NaN)
-            .takeIf { !it.isNaN() && it > 0.0 }
-            ?: bars.lastOrNull()?.open ?: previousClose
-        val fiftyTwoHigh = meta.optDouble("fiftyTwoWeekHigh", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
-        val fiftyTwoLow = meta.optDouble("fiftyTwoWeekLow", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
-        val marketCap = meta.optDouble("marketCap", Double.NaN).takeIf { !it.isNaN() && it > 0.0 }
-        val currencyCode = meta.optString("currency", "INR").uppercase(Locale.US)
-        val currencySymbol = when (currencyCode) {
-            "INR" -> "₹"
-            "USD" -> "$"
-            "EUR" -> "€"
-            "GBP" -> "£"
-            "JPY" -> "¥"
-            "HKD" -> "HK$"
-            else -> "$currencyCode "
-        }
-        val displayName = meta.optString("longName", meta.optString("shortName", "")).takeIf { it.isNotBlank() }
-
-        val volume = meta.optLong("regularMarketVolume", -1L)
-            .takeIf { it >= 0L }
-            ?: bars.lastOrNull()?.volume ?: 0L
-
-        val marketTimeSec = meta.optLong("regularMarketTime", 0L)
-        val marketTimeMs = if (marketTimeSec > 0L) marketTimeSec * 1000L else System.currentTimeMillis()
-        val exchangeName = meta.optString("exchangeName", "NSE")
-        val ageMs = System.currentTimeMillis() - marketTimeMs
-        val dataDelayMin = meta.optInt("exchangeDataDelayedBy", 15)
-
-        val status = when {
-            ageMs > 6L * 60L * 60L * 1000L -> DataStatus.EOD
-            dataDelayMin == 0 && ageMs <= 5L * 60L * 1000L -> DataStatus.LIVE
-            else -> DataStatus.DELAYED
-        }
-
-        return ParsedYahooChart(
-            regularMarketPrice = regularPrice,
-            previousClose = previousClose,
-            dayHigh = dayHigh,
-            dayLow = dayLow,
-            regularMarketVolume = volume,
-            marketTimeMs = marketTimeMs,
-            exchangeName = exchangeName,
-            dataStatus = status,
-            bars = bars,
-            openPrice = openPrice,
-            fiftyTwoWeekHigh = fiftyTwoHigh,
-            fiftyTwoWeekLow = fiftyTwoLow,
-            marketCap = marketCap,
-            currencySymbol = currencySymbol,
-            displayName = displayName
-        )
-    }
+    private fun unavailableMacroQuote(spec: MacroSpec, nowMs: Long): MacroQuote = MacroQuote(
+        id = spec.id,
+        symbol = spec.symbol,
+        labelEn = spec.labelEn,
+        labelHi = spec.labelHi,
+        unit = spec.unit,
+        price = null,
+        changePercent = null,
+        dataStatus = DataStatus.UNAVAILABLE,
+        source = "Global Macro Feed Unavailable",
+        lastUpdatedEpochMs = nowMs
+    )
 
     /**
      * Acquires an official NSE session cookie once per sync and attempts:
@@ -1186,26 +764,43 @@ class FreePublicMarketDataProvider(
         statusNote = note
     )
 
+    private fun curatedUsAndIndexList(): List<GlobalSearchSuggestion> = listOf(
+        GlobalSearchSuggestion("^NSEI", "NIFTY 50", "NIFTY 50 Index (India)", "NSE", "INDEX", GlobalMarketRegion.INDEX_ETF, "₹", upstoxInstrumentKey = "NSE_INDEX|Nifty 50"),
+        GlobalSearchSuggestion("^NSEBANK", "BANK NIFTY", "NIFTY Bank Index (India)", "NSE", "INDEX", GlobalMarketRegion.INDEX_ETF, "₹", upstoxInstrumentKey = "NSE_INDEX|Nifty Bank"),
+        GlobalSearchSuggestion("^BSESN", "SENSEX", "BSE SENSEX 30 Index", "BSE", "INDEX", GlobalMarketRegion.INDEX_ETF, "₹", upstoxInstrumentKey = "BSE_INDEX|SENSEX"),
+        GlobalSearchSuggestion("^CNXFIN", "FINNIFTY", "NIFTY Financial Services", "NSE", "INDEX", GlobalMarketRegion.INDEX_ETF, "₹", upstoxInstrumentKey = "NSE_INDEX|Nifty Fin Service"),
+        GlobalSearchSuggestion("^NSEMDCP50", "MIDCAP NIFTY", "NIFTY Midcap Select", "NSE", "INDEX", GlobalMarketRegion.INDEX_ETF, "₹", upstoxInstrumentKey = "NSE_INDEX|NIFTY MID SELECT"),
+        GlobalSearchSuggestion("NVDA", "NVDA", "NVIDIA Corporation", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
+        GlobalSearchSuggestion("AAPL", "AAPL", "Apple Inc.", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
+        GlobalSearchSuggestion("MSFT", "MSFT", "Microsoft Corporation", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
+        GlobalSearchSuggestion("TSLA", "TSLA", "Tesla, Inc.", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
+        GlobalSearchSuggestion("AMZN", "AMZN", "Amazon.com, Inc.", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
+        GlobalSearchSuggestion("GOOGL", "GOOGL", "Alphabet Inc.", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
+        GlobalSearchSuggestion("META", "META", "Meta Platforms, Inc.", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
+        GlobalSearchSuggestion("AMD", "AMD", "Advanced Micro Devices", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
+        GlobalSearchSuggestion("SPY", "SPY", "SPDR S&P 500 ETF Trust", "NYSE Arca", "ETF", GlobalMarketRegion.INDEX_ETF, "$"),
+        GlobalSearchSuggestion("QQQ", "QQQ", "Invesco QQQ Trust (Nasdaq 100)", "NASDAQ", "ETF", GlobalMarketRegion.INDEX_ETF, "$"),
+        GlobalSearchSuggestion("NIFTYBEES.NS", "NIFTYBEES", "Nippon India ETF Nifty 50 BeES", "NSE", "ETF", GlobalMarketRegion.INDEX_ETF, "₹")
+    )
+
+    private fun curatedUsAndIndexSuggestions(query: String): List<GlobalSearchSuggestion> {
+        val q = query.trim().lowercase(Locale.US)
+        val curated = curatedUsAndIndexList()
+        if (q.isBlank()) {
+            val featured = setOf("^NSEI", "^NSEBANK", "^BSESN", "NVDA", "AAPL", "MSFT", "TSLA")
+            return curated.filter { it.symbol in featured }
+        }
+        return curated.filter {
+            it.shortSymbol.lowercase(Locale.US).contains(q) ||
+                it.companyName.lowercase(Locale.US).contains(q) ||
+                it.symbol.lowercase(Locale.US).contains(q) ||
+                (it.upstoxInstrumentKey?.lowercase(Locale.US)?.contains(q) == true)
+        }
+    }
+
     private fun searchLocalCuratedSymbols(query: String): List<GlobalSearchSuggestion> {
         val q = query.lowercase(Locale.US)
-        val curatedUsAndIndices = listOf(
-            GlobalSearchSuggestion("^NSEI", "NIFTY 50", "NIFTY 50 Index (India)", "NSE", "INDEX", GlobalMarketRegion.INDEX_ETF, "₹"),
-            GlobalSearchSuggestion("^NSEBANK", "BANK NIFTY", "NIFTY Bank Index (India)", "NSE", "INDEX", GlobalMarketRegion.INDEX_ETF, "₹"),
-            GlobalSearchSuggestion("^BSESN", "SENSEX", "BSE SENSEX 30 Index", "BSE", "INDEX", GlobalMarketRegion.INDEX_ETF, "₹"),
-            GlobalSearchSuggestion("^CNXFIN", "FINNIFTY", "NIFTY Financial Services", "NSE", "INDEX", GlobalMarketRegion.INDEX_ETF, "₹"),
-            GlobalSearchSuggestion("^NSEMDCP50", "MIDCAP NIFTY", "NIFTY Midcap Select", "NSE", "INDEX", GlobalMarketRegion.INDEX_ETF, "₹"),
-            GlobalSearchSuggestion("NVDA", "NVDA", "NVIDIA Corporation", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
-            GlobalSearchSuggestion("AAPL", "AAPL", "Apple Inc.", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
-            GlobalSearchSuggestion("MSFT", "MSFT", "Microsoft Corporation", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
-            GlobalSearchSuggestion("TSLA", "TSLA", "Tesla, Inc.", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
-            GlobalSearchSuggestion("AMZN", "AMZN", "Amazon.com, Inc.", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
-            GlobalSearchSuggestion("GOOGL", "GOOGL", "Alphabet Inc.", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
-            GlobalSearchSuggestion("META", "META", "Meta Platforms, Inc.", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
-            GlobalSearchSuggestion("AMD", "AMD", "Advanced Micro Devices", "NASDAQ", "EQUITY", GlobalMarketRegion.US, "$"),
-            GlobalSearchSuggestion("SPY", "SPY", "SPDR S&P 500 ETF Trust", "NYSE Arca", "ETF", GlobalMarketRegion.INDEX_ETF, "$"),
-            GlobalSearchSuggestion("QQQ", "QQQ", "Invesco QQQ Trust (Nasdaq 100)", "NASDAQ", "ETF", GlobalMarketRegion.INDEX_ETF, "$"),
-            GlobalSearchSuggestion("NIFTYBEES.NS", "NIFTYBEES", "Nippon India ETF Nifty 50 BeES", "NSE", "ETF", GlobalMarketRegion.INDEX_ETF, "₹")
-        )
+        val curatedUsAndIndices = curatedUsAndIndexList()
         val nseStocks = NseUniverseRegistry.allStocks.map { meta ->
             GlobalSearchSuggestion(
                 symbol = meta.symbol,
@@ -1229,7 +824,7 @@ class FreePublicMarketDataProvider(
             it.shortSymbol.lowercase(Locale.US).contains(q) ||
                 it.companyName.lowercase(Locale.US).contains(q) ||
                 it.symbol.lowercase(Locale.US).contains(q)
-        }.take(16)
+        }.take(20)
     }
 
     private data class MacroSpec(
@@ -1240,38 +835,12 @@ class FreePublicMarketDataProvider(
         val unit: String
     )
 
-    private data class ParsedYahooChart(
-        val regularMarketPrice: Double,
-        val previousClose: Double,
-        val dayHigh: Double,
-        val dayLow: Double,
-        val regularMarketVolume: Long,
-        val marketTimeMs: Long,
-        val exchangeName: String,
-        val dataStatus: DataStatus,
-        val bars: List<OhlcvBar>,
-        val openPrice: Double = 0.0,
-        val fiftyTwoWeekHigh: Double? = null,
-        val fiftyTwoWeekLow: Double? = null,
-        val marketCap: Double? = null,
-        val currencySymbol: String = "₹",
-        val displayName: String? = null
-    )
-
     private data class NseDirectBundle(
         val fiiDiiFlow: FiiDiiFlowData,
         val niftyDerivatives: DerivativesChainSnapshot,
         val bankNiftyDerivatives: DerivativesChainSnapshot,
         val fiiDiiDerivatives: FiiDiiDerivativesData,
         val finniftyDerivatives: DerivativesChainSnapshot? = null
-    )
-
-    private data class NseSyncResult(
-        val indices: Map<String, IndexQuote>,
-        val indexBars: Map<String, List<OhlcvBar>>,
-        val macroQuotes: List<MacroQuote>,
-        val stocks: Map<String, StockQuote>,
-        val nseDirect: NseDirectBundle
     )
 
     companion object {
@@ -1307,13 +876,6 @@ class FreePublicMarketDataProvider(
             MacroSpec("UST10Y", "^TNX", "US 10Y Treasury Yield", "US 10Y यील्ड", "%"),
             MacroSpec("NIKKEI", "^N225", "Nikkei 225 (Japan)", "निक्केई 225 (जापान)", ""),
             MacroSpec("HANGSENG", "^HSI", "Hang Seng (HK)", "हैंग सेंग (HK)", "")
-        )
-
-        private val HIGH_PRIORITY_INTRADAY_SET = setOf(
-            "RELIANCE", "TCS", "HDFCBANK", "ICICIBANK", "INFY", "SBIN", "BHARTIARTL", "ITC",
-            "LT", "KOTAKBANK", "AXISBANK", "BAJFINANCE", "MARUTI", "M&M", "SUNPHARMA",
-            "TATAMOTORS", "TATASTEEL", "HAL", "BEL", "MAZDOCK", "DLF", "NTPC", "ONGC",
-            "HCLTECH", "WIPRO", "TRENT", "ADANIPORTS", "ADANIENT", "BANKBARODA", "PNB"
         )
 
         fun defaultMarketHttpClient(): OkHttpClient = OkHttpClient.Builder()

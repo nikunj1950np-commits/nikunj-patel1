@@ -47,7 +47,7 @@ class IntradayTipsUpgradesTest {
             dayLow = 24350.0,
             previousClose = 24320.0,
             dataStatus = DataStatus.LIVE,
-            source = "Yahoo Finance (NSE)",
+            source = "Upstox V3 (NSE)",
             lastUpdatedEpochMs = now
         )
 
@@ -165,7 +165,7 @@ class IntradayTipsUpgradesTest {
                 relativeVolume = 1.85,
                 isEma921BullishCross = true
             ),
-            source = "Yahoo Finance",
+            source = "Upstox V3",
             dataStatus = DataStatus.LIVE,
             lastUpdatedEpochMs = now
         )
@@ -194,7 +194,7 @@ class IntradayTipsUpgradesTest {
                 macdHistogram = 0.05,
                 relativeVolume = 0.8
             ),
-            source = "Yahoo Finance",
+            source = "Upstox V3",
             dataStatus = DataStatus.LIVE,
             lastUpdatedEpochMs = now
         )
@@ -268,7 +268,7 @@ class IntradayTipsUpgradesTest {
                 isEma921BullishCross = true
             ),
             dataStatus = DataStatus.LIVE,
-            source = "Yahoo Finance",
+            source = "Upstox V3",
             lastUpdatedEpochMs = now
         )
 
@@ -304,7 +304,7 @@ class IntradayTipsUpgradesTest {
                 relativeVolume = 1.6
             ),
             dataStatus = DataStatus.LIVE,
-            source = "Yahoo Finance",
+            source = "Upstox V3",
             lastUpdatedEpochMs = now
         )
 
@@ -361,7 +361,7 @@ class IntradayTipsUpgradesTest {
             dayLow = 1798.0,
             technicals = StockTechnicals(1820.0, 1840.0, 1815.0, 68.0, 5.0, 2.0, 3.0, 2.0, isEma921BullishCross = true),
             dataStatus = DataStatus.DELAYED,
-            source = "Yahoo Finance",
+            source = "Upstox V3",
             lastUpdatedEpochMs = now
         )
         val staleLiveBull = delayedBull.copy(

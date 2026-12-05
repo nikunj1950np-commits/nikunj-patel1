@@ -280,7 +280,7 @@ class MasterUpgradeEnginesTest {
             dayLow = last.low,
             volume = 1_500_000L, // 3x volume breakout
             dataStatus = DataStatus.EOD,
-            source = "Yahoo Finance (NSE)",
+            source = "NSE Exchange Feed",
             dataTimestampEpochMs = System.currentTimeMillis(),
             allNews = emptyList()
         )
@@ -309,7 +309,7 @@ class MasterUpgradeEnginesTest {
             dayLow = overboughtBars.last().low,
             volume = 1_500_000L,
             dataStatus = DataStatus.EOD,
-            source = "Yahoo Finance (NSE)",
+            source = "NSE Exchange Feed",
             dataTimestampEpochMs = System.currentTimeMillis(),
             allNews = emptyList()
         )
@@ -330,7 +330,7 @@ class MasterUpgradeEnginesTest {
             dayLow = bearLast.low * 0.995,
             volume = 1_600_000L,
             dataStatus = DataStatus.LIVE,
-            source = "Yahoo Finance (NSE)",
+            source = "NSE Exchange Feed",
             dataTimestampEpochMs = System.currentTimeMillis(),
             allNews = emptyList()
         )
@@ -349,7 +349,7 @@ class MasterUpgradeEnginesTest {
             dayLow = 498.0,
             volume = 200_000L,
             dataStatus = DataStatus.DELAYED,
-            source = "Yahoo Finance (NSE)",
+            source = "NSE Exchange Feed",
             dataTimestampEpochMs = System.currentTimeMillis(),
             allNews = emptyList()
         )

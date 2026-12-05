@@ -33,7 +33,7 @@ class MarketRefreshVerificationTest {
 
     @Test
     fun testRateLimitErrorHandlingLogic() {
-        val errorMessage = "HTTP 429 Too Many Requests while fetching Yahoo Finance quotes"
+        val errorMessage = "HTTP 429 Too Many Requests while fetching market data quotes"
         val isRateLimit = errorMessage.contains("429") || errorMessage.contains("403") || errorMessage.contains("Rate limit")
         assertTrue(isRateLimit)
 

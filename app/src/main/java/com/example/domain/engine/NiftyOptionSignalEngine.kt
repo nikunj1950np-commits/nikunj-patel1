@@ -1,5 +1,9 @@
 package com.example.domain.engine
 
+import com.example.data.remote.upstox.AggregatedTimeframeSnapshot
+import com.example.data.remote.upstox.CandleOrigin
+import com.example.data.remote.upstox.CandleSeriesStatus
+import com.example.data.remote.upstox.UpstoxConnectionState
 import com.example.domain.model.DataStatus
 import com.example.domain.model.NiftyIndicatorBreakdown
 import com.example.domain.model.NiftySignalAction
@@ -34,6 +38,87 @@ object NiftyOptionSignalEngine {
     private const val MAX_15M_CANDLE_LAG_MS = 30L * 60L * 1000L
     private const val MACD_EPSILON = 1e-6
 
+    fun evaluateFromUpstoxCandles(
+        cmp: Double,
+        change: Double = 0.0,
+        changePercent: Double = 0.0,
+        connectionState: UpstoxConnectionState,
+        snapshot15m: AggregatedTimeframeSnapshot,
+        snapshot3m: AggregatedTimeframeSnapshot,
+        lastTickTimestampMs: Long,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        previousSignal: NiftySignalResult? = null
+    ): NiftySignalResult {
+        val cmpStatus = when (connectionState) {
+            UpstoxConnectionState.LIVE -> DataStatus.LIVE
+            UpstoxConnectionState.STALE -> DataStatus.DELAYED
+            UpstoxConnectionState.MARKET_CLOSED -> DataStatus.EOD
+            UpstoxConnectionState.DISCONNECTED,
+            UpstoxConnectionState.CONNECTING,
+            UpstoxConnectionState.AUTHENTICATING,
+            UpstoxConnectionState.CONNECTED,
+            UpstoxConnectionState.UNAUTHORIZED,
+            UpstoxConnectionState.ERROR -> DataStatus.UNAVAILABLE
+        }
+
+        val status15m = mapCandleSeriesToDataStatus(snapshot15m.status, connectionState)
+        val status3m = mapCandleSeriesToDataStatus(snapshot3m.status, connectionState)
+
+        val completed15m = snapshot15m.completedCandles
+        val completed3m = snapshot3m.completedCandles
+
+        val hasIncomplete15m = snapshot15m.hasIncompleteCandlesInRecentWindow ||
+            snapshot15m.hasMissingIntervalsInRecentWindow ||
+            completed15m.takeLast(MIN_BARS_REQUIRED).any { it.isIncomplete }
+        val hasIncomplete3m = snapshot3m.hasIncompleteCandlesInRecentWindow ||
+            snapshot3m.hasMissingIntervalsInRecentWindow ||
+            completed3m.takeLast(MIN_BARS_REQUIRED).any { it.isIncomplete } ||
+            (snapshot3m.lastClosedCandle?.isIncomplete == true)
+
+        val volumeAvailable = snapshot3m.isVolumeAvailable
+
+        return evaluateNiftySignal(
+            cmp = cmp,
+            change = change,
+            changePercent = changePercent,
+            bars15m = completed15m.map { it.toOhlcvBar() },
+            bars3m = completed3m.map { it.toOhlcvBar() },
+            dataStatus = cmpStatus,
+            lastUpdatedEpochMs = lastTickTimestampMs,
+            dataSource = "UPSTOX V3 (${CandleOrigin.LOCALLY_AGGREGATED_UPSTOX_TICKS.labelEn})",
+            nowEpochMs = nowEpochMs,
+            bars15mDataStatus = status15m,
+            bars3mDataStatus = status3m,
+            isFromCache = false,
+            previousSignal = previousSignal,
+            hasIncomplete15mCandles = hasIncomplete15m,
+            hasIncomplete3mCandles = hasIncomplete3m,
+            isVolumeAvailable = volumeAvailable,
+            candleOriginLabel = CandleOrigin.LOCALLY_AGGREGATED_UPSTOX_TICKS.labelEn
+        )
+    }
+
+    private fun mapCandleSeriesToDataStatus(
+        seriesStatus: CandleSeriesStatus,
+        connectionState: UpstoxConnectionState
+    ): DataStatus {
+        if (connectionState == UpstoxConnectionState.MARKET_CLOSED || seriesStatus == CandleSeriesStatus.MARKET_CLOSED) {
+            return DataStatus.EOD
+        }
+        if (connectionState != UpstoxConnectionState.LIVE) {
+            return if (connectionState == UpstoxConnectionState.STALE) DataStatus.DELAYED else DataStatus.UNAVAILABLE
+        }
+        return when (seriesStatus) {
+            CandleSeriesStatus.LIVE_COMPLETE -> DataStatus.LIVE
+            CandleSeriesStatus.STALE -> DataStatus.DELAYED
+            CandleSeriesStatus.MARKET_CLOSED -> DataStatus.EOD
+            CandleSeriesStatus.FORMING,
+            CandleSeriesStatus.INCOMPLETE,
+            CandleSeriesStatus.DISCONNECTED,
+            CandleSeriesStatus.UNAVAILABLE -> DataStatus.UNAVAILABLE
+        }
+    }
+
     fun evaluateNiftySignal(
         cmp: Double,
         change: Double = 0.0,
@@ -47,7 +132,11 @@ object NiftyOptionSignalEngine {
         bars15mDataStatus: DataStatus = dataStatus,
         bars3mDataStatus: DataStatus = dataStatus,
         isFromCache: Boolean = false,
-        previousSignal: NiftySignalResult? = null
+        previousSignal: NiftySignalResult? = null,
+        hasIncomplete15mCandles: Boolean = false,
+        hasIncomplete3mCandles: Boolean = false,
+        isVolumeAvailable: Boolean = true,
+        candleOriginLabel: String? = null
     ): NiftySignalResult {
         val confirmations = mutableListOf<String>()
         val invalidationReasons = mutableListOf<String>()
@@ -58,7 +147,8 @@ object NiftyOptionSignalEngine {
         val isCmpLive = dataStatus == DataStatus.LIVE
         val is15mLive = bars15mDataStatus == DataStatus.LIVE
         val is3mLive = bars3mDataStatus == DataStatus.LIVE
-        val isLiveStatus = isCmpLive && is15mLive && is3mLive && !isFromCache
+        val isLiveStatus = isCmpLive && is15mLive && is3mLive && !isFromCache &&
+            !hasIncomplete15mCandles && !hasIncomplete3mCandles
 
         val dataAgeMs = (nowEpochMs - lastUpdatedEpochMs).coerceAtLeast(0L)
         val hasValidTickTimestamp = lastUpdatedEpochMs > 0L && lastUpdatedEpochMs <= nowEpochMs + 60_000L
@@ -69,6 +159,12 @@ object NiftyOptionSignalEngine {
         }
         if (!is15mLive || !is3mLive) {
             invalidationReasons += "Multi-timeframe candle feed status (15m: $bars15mDataStatus, 3m: $bars3mDataStatus) is not LIVE — Live signals blocked."
+        }
+        if (hasIncomplete15mCandles) {
+            invalidationReasons += "Incomplete or gapped 15m tick candles detected — Live signals blocked."
+        }
+        if (hasIncomplete3mCandles) {
+            invalidationReasons += "Incomplete or gapped 3m tick candles detected — Confirmed close entry blocked."
         }
         if (isFromCache) {
             invalidationReasons += "Cached candle snapshot detected — Live signals require fresh non-cached data."
@@ -105,8 +201,8 @@ object NiftyOptionSignalEngine {
         val lastConfirmed3mBar = confirmedBars3m.lastOrNull()
         val last15mBar = bars15m.lastOrNull()
 
-        val hasSufficient15m = bars15m.size >= MIN_BARS_REQUIRED && are15mBarsValid
-        val hasSufficient3m = confirmedBars3m.size >= MIN_BARS_REQUIRED && are3mBarsValid
+        val hasSufficient15m = bars15m.size >= MIN_BARS_REQUIRED && are15mBarsValid && !hasIncomplete15mCandles
+        val hasSufficient3m = confirmedBars3m.size >= MIN_BARS_REQUIRED && are3mBarsValid && !hasIncomplete3mCandles
         if (!hasSufficient15m || !hasSufficient3m) {
             invalidationReasons += "Incomplete candle series (15m: ${bars15m.size}, closed 3m: ${confirmedBars3m.size}, min $MIN_BARS_REQUIRED needed)."
         }
@@ -130,7 +226,7 @@ object NiftyOptionSignalEngine {
         }
 
         val isConfirmedClose = hasSufficient3m && lastConfirmed3mBar != null && !is3mBarFuture &&
-            nowSec >= (lastConfirmed3mBar.timestampSec + BAR_3M_SECONDS)
+            nowSec >= (lastConfirmed3mBar.timestampSec + BAR_3M_SECONDS) && !hasIncomplete3mCandles
 
         val isLiveFreshData = isLiveStatus && isFresh && is3mBarFresh && is15mBarFresh &&
             are15mBarsValid && are3mBarsValid
@@ -143,7 +239,12 @@ object NiftyOptionSignalEngine {
         val ema21_15m = TechnicalIndicatorEngine.calculateEma(closes15, 21)
         val ema50_15m = TechnicalIndicatorEngine.calculateEma(closes15, 50)
         val ema200_15m = TechnicalIndicatorEngine.calculateEma(closes15, 200)
-        val vwap15m = TechnicalIndicatorEngine.calculateVwap(bars15m) ?: closes15.lastOrNull() ?: cmp
+        val vwap15m = TechnicalIndicatorEngine.calculateVwap(bars15m)
+            ?: if (!isVolumeAvailable && bars15m.isNotEmpty()) {
+                bars15m.map { (it.high + it.low + it.close) / 3.0 }.average()
+            } else {
+                closes15.lastOrNull() ?: cmp
+            }
         val macd15m = TechnicalIndicatorEngine.calculateMacd(closes15)
         val macd15mSeries = TechnicalIndicatorEngine.calculateMacdSeries(closes15)
         val prevHist15 = macd15mSeries.histogram.dropLast(1).lastOrNull()?.takeIf { !it.isNaN() }
@@ -215,7 +316,12 @@ object NiftyOptionSignalEngine {
         val is3mMacdBullCross = prevHist3m != null && currHist3m != null && prevHist3m <= 0.0 && currHist3m > 0.0
         val is3mMacdBearCross = prevHist3m != null && currHist3m != null && prevHist3m >= 0.0 && currHist3m < 0.0
 
-        val vwap3m = TechnicalIndicatorEngine.calculateVwap(evalBars3m) ?: closes3m.lastOrNull() ?: cmp
+        val vwap3m = TechnicalIndicatorEngine.calculateVwap(evalBars3m)
+            ?: if (!isVolumeAvailable && evalBars3m.isNotEmpty()) {
+                evalBars3m.map { (it.high + it.low + it.close) / 3.0 }.average()
+            } else {
+                closes3m.lastOrNull() ?: cmp
+            }
         val supertrend3m = TechnicalIndicatorEngine.calculateSupertrend(evalBars3m, 10, 3.0)
         val isStBullish3m = supertrend3m.isBullish.lastOrNull()
         val stLevel3m = supertrend3m.values.lastOrNull()?.takeIf { !it.isNaN() }
@@ -223,10 +329,13 @@ object NiftyOptionSignalEngine {
         val lastVol = evalBars3m.lastOrNull()?.volume ?: 0L
         val histVols = evalBars3m.dropLast(1).map { it.volume }.filter { it > 0L }
         val avgVol20 = if (histVols.size >= 5) histVols.takeLast(20).average() else 0.0
-        val isVolAboveAvg = lastVol > 0L && avgVol20 > 0.0 && lastVol > avgVol20
+        val isVolAboveAvg = isVolumeAvailable && lastVol > 0L && avgVol20 > 0.0 && lastVol > avgVol20
+        val isVolGateSatisfied = if (isVolumeAvailable) isVolAboveAvg else true
 
-        if (lastVol <= 0L && evalBars3m.isNotEmpty()) {
+        if (isVolumeAvailable && lastVol <= 0L && evalBars3m.isNotEmpty()) {
             invalidationReasons += "3m Volume unavailable (0) — Volume above 20-period average is mandatory."
+        } else if (!isVolumeAvailable) {
+            confirmations += "Volume: Unavailable (Spot Index Tick Feed — not fabricated)"
         }
 
         // CE 3m Entry Conditions
@@ -244,7 +353,7 @@ object NiftyOptionSignalEngine {
 
         val ceEntryConditionsMet = primaryTrend15m == TimeframeTrend.BULLISH &&
             is3mCeEma && is3mCeRsi && is3mCeMacd && is3mCeVwap && is3mCeSupertrend &&
-            isVolAboveAvg && isConfirmedClose
+            isVolGateSatisfied && isConfirmedClose
 
         // PE 3m Entry Conditions
         val is3mPeEma = ema9_3m != null && ema21_3m != null && ema9_3m < ema21_3m
@@ -261,7 +370,7 @@ object NiftyOptionSignalEngine {
 
         val peEntryConditionsMet = primaryTrend15m == TimeframeTrend.BEARISH &&
             is3mPeEma && is3mPeRsi && is3mPeMacd && is3mPeVwap && is3mPeSupertrend &&
-            isVolAboveAvg && isConfirmedClose
+            isVolGateSatisfied && isConfirmedClose
 
         // Add granular confirmations
         if (is3mCeEma) confirmations += "3m EMA 9 > EMA 21 bullish momentum"
@@ -339,6 +448,7 @@ object NiftyOptionSignalEngine {
 
         // Pillar 7: Volume (10 pts)
         val volumeScore = when {
+            !isVolumeAvailable -> 0
             isVolAboveAvg && lastVol >= (avgVol20 * 1.25) -> 10
             isVolAboveAvg -> 8
             lastVol > 0L -> 4
@@ -384,14 +494,15 @@ object NiftyOptionSignalEngine {
             NiftySignalAction.BUY_CE -> "CE Entry Confirmed (15m Bullish + 3m Momentum Aligned)"
             NiftySignalAction.BUY_PE -> "PE Entry Confirmed (15m Bearish + 3m Momentum Aligned)"
             NiftySignalAction.WAIT -> when {
+                hasIncomplete3mCandles || hasIncomplete15mCandles -> "Incomplete Tick Candle Coverage (Entry Blocked)"
                 !isLiveFreshData -> "Waiting for Fresh LIVE 15m & 3m Exchange Feed"
                 !isConfirmedClose -> "Waiting for Confirmed 3m Candle Close"
                 isConflictingTrend -> "Conflicting Timeframe Trends (15m vs 3m)"
                 primaryTrend15m == TimeframeTrend.SIDEWAYS -> "15m Primary Trend is Sideways (No Clear Trend)"
                 targetDirectionIsCe && !is3mCeRsi -> "Waiting for 3m RSI > 55 confirmation"
-                targetDirectionIsCe && !isVolAboveAvg -> "Waiting for 3m Volume > 20MA confirmation"
+                targetDirectionIsCe && isVolumeAvailable && !isVolAboveAvg -> "Waiting for 3m Volume > 20MA confirmation"
                 !targetDirectionIsCe && !is3mPeRsi -> "Waiting for 3m RSI < 45 confirmation"
-                !targetDirectionIsCe && !isVolAboveAvg -> "Waiting for 3m Volume > 20MA confirmation"
+                !targetDirectionIsCe && isVolumeAvailable && !isVolAboveAvg -> "Waiting for 3m Volume > 20MA confirmation"
                 else -> "Setup Forming — Waiting for Final Multi-Indicator Alignment"
             }
             NiftySignalAction.NO_TRADE -> if (!hasSufficient15m || !hasSufficient3m) {
@@ -531,9 +642,25 @@ object NiftyOptionSignalEngine {
             vwap3m = vwap3m,
             supertrendLevel3m = stLevel3m,
             isSupertrendBullish3m = isStBullish3m,
-            volume3m = lastVol,
-            avgVolume20_3m = avgVol20,
-            isConfirmedCandleClose = isConfirmedClose
+            volume3m = if (isVolumeAvailable) lastVol else null,
+            avgVolume20_3m = if (isVolumeAvailable && avgVol20 > 0.0) avgVol20 else null,
+            isConfirmedCandleClose = isConfirmedClose,
+            isVolumeAvailable = isVolumeAvailable
+        )
+
+        val tradeQuality = TradeQualityScoreEngine.calculateTradeQualityScore(
+            isCeDirection = targetDirectionIsCe,
+            primaryTrend15m = primaryTrend15m,
+            isEmaAligned = if (targetDirectionIsCe) is3mCeEma else is3mPeEma,
+            isVwapAligned = if (targetDirectionIsCe) is3mCeVwap else is3mPeVwap,
+            pcr = null,
+            isOiBullishOrBearish = true,
+            isVolumeAvailable = isVolumeAvailable,
+            isVolumeAboveAvg = isVolAboveAvg,
+            isAtSupportOrResistance = marketStructureScore >= 5,
+            isConfirmedClose = isConfirmedClose,
+            isDataFresh = isLiveFreshData,
+            dataStatus = if (isLiveFreshData) DataStatus.LIVE else minNonLiveStatus(dataStatus, bars15mDataStatus, bars3mDataStatus)
         )
 
         return NiftySignalResult(
@@ -562,7 +689,9 @@ object NiftyOptionSignalEngine {
             isDuplicateSetup = isDuplicateSetup,
             exitAlertReason = exitAlertReason,
             bars15mTimestampSec = last15mBar?.timestampSec,
-            bars3mTimestampSec = lastConfirmed3mBar?.timestampSec
+            bars3mTimestampSec = lastConfirmed3mBar?.timestampSec,
+            candleOriginLabel = candleOriginLabel,
+            tradeQualityScore = tradeQuality
         )
     }
 

@@ -7,6 +7,7 @@ import com.example.data.remote.MarketFeedBundle
 import com.example.data.remote.NseDirectPublicBundle
 import com.example.data.remote.ParsedStockTimeframe
 import com.example.data.remote.QuickLiveQuote
+import com.example.data.remote.upstox.UpstoxInstrumentMasterManager
 import com.example.domain.engine.MarketSessionEngine
 import com.example.domain.engine.NseUniverseRegistry
 import com.example.domain.engine.TechnicalIndicatorEngine
@@ -35,7 +36,10 @@ import java.util.TimeZone
  */
 class IiflReadOnlyMarketDataProvider(
     private val iiflRepository: IiflReadOnlyRepository,
-    private val fallbackPublicProvider: FreePublicMarketDataProvider = FreePublicMarketDataProvider()
+    private val upstoxInstrumentManager: UpstoxInstrumentMasterManager? = null,
+    private val fallbackPublicProvider: FreePublicMarketDataProvider = FreePublicMarketDataProvider(
+        upstoxInstrumentManager = upstoxInstrumentManager
+    )
 ) : MarketDataProvider {
 
     override val providerName: String

@@ -44,7 +44,7 @@ class AdvancedMacroBiasTest {
                 price = 6000.0,
                 changePercent = 0.8,
                 dataStatus = DataStatus.DELAYED,
-                source = "Yahoo Finance",
+                source = "Global Macro Feed",
                 lastUpdatedEpochMs = System.currentTimeMillis()
             ),
             MacroQuote(
@@ -89,7 +89,7 @@ class AdvancedMacroBiasTest {
                 price = 6000.0,
                 changePercent = 1.2,
                 dataStatus = DataStatus.DELAYED,
-                source = "Yahoo",
+                source = "Global Macro Feed",
                 lastUpdatedEpochMs = System.currentTimeMillis()
             )
         )

@@ -3,6 +3,7 @@ package com.example
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -95,6 +96,7 @@ import com.example.data.remote.iifl.DataStoreIiflBackendSettingsStore
 import com.example.data.remote.iifl.IiflReadOnlyMarketDataProvider
 import com.example.data.remote.iifl.IiflReadOnlyRepository
 import com.example.data.remote.upstox.EncryptedUpstoxTokenStorage
+import com.example.data.remote.upstox.UpstoxInstrumentMasterManager
 import com.example.data.remote.upstox.UpstoxV3MarketDataClient
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.ChartTimeframe
@@ -102,10 +104,12 @@ import com.example.domain.model.IndexListCategory
 import com.example.domain.model.IntradayTipSignal
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.performGoogleSignOut
+import com.example.ui.auth.shouldShowAuthScreen
 import com.example.ui.screens.BreadthAndSectorsScreen
 import com.example.ui.screens.BreakoutAndCalculatorScreen
 import com.example.ui.screens.CommandCenterScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.LiveDiagnosticsScreen
 import com.example.ui.screens.EconomicCalendarAndJournalScreen
 import com.example.ui.screens.FiiDiiIntelligenceScreen
 import com.example.ui.screens.GlobalIntelScreen
@@ -230,10 +234,13 @@ private fun AppAuthGate() {
 
     DisposableEffect(firebaseConfigured) {
         if (!firebaseConfigured) {
+            Log.d("AuthGate", "Firebase unconfigured; AuthStateListener not attached")
             onDispose { }
         } else {
             val listener = FirebaseAuth.AuthStateListener { auth ->
-                currentUser = auth.currentUser
+                val active = auth.currentUser
+                Log.d("AuthGate", "AuthStateListener fired: isAuthenticated=${active != null}, hasUid=${!active?.uid.isNullOrBlank()}")
+                currentUser = active
             }
             Firebase.auth.addAuthStateListener(listener)
             onDispose { Firebase.auth.removeAuthStateListener(listener) }
@@ -241,10 +248,23 @@ private fun AppAuthGate() {
     }
 
     val user = currentUser
-    if (user == null && !continueMarketPreview) {
+    val showAuthScreen = shouldShowAuthScreen(
+        hasActiveFirebaseUser = user != null,
+        continueMarketPreview = continueMarketPreview
+    )
+    LaunchedEffect(showAuthScreen, user != null, continueMarketPreview) {
+        Log.d(
+            "AuthGate",
+            "Navigation state: destination=${if (showAuthScreen) "AuthScreen" else "IndiaUsWatchTerminalHost"}, hasUser=${user != null}, previewMode=$continueMarketPreview"
+        )
+    }
+
+    if (showAuthScreen) {
         AuthScreen(
             onAuthSuccess = {
-                currentUser = if (firebaseConfigured) Firebase.auth.currentUser else null
+                val active = if (firebaseConfigured) Firebase.auth.currentUser else null
+                Log.d("AuthGate", "onAuthSuccess triggered: hasUser=${active != null}, hasUid=${!active?.uid.isNullOrBlank()}")
+                currentUser = active
             },
             onContinueMarketOnly = { continueMarketPreview = true },
             isFirebaseConfigured = firebaseConfigured
@@ -257,9 +277,12 @@ private fun AppAuthGate() {
                 userEmail = user?.email,
                 firebaseConfigured = firebaseConfigured,
                 onAuthChanged = {
-                    currentUser = if (firebaseConfigured) Firebase.auth.currentUser else null
+                    val active = if (firebaseConfigured) Firebase.auth.currentUser else null
+                    Log.d("AuthGate", "onAuthChanged triggered: hasUser=${active != null}, hasUid=${!active?.uid.isNullOrBlank()}")
+                    currentUser = active
                 },
                 onSignedOut = {
+                    Log.d("AuthGate", "onSignedOut triggered: resetting to AuthScreen")
                     continueMarketPreview = false
                     currentUser = null
                 }
@@ -296,6 +319,7 @@ private sealed interface TerminalOverlay {
     data class CalendarJournalAlerts(val initialTab: Int = 0) : TerminalOverlay
     data object GlobalSearch : TerminalOverlay
     data class IntradayTipsMonitor(val initialTab: Int = 0) : TerminalOverlay
+    data object LiveDiagnostics : TerminalOverlay
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -323,7 +347,11 @@ private fun IndiaUsWatchTerminalHost(
                 } else {
                     null
                 }
-                val historyDao = MarketHistoryDatabase.getInstance(app).marketHistoryDao()
+                val marketDb = MarketHistoryDatabase.getInstance(app)
+                val historyDao = marketDb.marketHistoryDao()
+                val upstoxInstrumentManager = UpstoxInstrumentMasterManager(
+                    dao = marketDb.upstoxInstrumentDao()
+                )
                 val aiRepo = if (firebaseConfigured) {
                     GeminiMarketAiService()
                 } else {
@@ -333,7 +361,8 @@ private fun IndiaUsWatchTerminalHost(
                     settingsStore = DataStoreIiflBackendSettingsStore(app)
                 )
                 val marketProvider = IiflReadOnlyMarketDataProvider(
-                    iiflRepository = iiflRepo
+                    iiflRepository = iiflRepo,
+                    upstoxInstrumentManager = upstoxInstrumentManager
                 )
                 val upstoxStorage = EncryptedUpstoxTokenStorage(app)
                 val upstoxClient = UpstoxV3MarketDataClient(tokenStorage = upstoxStorage)
@@ -345,7 +374,8 @@ private fun IndiaUsWatchTerminalHost(
                     aiService = aiRepo,
                     iiflRepository = iiflRepo,
                     upstoxTokenStorage = upstoxStorage,
-                    upstoxClient = upstoxClient
+                    upstoxClient = upstoxClient,
+                    upstoxInstrumentManager = upstoxInstrumentManager
                 )
             }
         }
@@ -414,6 +444,7 @@ private fun IndiaUsWatchTerminalHost(
             val popped = overlayStack.last()
             if (popped is TerminalOverlay.StockAnalysis) {
                 viewModel.setActiveChartTip(null)
+                viewModel.clearActiveStockChart()
             }
             overlayStack = overlayStack.dropLast(1)
         }
@@ -461,6 +492,10 @@ private fun IndiaUsWatchTerminalHost(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .clickable {
+                                    if (overlayStack.any { it is TerminalOverlay.StockAnalysis }) {
+                                        viewModel.setActiveChartTip(null)
+                                        viewModel.clearActiveStockChart()
+                                    }
                                     overlayStack = emptyList()
                                     selectedTab = 0
                                 }
@@ -551,6 +586,10 @@ private fun IndiaUsWatchTerminalHost(
                             NavigationBarItem(
                                 selected = activeOverlay == null && selectedTab == tab.index,
                                 onClick = {
+                                    if (overlayStack.any { it is TerminalOverlay.StockAnalysis }) {
+                                        viewModel.setActiveChartTip(null)
+                                        viewModel.clearActiveStockChart()
+                                    }
                                     overlayStack = emptyList()
                                     selectedTab = tab.index
                                 },
@@ -587,6 +626,10 @@ private fun IndiaUsWatchTerminalHost(
                             NavigationRailItem(
                                 selected = activeOverlay == null && selectedTab == tab.index,
                                 onClick = {
+                                    if (overlayStack.any { it is TerminalOverlay.StockAnalysis }) {
+                                        viewModel.setActiveChartTip(null)
+                                        viewModel.clearActiveStockChart()
+                                    }
                                     overlayStack = emptyList()
                                     selectedTab = tab.index
                                 },
@@ -742,6 +785,7 @@ private fun IndiaUsWatchTerminalHost(
                                     onBack = ::popOverlay,
                                     onQueryChange = viewModel::searchGlobalStocks,
                                     onSelectSymbol = { sym ->
+                                        viewModel.trackSearchOpenedInstrument(sym)
                                         popOverlay()
                                         pushOverlay(TerminalOverlay.StockAnalysis(sym))
                                     }
@@ -766,6 +810,13 @@ private fun IndiaUsWatchTerminalHost(
                                     onToggleAlerts = viewModel::toggleIntradaySignalAlerts,
                                     onEnsureTipsChartsLoaded = { viewModel.refreshIntradayTipsCharts(context, force = false) },
                                     onOpenTipChart = { tip -> pushOverlay(TerminalOverlay.StockAnalysis(tip.symbol, tip)) }
+                                )
+
+                                TerminalOverlay.LiveDiagnostics -> LiveDiagnosticsScreen(
+                                    state = uiState,
+                                    onBack = ::popOverlay,
+                                    onReconnectUpstox = viewModel::reconnectUpstoxFeed,
+                                    onExportReport = viewModel::generateDiagnosticReport
                                 )
                             }
                         } else when (selectedTab) {
@@ -913,7 +964,9 @@ private fun IndiaUsWatchTerminalHost(
                                 onSyncIiflContractMaster = { viewModel.syncIiflInstrumentMaster() },
                                 onSaveUpstoxToken = viewModel::saveUpstoxAnalyticsToken,
                                 onClearUpstoxToken = viewModel::clearUpstoxAnalyticsToken,
-                                onReconnectUpstox = viewModel::reconnectUpstoxFeed
+                                onReconnectUpstox = viewModel::reconnectUpstoxFeed,
+                                onOpenLiveDiagnostics = { pushOverlay(TerminalOverlay.LiveDiagnostics) },
+                                onSyncUpstoxInstrumentMaster = { viewModel.syncUpstoxInstrumentMaster(force = true) }
                             )
 
                             5 -> IntradayTipsAndLiveMonitorScreen(
@@ -982,7 +1035,9 @@ private fun IndiaUsWatchTerminalHost(
                                 onSyncIiflContractMaster = { viewModel.syncIiflInstrumentMaster() },
                                 onSaveUpstoxToken = viewModel::saveUpstoxAnalyticsToken,
                                 onClearUpstoxToken = viewModel::clearUpstoxAnalyticsToken,
-                                onReconnectUpstox = viewModel::reconnectUpstoxFeed
+                                onReconnectUpstox = viewModel::reconnectUpstoxFeed,
+                                onOpenLiveDiagnostics = { pushOverlay(TerminalOverlay.LiveDiagnostics) },
+                                onSyncUpstoxInstrumentMaster = { viewModel.syncUpstoxInstrumentMaster(force = true) }
                             )
                         }
                     }

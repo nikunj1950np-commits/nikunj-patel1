@@ -302,7 +302,7 @@ class GeminiMarketAiService : MarketAiRepository {
         val istStamp = formatIstTimestamp(nowMs)
 
         val dataSources = buildList {
-            add("Yahoo Finance Public (NSE/BSE/US/Asia/FX/Commodities)")
+            add("Upstox V3 Market Terminal")
             add("Official RSS (PIB, RBI, SEBI, Federal Reserve, White House)")
             if (fiiDiiFlow?.fiiNetCrore != null) add(fiiDiiFlow.source)
             if (niftyDerivatives?.pcr != null) add(niftyDerivatives.source)
@@ -814,7 +814,7 @@ class GeminiMarketAiService : MarketAiRepository {
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
         val istStamp = formatIstTimestamp(nowMs)
         val dataSources = buildList {
-            add("Yahoo Finance Public (NSE/BSE/US/Asia/FX/Commodities)")
+            add("Upstox V3 Live Feed & Official NSE/Macro Sources")
             add("Official RSS (PIB, RBI, SEBI, Federal Reserve, White House)")
             if (fiiDiiFlow?.fiiNetCrore != null) add(fiiDiiFlow.source)
         }

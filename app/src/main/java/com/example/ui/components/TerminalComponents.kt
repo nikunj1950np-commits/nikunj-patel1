@@ -47,9 +47,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.example.domain.model.ApiConnectionStatus
+import com.example.data.remote.upstox.UpstoxConnectionState
 import com.example.domain.model.DataStatus
 import com.example.domain.model.HistoricalBreadthPoint
+import com.example.domain.model.IndexQuote
 import com.example.domain.model.MarketCondition
 import com.example.domain.model.MarketStrengthAssessment
 import com.example.domain.model.NewsSentiment
@@ -169,86 +170,214 @@ fun SentimentPill(sentiment: NewsSentiment, isHindi: Boolean) {
 }
 
 @Composable
-fun ConnectionStatusBar(
-    connectionStatus: ApiConnectionStatus,
-    providerName: String,
-    lastSyncMs: Long,
-    statusDetail: String,
+fun UpstoxConnectionStatusCard(
+    tokenConfigured: Boolean,
+    upstoxConnectionState: UpstoxConnectionState,
+    lastTickMs: Long,
+    tickAgeSeconds: Long?,
+    decodedTickCount: Long,
+    niftyQuote: IndexQuote?,
+    bankNiftyQuote: IndexQuote?,
+    upstoxNiftyLtp: Double?,
+    upstoxBankNiftyLtp: Double?,
     isRefreshing: Boolean,
     isHindi: Boolean,
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val (accent, icon) = when (connectionStatus) {
-        ApiConnectionStatus.CONNECTED -> BullishEmerald to Icons.Default.CheckCircle
-        ApiConnectionStatus.PARTIAL -> SaffronAmber to Icons.Default.Warning
-        ApiConnectionStatus.OFFLINE -> BearishCrimson to Icons.Default.ErrorOutline
-        ApiConnectionStatus.SYNCING -> TelemetryCyan to Icons.Default.Sync
+    val effectiveStatusLabel = if (!tokenConfigured) {
+        "NOT CONFIGURED"
+    } else {
+        upstoxConnectionState.name
     }
+
+    val (accent, icon) = when {
+        !tokenConfigured -> NeutralSlate to Icons.Default.ErrorOutline
+        upstoxConnectionState == UpstoxConnectionState.LIVE -> BullishEmerald to Icons.Default.CheckCircle
+        upstoxConnectionState == UpstoxConnectionState.CONNECTED -> TelemetryCyan to Icons.Default.CheckCircle
+        upstoxConnectionState == UpstoxConnectionState.CONNECTING ||
+            upstoxConnectionState == UpstoxConnectionState.AUTHENTICATING -> TelemetryCyan to Icons.Default.Sync
+        upstoxConnectionState == UpstoxConnectionState.STALE -> SaffronAmber to Icons.Default.Warning
+        upstoxConnectionState == UpstoxConnectionState.UNAUTHORIZED ||
+            upstoxConnectionState == UpstoxConnectionState.ERROR -> BearishCrimson to Icons.Default.ErrorOutline
+        upstoxConnectionState == UpstoxConnectionState.MARKET_CLOSED -> TelemetryCyan to Icons.Default.ErrorOutline
+        else -> BearishCrimson to Icons.Default.ErrorOutline
+    }
+
+    val freshnessStatus = when {
+        !tokenConfigured -> DataStatus.UNAVAILABLE
+        upstoxConnectionState == UpstoxConnectionState.LIVE -> DataStatus.LIVE
+        upstoxConnectionState == UpstoxConnectionState.STALE -> DataStatus.DELAYED
+        upstoxConnectionState == UpstoxConnectionState.MARKET_CLOSED -> DataStatus.EOD
+        else -> DataStatus.UNAVAILABLE
+    }
+
+    val lastTickFormatted = if (lastTickMs > 0L) {
+        SimpleDateFormat("HH:mm:ss 'IST'", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+        }.format(Date(lastTickMs))
+    } else {
+        "None"
+    }
+    val ageDisplay = tickAgeSeconds?.let { "${it}s" } ?: "N/A"
+
+    val niftyStatus = niftyQuote?.dataStatus ?: DataStatus.UNAVAILABLE
+    val bankStatus = bankNiftyQuote?.dataStatus ?: DataStatus.UNAVAILABLE
+    val niftyLtp = upstoxNiftyLtp ?: niftyQuote?.price
+    val bankLtp = upstoxBankNiftyLtp ?: bankNiftyQuote?.price
 
     Card(
         colors = CardDefaults.cardColors(containerColor = CarbonSurface),
-        border = BorderStroke(1.dp, HairlineBorder),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
         shape = RoundedCornerShape(12.dp),
-        modifier = modifier.fillMaxWidth()
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("upstox_dashboard_connection_card")
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(8.dp))
-                Column {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "UPSTOX $effectiveStatusLabel",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = accent,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.testTag("upstox_dashboard_status_badge")
+                            )
+                            DataStatusBadge(status = freshnessStatus, isHindi = isHindi)
+                        }
                         Text(
-                            text = if (isHindi) connectionStatus.labelHi else connectionStatus.labelEn,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accent,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = " • ${formatEpochTimestamp(lastSyncMs)}",
+                            text = if (tokenConfigured) {
+                                "Source: UPSTOX V3 • Freshness: ${if (isHindi) freshnessStatus.labelHi else freshnessStatus.labelEn}"
+                            } else {
+                                "Source: UPSTOX V3 • Configure Analytics Token in Settings"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Text(
-                        text = "$providerName — $statusDetail",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                }
+                IconButton(
+                    onClick = onRefresh,
+                    enabled = !isRefreshing,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("refresh_market_button")
+                ) {
+                    if (isRefreshing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = TelemetryCyan
+                        )
+                    } else {
+                        Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = "Refresh live market data",
+                            tint = TelemetryCyan
+                        )
+                    }
                 }
             }
-            IconButton(
-                onClick = onRefresh,
-                enabled = !isRefreshing,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("refresh_market_button")
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                if (isRefreshing) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = TelemetryCyan
-                    )
-                } else {
-                    Icon(
-                        Icons.Default.Refresh,
-                        contentDescription = "Refresh live market data",
-                        tint = TelemetryCyan
-                    )
+                Text(
+                    text = "Last Tick: $lastTickFormatted",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "Age: $ageDisplay • Ticks: $decodedTickCount",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Surface(
+                    color = SlateCard,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "NIFTY: ${formatInrPrice(niftyLtp)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = niftyStatus.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (niftyStatus == DataStatus.LIVE) BullishEmerald else SaffronAmber,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Surface(
+                    color = SlateCard,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "BANK: ${formatInrPrice(bankLtp)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = bankStatus.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (bankStatus == DataStatus.LIVE) BullishEmerald else SaffronAmber,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 }
             }
         }

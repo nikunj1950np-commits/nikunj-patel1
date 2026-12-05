@@ -22,7 +22,8 @@ object UpstoxProtobufDecoder {
 
     fun decodeFeedResponse(bytes: ByteArray): List<UpstoxTick> {
         if (bytes.isEmpty()) return emptyList()
-        val ticks = mutableListOf<UpstoxTick>()
+        val rawTicks = mutableListOf<UpstoxTick>()
+        var feedCurrentTs = 0L
         val reader = ProtobufReader(bytes)
 
         try {
@@ -40,22 +41,37 @@ object UpstoxProtobufDecoder {
                             val mapEntryReader = reader.readSubReader()
                             val tick = decodeFeedMapEntry(mapEntryReader)
                             if (tick != null) {
-                                ticks.add(tick)
+                                rawTicks.add(tick)
                             }
                         } else {
                             reader.skipField(wireType)
                         }
                     }
                     3 -> { // int64 current_ts
-                        reader.skipField(wireType)
+                        if (wireType == 0) {
+                            val ts = reader.readVarint()
+                            if (ts > 0L) feedCurrentTs = ts
+                        } else {
+                            reader.skipField(wireType)
+                        }
                     }
                     else -> reader.skipField(wireType)
                 }
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Error decoding Upstox FeedResponse protobuf binary: ${e.message}")
+            try {
+                Log.w(TAG, "Error decoding Upstox FeedResponse protobuf binary: ${e.message}")
+            } catch (_: Throwable) {}
         }
-        return ticks
+
+        // Only use FeedResponse.current_ts when per-feed LTT/timestamp is absent; never use System.currentTimeMillis()
+        return rawTicks.map { tick ->
+            if (tick.timestampEpochMs <= 0L && feedCurrentTs > 0L) {
+                tick.copy(timestampEpochMs = feedCurrentTs)
+            } else {
+                tick
+            }
+        }
     }
 
     private fun decodeFeedMapEntry(reader: ProtobufReader): UpstoxTick? {
@@ -102,7 +118,7 @@ object UpstoxProtobufDecoder {
                             instrumentKey = key,
                             ltp = ltpc.ltp,
                             volume = ltpc.ltq,
-                            timestampEpochMs = if (ltpc.ltt > 0L) ltpc.ltt else System.currentTimeMillis(),
+                            timestampEpochMs = if (ltpc.ltt > 0L) ltpc.ltt else 0L,
                             closePrice = ltpc.cp
                         )
                     } else reader.skipField(wireType)
@@ -171,7 +187,7 @@ object UpstoxProtobufDecoder {
         val effectiveTs = when {
             ltpc.ltt > 0L -> ltpc.ltt
             timestamp > 0L -> timestamp
-            else -> System.currentTimeMillis()
+            else -> 0L
         }
 
         return UpstoxTick(
@@ -228,7 +244,7 @@ object UpstoxProtobufDecoder {
         val effectiveTs = when {
             ltpc.ltt > 0L -> ltpc.ltt
             timestamp > 0L -> timestamp
-            else -> System.currentTimeMillis()
+            else -> 0L
         }
 
         return UpstoxTick(

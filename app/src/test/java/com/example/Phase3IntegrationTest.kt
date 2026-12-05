@@ -168,7 +168,7 @@ class Phase3IntegrationTest {
                 price = 6020.0,
                 changePercent = 0.95,
                 dataStatus = DataStatus.DELAYED,
-                source = "Yahoo Finance",
+                source = "Global Macro Feed",
                 lastUpdatedEpochMs = System.currentTimeMillis()
             ),
             MacroQuote(

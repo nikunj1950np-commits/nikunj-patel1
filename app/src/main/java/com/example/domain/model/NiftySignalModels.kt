@@ -1,5 +1,7 @@
 package com.example.domain.model
 
+import com.example.domain.engine.TradeQualityScoreBreakdown
+
 enum class TimeframeTrend(val labelEn: String, val labelHi: String) {
     BULLISH("BULLISH", "तेजी"),
     BEARISH("BEARISH", "मंदी"),
@@ -53,7 +55,8 @@ data class NiftyIndicatorBreakdown(
     val isSupertrendBullish3m: Boolean? = null,
     val volume3m: Long? = null,
     val avgVolume20_3m: Double? = null,
-    val isConfirmedCandleClose: Boolean = true
+    val isConfirmedCandleClose: Boolean = true,
+    val isVolumeAvailable: Boolean = true
 )
 
 data class NiftySignalResult(
@@ -82,5 +85,7 @@ data class NiftySignalResult(
     val isDuplicateSetup: Boolean = false,
     val exitAlertReason: String? = null,
     val bars15mTimestampSec: Long? = null,
-    val bars3mTimestampSec: Long? = null
+    val bars3mTimestampSec: Long? = null,
+    val candleOriginLabel: String? = null,
+    val tradeQualityScore: TradeQualityScoreBreakdown? = null
 )

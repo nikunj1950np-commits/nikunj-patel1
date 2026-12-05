@@ -91,7 +91,7 @@ class AdvancedMarketScannerTest {
             dayLow = 999.0,
             technicals = tech,
             dataStatus = DataStatus.HISTORICAL,
-            source = "Yahoo Finance",
+            source = "NSE Exchange Feed",
             lastUpdatedEpochMs = System.currentTimeMillis()
         )
         val results = AdvancedMarketScannerEngine.scanIntraday(listOf(stock), "5m")
@@ -129,7 +129,7 @@ class AdvancedMarketScannerTest {
             dayLow = 1990.0,
             technicals = tech,
             dataStatus = DataStatus.EOD,
-            source = "Yahoo Finance",
+            source = "NSE Exchange Feed",
             lastUpdatedEpochMs = nowMs - 6 * 60 * 60 * 1000L
         )
         val results = AdvancedMarketScannerEngine.scanSwing(listOf(eodStock), nowEpochMs = nowMs)

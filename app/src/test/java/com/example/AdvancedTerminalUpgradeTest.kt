@@ -134,7 +134,7 @@ class AdvancedTerminalUpgradeTest {
             dayHigh = spot + 10.0,
             dayLow = spot - 220.0,
             dataStatus = DataStatus.LIVE,
-            source = "Yahoo Finance",
+            source = "Upstox V3 Feed",
             lastUpdatedEpochMs = now
         )
         val bullishBreadth = MarketBreadthSummary(
@@ -151,7 +151,7 @@ class AdvancedTerminalUpgradeTest {
             overallStrengthEn = "Strong",
             overallStrengthHi = "मजबूत",
             dataStatus = DataStatus.LIVE,
-            source = "Yahoo Finance",
+            source = "NSE Exchange Feed",
             lastUpdatedEpochMs = now,
             coverageNote = "50/50"
         )
@@ -196,7 +196,7 @@ class AdvancedTerminalUpgradeTest {
                 relativeVolume = 0.9
             ),
             dataStatus = DataStatus.DELAYED,
-            source = "Yahoo",
+            source = "NSE Exchange Feed",
             lastUpdatedEpochMs = now
         )
 
@@ -309,7 +309,7 @@ class AdvancedTerminalUpgradeTest {
                     relativeVolume = 1.4
                 ),
                 dataStatus = DataStatus.DELAYED,
-                source = "Yahoo",
+                source = "NSE Exchange Feed",
                 lastUpdatedEpochMs = 1_000L,
                 fiftyTwoWeekHigh = 1708.0,
                 fiftyTwoWeekLow = 1400.0
@@ -338,7 +338,7 @@ class AdvancedTerminalUpgradeTest {
                     relativeVolume = 1.2
                 ),
                 dataStatus = DataStatus.DELAYED,
-                source = "Yahoo",
+                source = "NSE Exchange Feed",
                 lastUpdatedEpochMs = 1_000L,
                 fiftyTwoWeekHigh = 1350.0,
                 fiftyTwoWeekLow = 1094.0
@@ -394,7 +394,7 @@ class AdvancedTerminalUpgradeTest {
             dayLow = 149.0,
             volume = 45_000_000L,
             dataStatus = DataStatus.DELAYED,
-            source = "Yahoo Finance (NMS)",
+            source = "US Exchange Feed (NMS)",
             dataTimestampEpochMs = istEpoch(2026, 6, 10, 20, 0),
             allNews = emptyList(),
             openPrice = 151.0,

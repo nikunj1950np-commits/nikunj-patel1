@@ -74,7 +74,7 @@ class NiftyOptionSignalEngineTest {
             bars3m = bars3m,
             dataStatus = DataStatus.DELAYED,
             lastUpdatedEpochMs = nowMs,
-            dataSource = "Yahoo Finance NSE Public Feed (15m Delayed)",
+            dataSource = "NSE Public Feed (Delayed)",
             nowEpochMs = nowMs
         )
 
@@ -97,7 +97,7 @@ class NiftyOptionSignalEngineTest {
             bars3m = bars3m,
             dataStatus = DataStatus.LIVE,
             lastUpdatedEpochMs = nowMs,
-            dataSource = "Upstox + Yahoo Bars",
+            dataSource = "Upstox V3 + Delayed Candle Feed",
             nowEpochMs = nowMs,
             bars15mDataStatus = DataStatus.DELAYED,
             bars3mDataStatus = DataStatus.DELAYED

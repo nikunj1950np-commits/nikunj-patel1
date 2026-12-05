@@ -159,8 +159,8 @@ enum class StockSortOption(val labelEn: String, val labelHi: String) {
 enum class ChartTimeframe(
     val id: String,
     val label: String,
-    val yahooRange: String,
-    val yahooInterval: String,
+    val lookbackRange: String,
+    val candleInterval: String,
     val holdingPeriodEn: String,
     val resampleGroupSize: Int = 1
 ) {

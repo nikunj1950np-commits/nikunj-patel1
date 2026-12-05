@@ -84,9 +84,9 @@ import com.example.domain.model.SectorMetrics
 import com.example.domain.model.SignalAction
 import com.example.domain.model.StockQuote
 import com.example.ui.components.BreadthProgressBar
-import com.example.ui.components.ConnectionStatusBar
 import com.example.ui.components.DataStatusBadge
 import com.example.ui.components.DivergenceAlertBanner
+import com.example.ui.components.UpstoxConnectionStatusCard
 import com.example.ui.components.MarketBreadthHistoryChart
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SentimentPill
@@ -96,6 +96,8 @@ import com.example.ui.components.formatIstTimestamp
 import com.example.ui.components.formatSignedPct
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.draw.clip
+import com.example.data.remote.upstox.CandleSeriesStatus
+import com.example.data.remote.upstox.UpstoxConnectionState
 import com.example.ui.theme.BearishCrimson
 import com.example.ui.theme.BearishCrimsonBg
 import com.example.ui.theme.BullishEmerald
@@ -173,13 +175,18 @@ fun DashboardScreen(
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // API Connection Status & Source Transparency Bar
+        // Upstox V3 Real-Time Connection & Feed Freshness Card
         item {
-            ConnectionStatusBar(
-                connectionStatus = state.connectionStatus,
-                providerName = state.providerName,
-                lastSyncMs = state.lastSyncEpochMs,
-                statusDetail = state.statusDetail,
+            UpstoxConnectionStatusCard(
+                tokenConfigured = state.upstoxTokenConfigured,
+                upstoxConnectionState = state.upstoxConnectionState,
+                lastTickMs = state.upstoxLastTickMs,
+                tickAgeSeconds = state.upstoxTickAgeSeconds,
+                decodedTickCount = state.upstoxDecodedTickCount,
+                niftyQuote = state.indices["^NSEI"],
+                bankNiftyQuote = state.indices["^NSEBANK"],
+                upstoxNiftyLtp = state.upstoxNiftyLtp,
+                upstoxBankNiftyLtp = state.upstoxBankNiftyLtp,
                 isRefreshing = state.isRefreshingMarket,
                 isHindi = isHindi,
                 onRefresh = onRefresh
@@ -342,6 +349,7 @@ fun DashboardScreen(
         item {
             NiftyOptionSignalCard(
                 signal = state.niftySignalResult,
+                state = state,
                 isHindi = isHindi,
                 onRefreshSignal = onRefreshNiftySignal
             )
@@ -1541,9 +1549,27 @@ fun EmptyTerminalHint(message: String) {
 @Composable
 fun NiftyOptionSignalCard(
     signal: NiftySignalResult?,
+    state: TerminalUiState = TerminalUiState(),
     isHindi: Boolean,
     onRefreshSignal: () -> Unit = {}
 ) {
+    val connBadgeLabel = if (!state.upstoxTokenConfigured) {
+        "NOT CONFIGURED"
+    } else {
+        state.upstoxConnectionState.name
+    }
+    val connAccent = when {
+        !state.upstoxTokenConfigured -> MaterialTheme.colorScheme.onSurfaceVariant
+        state.upstoxConnectionState == UpstoxConnectionState.LIVE -> BullishEmerald
+        state.upstoxConnectionState == UpstoxConnectionState.CONNECTED -> TelemetryCyan
+        state.upstoxConnectionState == UpstoxConnectionState.STALE ||
+            state.upstoxConnectionState == UpstoxConnectionState.CONNECTING ||
+            state.upstoxConnectionState == UpstoxConnectionState.AUTHENTICATING -> SaffronAmber
+        state.upstoxConnectionState == UpstoxConnectionState.UNAUTHORIZED ||
+            state.upstoxConnectionState == UpstoxConnectionState.ERROR -> BearishCrimson
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateCard),
         border = BorderStroke(
@@ -1583,13 +1609,13 @@ fun NiftyOptionSignalCard(
                     Spacer(Modifier.width(8.dp))
                     Column {
                         Text(
-                            text = if (isHindi) "NIFTY 50 ऑप्शन सिग्नल इंजन" else "NIFTY 50 OPTION SIGNAL ENGINE",
+                            text = if (isHindi) "NIFTY 50 लाइव डेटा एवं सिग्नल इंजन" else "NIFTY 50 LIVE DATA & SIGNAL ENGINE",
                             style = MaterialTheme.typography.titleSmall,
                             color = TelemetryCyan,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = if (isHindi) "15m ट्रेंड पुष्टि • 3m एंट्री/एग्जिट • CE/PE" else "15m Trend Confirmation • 3m Entry/Exit • CE/PE",
+                            text = if (isHindi) "15m ट्रेंड पुष्टि • 3m एंट्री/एग्जिट • CE/PE" else "15m Trend • 3m Confirmed Close • UPSTOX V3 Ticks",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1618,6 +1644,146 @@ fun NiftyOptionSignalCard(
                 }
             }
 
+            // Upstox V3 Live Data & Candle Aggregation Telemetry Strip
+            Surface(
+                color = CarbonSurface,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, connAccent.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("upstox_live_status_strip")
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Data Source: UPSTOX V3",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TelemetryCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Surface(
+                            color = connAccent.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(6.dp),
+                            border = BorderStroke(1.dp, connAccent.copy(alpha = 0.5f)),
+                            modifier = Modifier.testTag("upstox_connection_badge")
+                        ) {
+                            Text(
+                                text = connBadgeLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = connAccent,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+
+                    val niftyDisplayLtp = state.upstoxNiftyLtp ?: state.indices["^NSEI"]?.price
+                    val bankNiftyDisplayLtp = state.upstoxBankNiftyLtp ?: state.indices["^NSEBANK"]?.price
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("NIFTY 50 LTP", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = formatInrPrice(niftyDisplayLtp),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("BANK NIFTY LTP", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = formatInrPrice(bankNiftyDisplayLtp),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("Signal Status", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = signal?.action?.labelEn ?: NiftySignalAction.WAIT.labelEn,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = when (signal?.action) {
+                                    NiftySignalAction.BUY_CE -> BullishEmerald
+                                    NiftySignalAction.BUY_PE -> BearishCrimson
+                                    else -> SaffronAmber
+                                }
+                            )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val color3m = when (state.upstoxNifty3mStatus) {
+                            CandleSeriesStatus.LIVE_COMPLETE -> BullishEmerald
+                            CandleSeriesStatus.FORMING -> TelemetryCyan
+                            CandleSeriesStatus.INCOMPLETE, CandleSeriesStatus.STALE -> SaffronAmber
+                            CandleSeriesStatus.DISCONNECTED -> BearishCrimson
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        val color15m = when (state.upstoxNifty15mStatus) {
+                            CandleSeriesStatus.LIVE_COMPLETE -> BullishEmerald
+                            CandleSeriesStatus.FORMING -> TelemetryCyan
+                            CandleSeriesStatus.INCOMPLETE, CandleSeriesStatus.STALE -> SaffronAmber
+                            CandleSeriesStatus.DISCONNECTED -> BearishCrimson
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Text(
+                            text = "3m Candles: ${state.upstoxNifty3mStatus.labelEn} (${state.upstoxNifty3mClosedCount})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = color3m,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.testTag("upstox_3m_candle_status")
+                        )
+                        Text(
+                            text = "15m Candles: ${state.upstoxNifty15mStatus.labelEn} (${state.upstoxNifty15mClosedCount})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = color15m,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.testTag("upstox_15m_candle_status")
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val ageStr = state.upstoxTickAgeSeconds?.let { "${it}s" } ?: "—"
+                        Text(
+                            text = "Decoded Ticks: ${state.upstoxDecodedTickCount} • Age: $ageStr",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("upstox_tick_age")
+                        )
+                        val updatedMs = if (state.upstoxLastTickMs > 0L) state.upstoxLastTickMs else (signal?.lastUpdatedEpochMs ?: 0L)
+                        Text(
+                            text = "Last: ${formatIstTimestamp(updatedMs)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    Text(
+                        text = "Candles: ${state.upstoxCandleOriginLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = TelemetryCyan.copy(alpha = 0.85f)
+                    )
+                }
+            }
+
             if (signal == null) {
                 Surface(
                     color = CarbonSurface,
@@ -1631,7 +1797,7 @@ fun NiftyOptionSignalCard(
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = if (isHindi) "NIFTY 50 मल्टी-टाइमफ्रेम डेटा लोड हो रहा है..." else "Analyzing NIFTY 50 15m & 3m candles...",
+                            text = if (isHindi) "NIFTY 50 Upstox टिक कैंडल्स तैयार हो रही हैं..." else "Awaiting Upstox V3 live 15m & 3m tick candles...",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
