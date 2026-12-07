@@ -176,8 +176,11 @@ class UpstoxCandleAggregator(
         UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50,
         UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_BANK
     )
+    private val defaultCoreTimeframes = listOf(TIMEFRAME_3M, TIMEFRAME_15M)
     private val candleEnabledKeys = LinkedHashSet<String>(defaultCoreCandleKeys)
-    private val timeframes = listOf(TIMEFRAME_3M, TIMEFRAME_15M)
+    private val timeframesByKey = HashMap<String, List<Int>>().apply {
+        defaultCoreCandleKeys.forEach { put(it, defaultCoreTimeframes) }
+    }
 
     private val lastAcceptedTickByInstrument = HashMap<String, UpstoxTick>()
     private val completedBySeries = HashMap<Pair<String, Int>, MutableList<AggregatedUpstoxCandle>>()
@@ -210,11 +213,21 @@ class UpstoxCandleAggregator(
         }
     }
 
-    fun enableCandleInstrument(instrumentKey: String, nowEpochMs: Long = System.currentTimeMillis()) {
+    fun enableCandleInstrument(
+        instrumentKey: String,
+        nowEpochMs: Long = System.currentTimeMillis(),
+        instrumentTimeframes: List<Int> = defaultCoreTimeframes
+    ) {
         val cleaned = instrumentKey.trim()
         if (cleaned.isEmpty()) return
+        val normalizedTfs = instrumentTimeframes.filter { it in setOf(TIMEFRAME_3M, TIMEFRAME_5M, TIMEFRAME_15M) }
+            .distinct()
+            .ifEmpty { defaultCoreTimeframes }
         synchronized(lock) {
-            if (candleEnabledKeys.add(cleaned)) {
+            val added = candleEnabledKeys.add(cleaned)
+            val prevTfs = timeframesByKey[cleaned]
+            timeframesByKey[cleaned] = normalizedTfs
+            if (added || prevTfs != normalizedTfs) {
                 publishSnapshotsLocked(nowEpochMs)
             }
         }
@@ -225,7 +238,8 @@ class UpstoxCandleAggregator(
         if (cleaned in defaultCoreCandleKeys) return
         synchronized(lock) {
             if (candleEnabledKeys.remove(cleaned)) {
-                timeframes.forEach { tf ->
+                val tfs = timeframesByKey.remove(cleaned) ?: ALL_SUPPORTED_TIMEFRAMES
+                (tfs + ALL_SUPPORTED_TIMEFRAMES).distinct().forEach { tf ->
                     formingBySeries.remove(cleaned to tf)
                     completedBySeries.remove(cleaned to tf)
                     hadDisconnectSinceLastCleanBucket.remove(cleaned to tf)
@@ -246,8 +260,14 @@ class UpstoxCandleAggregator(
             val removed = candleEnabledKeys.filter { it !in target }
             candleEnabledKeys.clear()
             candleEnabledKeys.addAll(target)
+            target.forEach { k ->
+                if (!timeframesByKey.containsKey(k)) {
+                    timeframesByKey[k] = defaultCoreTimeframes
+                }
+            }
             removed.forEach { key ->
-                timeframes.forEach { tf ->
+                timeframesByKey.remove(key)
+                ALL_SUPPORTED_TIMEFRAMES.forEach { tf ->
                     formingBySeries.remove(key to tf)
                     completedBySeries.remove(key to tf)
                     hadDisconnectSinceLastCleanBucket.remove(key to tf)
@@ -301,7 +321,8 @@ class UpstoxCandleAggregator(
             lastAcceptedTickByInstrument[tick.instrumentKey] = tick
             _acceptedTickCount.value = _acceptedTickCount.value + 1L
 
-            for (tfMinutes in timeframes) {
+            val tfs = timeframesByKey[tick.instrumentKey] ?: defaultCoreTimeframes
+            for (tfMinutes in tfs) {
                 ingestTickForTimeframeLocked(tick, prevTick, tfMinutes)
             }
             publishSnapshotsLocked(nowEpochMs)
@@ -329,14 +350,16 @@ class UpstoxCandleAggregator(
         synchronized(lock) {
             val seriesKey = instrumentKey to timeframeMinutes
             val list = completedBySeries.getOrPut(seriesKey) { mutableListOf() }
-            val existingStarts = list.map { it.bucketStartEpochMs }.toSet()
+            val existingStarts = list.map { it.bucketStartEpochMs }.toHashSet()
+            val formingStart = formingBySeries[seriesKey]?.bucketStartMs
 
             for (c in candles) {
                 if (c.instrumentKey == instrumentKey &&
                     c.timeframeMinutes == timeframeMinutes &&
                     c.isClosed &&
                     c.origin == CandleOrigin.OFFICIAL_EXCHANGE_OHLC &&
-                    !existingStarts.contains(c.bucketStartEpochMs)
+                    c.bucketStartEpochMs != formingStart &&
+                    existingStarts.add(c.bucketStartEpochMs)
                 ) {
                     list.add(c)
                 }
@@ -566,7 +589,8 @@ class UpstoxCandleAggregator(
     private fun publishSnapshotsLocked(nowEpochMs: Long) {
         val map = LinkedHashMap<Pair<String, Int>, AggregatedTimeframeSnapshot>(candleEnabledKeys.size * 2)
         for (key in candleEnabledKeys) {
-            for (tf in timeframes) {
+            val tfs = timeframesByKey[key] ?: defaultCoreTimeframes
+            for (tf in tfs) {
                 map[key to tf] = buildSeriesSnapshotLocked(key, tf, nowEpochMs)
             }
         }
@@ -617,7 +641,9 @@ class UpstoxCandleAggregator(
 
     companion object {
         const val TIMEFRAME_3M = 3
+        const val TIMEFRAME_5M = 5
         const val TIMEFRAME_15M = 15
+        val ALL_SUPPORTED_TIMEFRAMES = listOf(TIMEFRAME_3M, TIMEFRAME_5M, TIMEFRAME_15M)
         const val EVAL_WINDOW_BARS = 35
         const val DEFAULT_MAX_INTRA_CANDLE_GAP_MS = 60_000L
         const val DEFAULT_MAX_FUTURE_SKEW_MS = 5_000L
@@ -651,19 +677,28 @@ class UpstoxCandleAggregator(
         fun hasMissingSameDayIntervals(
             candles: List<AggregatedUpstoxCandle>,
             timeframeMinutes: Int
-        ): Boolean {
-            if (candles.size < 2) return false
+        ): Boolean = countMissingSameDayIntervals(candles, timeframeMinutes) > 0
+
+        fun countMissingSameDayIntervals(
+            candles: List<AggregatedUpstoxCandle>,
+            timeframeMinutes: Int
+        ): Int {
+            if (candles.size < 2 || timeframeMinutes <= 0) return 0
             val expectedStepMs = timeframeMinutes * 60_000L
+            var missing = 0
             for (i in 1 until candles.size) {
                 val prev = candles[i - 1]
                 val curr = candles[i]
                 if (isSameIstDate(prev.bucketStartEpochMs, curr.bucketStartEpochMs)) {
-                    if ((curr.bucketStartEpochMs - prev.bucketStartEpochMs) != expectedStepMs) {
-                        return true
+                    val diff = curr.bucketStartEpochMs - prev.bucketStartEpochMs
+                    if (diff > expectedStepMs) {
+                        missing += ((diff / expectedStepMs).toInt() - 1).coerceAtLeast(1)
+                    } else if (diff != expectedStepMs) {
+                        missing += 1
                     }
                 }
             }
-            return false
+            return missing
         }
 
         private fun isSameIstDate(aMs: Long, bMs: Long): Boolean {

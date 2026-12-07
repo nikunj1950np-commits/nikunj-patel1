@@ -195,7 +195,14 @@ data class UniverseDetailedBreadth(
     val pctAboveEma20: Double? = null,
     val pctAboveEma50: Double? = null,
     val pctAboveEma200: Double? = null,
-    val lastUpdatedEpochMs: Long = 0L
+    val lastUpdatedEpochMs: Long = 0L,
+    val officialCount: Int = universe.officialConstituentCount,
+    val missingCount: Int = (universe.officialConstituentCount - totalTracked).coerceAtLeast(0),
+    val coveragePct: Double = if (universe.officialConstituentCount > 0) {
+        ((totalTracked * 100.0) / universe.officialConstituentCount).coerceIn(0.0, 100.0)
+    } else 0.0,
+    val dataStatus: DataStatus = DataStatus.UNAVAILABLE,
+    val source: String = "Market Feed Adapter"
 )
 
 // =========================================================================

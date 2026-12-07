@@ -355,6 +355,61 @@ class UpstoxInstrumentMasterManager(
         UpstoxInstrumentMapping.resolveConfirmedIndexKey(indexAliasOrSymbol, allIndices)
     }
 
+    /**
+     * Resolves a collection of app symbols (e.g., "RELIANCE.NS", "^NSEI") to their
+     * Room-verified [UpstoxInstrumentEntity] records using chunked batch SQL queries.
+     */
+    suspend fun resolveBatchForAppSymbols(appSymbols: Collection<String>): Map<String, UpstoxInstrumentEntity> =
+        withContext(Dispatchers.IO) {
+            val resolved = LinkedHashMap<String, UpstoxInstrumentEntity>(appSymbols.size)
+            val cleaned = appSymbols.asSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
+            if (cleaned.isEmpty()) return@withContext emptyMap()
+
+            val allIndices = dao.getAllIndices()
+            val equityLookup = LinkedHashMap<String, MutableList<String>>()
+
+            for (sym in cleaned) {
+                val idxKey = UpstoxInstrumentMapping.resolveConfirmedIndexKey(sym, allIndices)
+                if (idxKey != null && idxKey.contains('|')) {
+                    val matchedIdx = allIndices.firstOrNull { it.instrumentKey.equals(idxKey, ignoreCase = true) }
+                    if (matchedIdx != null) {
+                        resolved[sym] = matchedIdx
+                        continue
+                    }
+                }
+                if (sym.contains('|')) {
+                    dao.getByInstrumentKey(sym)?.let {
+                        resolved[sym] = it
+                        continue
+                    }
+                }
+                val bare = sym.removeSuffix(".NS").removeSuffix(".BO").trim().uppercase(Locale.US)
+                if (bare.isNotEmpty()) {
+                    equityLookup.getOrPut(bare) { mutableListOf() }.add(sym)
+                }
+            }
+
+            if (equityLookup.isNotEmpty()) {
+                equityLookup.keys.toList().chunked(250).forEach { chunk ->
+                    val entities = dao.findNseEquitiesBySymbols(chunk)
+                    for (entity in entities) {
+                        val matchingApps = equityLookup[entity.tradingSymbol.trim().uppercase(Locale.US)]
+                        matchingApps?.forEach { appSym ->
+                            if (!resolved.containsKey(appSym)) {
+                                resolved[appSym] = entity
+                            }
+                        }
+                    }
+                }
+            }
+            resolved
+        }
+
+    suspend fun getNseEquityKeyMap(limit: Int = 2000): Map<String, UpstoxInstrumentEntity> =
+        withContext(Dispatchers.IO) {
+            dao.getNseEquities(limit).associateBy { "${it.tradingSymbol.uppercase(Locale.US)}.NS" }
+        }
+
     companion object {
         const val UPSTOX_NSE_MASTER_URL =
             "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"

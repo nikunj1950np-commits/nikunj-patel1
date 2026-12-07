@@ -2,6 +2,8 @@ package com.example.domain.model
 
 enum class DataStatus(val labelEn: String, val labelHi: String) {
     LIVE("LIVE", "लाइव"),
+    REST_SNAPSHOT("REST SNAPSHOT", "REST स्नैपशॉट"),
+    STALE("STALE", "पुराना डेटा"),
     DELAYED("DELAYED", "विलंबित"),
     EOD("EOD", "ईओडी"),
     HISTORICAL("HISTORICAL", "ऐतिहासिक"),
@@ -180,7 +182,10 @@ data class MarketBreadthSummary(
     val dataStatus: DataStatus,
     val source: String,
     val lastUpdatedEpochMs: Long,
-    val coverageNote: String
+    val coverageNote: String,
+    val missingCount: Int = (officialCount - trackedCount).coerceAtLeast(0),
+    val coveragePct: Double = if (officialCount > 0) ((trackedCount * 100.0) / officialCount).coerceIn(0.0, 100.0) else 0.0,
+    val isCompleteCoverage: Boolean = officialCount > 0 && trackedCount >= officialCount
 )
 
 data class MarketStrengthAssessment(

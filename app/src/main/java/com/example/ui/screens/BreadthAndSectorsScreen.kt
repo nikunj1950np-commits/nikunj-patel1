@@ -541,10 +541,10 @@ private fun UniverseBreadthCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                MetricMini("Tracked", "${summary.trackedCount}", MaterialTheme.colorScheme.onSurface)
+                MetricMini("Available", "${summary.trackedCount}/${summary.officialCount}", MaterialTheme.colorScheme.onSurface)
+                MetricMini("Missing", "${summary.missingCount}", if (summary.missingCount > 0) SaffronAmber else NeutralSlate)
                 MetricMini("UP", "${summary.advancing} (${String.format(Locale.US, "%.0f%%", summary.advancingPct)})", BullishEmerald)
                 MetricMini("DOWN", "${summary.declining} (${String.format(Locale.US, "%.0f%%", summary.decliningPct)})", BearishCrimson)
-                MetricMini("UNCH", "${summary.unchanged}", MaterialTheme.colorScheme.onSurfaceVariant)
                 MetricMini("A/D", String.format(Locale.US, "%.2f", summary.adRatio), TelemetryCyan)
             }
 
@@ -555,7 +555,7 @@ private fun UniverseBreadthCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${if (isHindi) "बाजार शक्ति" else "Market Strength"}: ${if (isHindi) summary.overallStrengthHi else summary.overallStrengthEn}",
+                    text = "${if (isHindi) "बाजार शक्ति" else "Coverage ${String.format(Locale.US, "%.0f%%", summary.coveragePct)}"}: ${if (isHindi) summary.overallStrengthHi else summary.overallStrengthEn}",
                     style = MaterialTheme.typography.labelSmall,
                     color = TelemetryCyan,
                     modifier = Modifier.weight(1f)
@@ -569,7 +569,7 @@ private fun UniverseBreadthCard(
             }
             if (summary.lastUpdatedEpochMs > 0L) {
                 Text(
-                    text = "Updated: ${formatIstTimestamp(summary.lastUpdatedEpochMs)}",
+                    text = "Snapshot: ${formatIstTimestamp(summary.lastUpdatedEpochMs)} • Source: ${summary.source}",
                     style = MaterialTheme.typography.labelSmall,
                     color = NeutralSlate
                 )
@@ -840,18 +840,21 @@ private fun DetailedIndexBreadthExplorerCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        color = badgeBg,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, badgeFg.copy(alpha = 0.6f))
-                    ) {
-                        Text(
-                            text = if (detail.isBullishBreadth) "BULLISH BREADTH" else "BEARISH BREADTH",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = badgeFg,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            color = badgeBg,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, badgeFg.copy(alpha = 0.6f))
+                        ) {
+                            Text(
+                                text = if (detail.isBullishBreadth) "BULLISH BREADTH" else "BEARISH BREADTH",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeFg,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        DataStatusBadge(detail.dataStatus, isHindi)
                     }
                     Text(
                         text = "Adv ${detail.advancing} / Dec ${detail.declining} / Unch ${detail.unchanged} • A/D ${String.format(Locale.US, "%.2f", detail.adRatio)}",
@@ -859,6 +862,11 @@ private fun DetailedIndexBreadthExplorerCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
+                Text(
+                    text = "Coverage: ${detail.totalTracked}/${detail.officialCount} (${String.format(Locale.US, "%.0f%%", detail.coveragePct)}) • Missing: ${detail.missingCount} • ${detail.source}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (detail.missingCount > 0) SaffronAmber else BullishEmerald
+                )
 
                 BreadthProgressBar(detail.advancing, detail.declining, detail.unchanged)
 

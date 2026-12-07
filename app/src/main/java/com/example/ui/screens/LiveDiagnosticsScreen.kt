@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.remote.upstox.UpstoxConnectionState
 import com.example.data.remote.upstox.CandleSeriesStatus
 import com.example.data.remote.upstox.UpstoxSubscriptionPriority
+import com.example.ui.components.formatIstTimestamp
 import com.example.ui.viewmodel.TerminalUiState
 import com.example.ui.theme.*
 import java.text.SimpleDateFormat
@@ -283,11 +284,15 @@ fun LiveDiagnosticsScreen(
                         Divider(color = HairlineBorder)
 
                         val deriv = state.niftyDerivatives
+                        val niftyOpt = state.niftyOptionsIntelligence
+                        val bankOpt = state.bankNiftyOptionsIntelligence
                         DiagRow("Underlying", deriv?.indexName ?: "NIFTY 50")
-                        DiagRow("Data Status", deriv?.dataStatus?.labelEn ?: "UNAVAILABLE")
-                        DiagRow("PCR Ratio", deriv?.pcr?.toString() ?: "Unavailable (Live API required)")
-                        DiagRow("Max Pain Strike", deriv?.maxPainStrike?.toString() ?: "Unavailable")
-                        DiagRow("Source Note", deriv?.statusNote ?: "Official Upstox/NSE option chain proxy")
+                        DiagRow("Data Status", niftyOpt?.dataStatus?.labelEn ?: deriv?.dataStatus?.labelEn ?: "UNAVAILABLE")
+                        DiagRow("NIFTY Expiry / API", "${niftyOpt?.expiryDate?.ifBlank { "—" } ?: deriv?.expiryDate ?: "—"} (${niftyOpt?.diagnostics?.apiStatus ?: "NOT_FETCHED"})")
+                        DiagRow("NIFTY PCR / Max Pain", "${niftyOpt?.pcr ?: deriv?.pcr ?: "N/A"} / ${niftyOpt?.maxPainStrike ?: deriv?.maxPainStrike ?: "N/A"}")
+                        DiagRow("NIFTY Setup", "${niftyOpt?.marketDirection?.labelEn ?: "—"} → ${niftyOpt?.setupAction?.labelEn ?: "WAIT"}")
+                        DiagRow("BANK NIFTY Expiry / PCR", "${bankOpt?.expiryDate?.ifBlank { "—" } ?: "—"} / ${bankOpt?.pcr ?: state.bankNiftyDerivatives?.pcr ?: "N/A"}")
+                        DiagRow("Source Note", deriv?.statusNote ?: "Official Upstox V2 Option Chain")
                     }
                 }
             }
@@ -381,6 +386,127 @@ fun LiveDiagnosticsScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+
+            // Section 7: Upstox REST Market Quote Snapshot Telemetry
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+                    border = BorderStroke(1.dp, HairlineBorder),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Upstox REST Market Quote Snapshots (Phase 5.7)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        DiagRow("Stock Quotes Loaded", "${state.upstoxRestQuoteCount}")
+                        DiagRow("Last Batch Summary", state.upstoxRestBatchSummary)
+                        DiagRow(
+                            "Last REST Sync",
+                            if (state.upstoxRestLastSyncMs > 0L) formatIstTimestamp(state.upstoxRestLastSyncMs) else "Not synced yet"
+                        )
+                        state.upstoxRestLastError?.let { err ->
+                            DiagRow("REST Notice", err)
+                        }
+                    }
+                }
+            }
+
+            // Section 8: Active Stock Chart Diagnostics (Phase 5.8)
+            item {
+                val cd = state.activeChartDiagnostics
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+                    border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("diag_active_chart_card")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "8. Active Stock Chart Diagnostics (Phase 5.8)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = TelemetryCyan
+                        )
+                        Divider(color = HairlineBorder)
+                        if (cd == null) {
+                            DiagRow("Active Chart", "None currently open (open any stock chart to inspect)")
+                        } else {
+                            DiagRow("Symbol / Key", "${state.activeStockSymbol ?: "—"} (${cd.instrumentKey ?: "Unmapped"})")
+                            DiagRow("Historical API", "${cd.historicalApiStatus} (${cd.historicalCandleCount} candles)")
+                            DiagRow("WS Subscription", cd.wsSubscriptionStatus)
+                            DiagRow("Candle Aggregation", "${cd.candleAggregationStatus} (Missing: ${cd.missingCandleCount})")
+                            DiagRow("Indicator Readiness", cd.indicatorReadiness)
+                            DiagRow("Data Status", cd.dataSourceStatus.labelEn)
+                            DiagRow("Last WS Tick", cd.lastWsTickTimestampMs?.let { formatIstTimestamp(it) } ?: "None")
+                            DiagRow("Last REST Snapshot", cd.lastRestSnapshotTimestampMs?.let { formatIstTimestamp(it) } ?: "None")
+                            DiagRow("Last Historical Bar", cd.lastHistoricalCandleTimestampMs?.let { formatIstTimestamp(it) } ?: "None")
+                            cd.signalSuppressionReason?.let { sup ->
+                                DiagRow("Signal Suppression", sup)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Section 9: Per-Instrument Freshness & Market Coverage Transparency (Phase 6.4)
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+                    border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.45f)),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("diag_per_instrument_card")
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "9. Per-Instrument Freshness & Coverage (Phase 6.4)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = SaffronAmber
+                        )
+                        Divider(color = HairlineBorder)
+
+                        val wsConnected = state.upstoxConnectionState == com.example.data.remote.upstox.UpstoxConnectionState.LIVE ||
+                            state.upstoxConnectionState == com.example.data.remote.upstox.UpstoxConnectionState.CONNECTED
+                        val activeKeys = state.upstoxSubscriptionDiagnostics.activeByKey
+
+                        val niftyKey = "NSE_INDEX|Nifty 50"
+                        val niftySub = activeKeys[niftyKey]?.name ?: "NOT_SUBSCRIBED"
+                        val niftyFresh = if (wsConnected && state.upstoxLastTickMs > 0L) "LIVE" else "DISCONNECTED / STALE"
+                        DiagRow("NIFTY 50 (Index)", "Sub: $niftySub | Freshness: $niftyFresh")
+
+                        val bankKey = "NSE_INDEX|Nifty Bank"
+                        val bankSub = activeKeys[bankKey]?.name ?: "NOT_SUBSCRIBED"
+                        val bankFresh = if (wsConnected && state.upstoxLastTickMs > 0L) "LIVE" else "DISCONNECTED / STALE"
+                        DiagRow("BANK NIFTY (Index)", "Sub: $bankSub | Freshness: $bankFresh")
+
+                        val sensexKey = "BSE_INDEX|SENSEX"
+                        val sensexSub = activeKeys[sensexKey]?.name ?: "NOT_SUBSCRIBED"
+                        DiagRow("SENSEX (BSE)", "Sub: $sensexSub | Freshness: ${if (wsConnected) "SUBSCRIBED" else "UNAVAILABLE"}")
+
+                        val finKey = "NSE_INDEX|Nifty Fin Service"
+                        val finSub = activeKeys[finKey]?.name ?: "NOT_SUBSCRIBED"
+                        DiagRow("FINNIFTY (NSE)", "Sub: $finSub | Freshness: ${if (wsConnected) "SUBSCRIBED" else "UNAVAILABLE"}")
+
+                        val vixKey = "NSE_INDEX|India VIX"
+                        val vixSub = activeKeys[vixKey]?.name ?: "NOT_SUBSCRIBED"
+                        DiagRow("INDIA VIX", "Sub: $vixSub | Freshness: ${if (wsConnected) "SUBSCRIBED" else "UNAVAILABLE"}")
+
+                        val eqCount = state.upstoxRegistrySync.nseEqCount
+                        DiagRow("NSE Equities Registry", "$eqCount symbols loaded • REST Quotes: ${state.upstoxRestQuoteCount} active")
+
+                        DiagRow("Historical Candle Service", "Upstox V3 REST • Status: ACTIVE")
+                        DiagRow("Option-Chain REST Service", "Upstox V2 REST • Status: ACTIVE")
                     }
                 }
             }

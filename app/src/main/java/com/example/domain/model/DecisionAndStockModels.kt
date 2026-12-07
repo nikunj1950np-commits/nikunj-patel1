@@ -183,6 +183,21 @@ enum class StockRecommendation(val labelEn: String, val labelHi: String) {
     WAIT("WAIT – NO CLEAR CONFIRMATION", "WAIT – स्पष्ट पुष्टि नहीं")
 }
 
+data class ChartDiagnosticsTelemetry(
+    val instrumentKey: String? = null,
+    val historicalApiStatus: String = "NOT_FETCHED",
+    val historicalCandleCount: Int = 0,
+    val lastHistoricalCandleTimestampMs: Long? = null,
+    val wsSubscriptionStatus: String = "UNSUBSCRIBED",
+    val lastWsTickTimestampMs: Long? = null,
+    val lastRestSnapshotTimestampMs: Long? = null,
+    val candleAggregationStatus: String = "UNAVAILABLE",
+    val missingCandleCount: Int = 0,
+    val indicatorReadiness: String = "INSUFFICIENT",
+    val signalSuppressionReason: String? = null,
+    val dataSourceStatus: DataStatus = DataStatus.UNAVAILABLE
+)
+
 data class StockDeepAnalysis(
     val symbol: String,
     val shortSymbol: String,
@@ -255,7 +270,14 @@ data class StockDeepAnalysis(
     val sectorPerfPct: Double? = null,
     val relativeStrengthVsSector: Double? = null,
     val relativeStrengthVsBenchmark: Double? = null,
-    val globalImpactSummary: String = ""
+    val globalImpactSummary: String = "",
+    val instrumentKey: String? = null,
+    val lastWsTickTimestampMs: Long? = null,
+    val lastRestSnapshotTimestampMs: Long? = null,
+    val lastHistoricalCandleTimestampMs: Long? = null,
+    val tradeQualityScore: com.example.domain.engine.TradeQualityScoreBreakdown? = null,
+    val suppressionReason: String? = null,
+    val chartDiagnostics: ChartDiagnosticsTelemetry? = null
 )
 
 enum class FiiDiiPeriod(val labelEn: String, val labelHi: String, val days: Int) {

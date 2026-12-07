@@ -53,14 +53,21 @@ import com.example.domain.engine.MarketAnalyticsEngine
 import com.example.domain.engine.ScannerMode
 import com.example.domain.engine.ScannerSetupResult
 import com.example.domain.engine.SetupBias
+import com.example.domain.engine.StockIntradaySignalEngine
 import com.example.domain.model.AppLanguage
+import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.SignalAction
 import com.example.domain.model.StockFilterType
+import com.example.domain.model.StockIntradayAction
+import com.example.domain.model.StockIntradayScannerFilter
+import com.example.domain.model.StockIntradaySignalResult
 import com.example.domain.model.StockQuote
+import com.example.domain.model.TimeframeTrend
 import com.example.ui.components.DataStatusBadge
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.formatCompactVolume
 import com.example.ui.components.formatInrPrice
+import com.example.ui.components.formatIstTimestamp
 import com.example.ui.components.formatSignedNum
 import com.example.ui.components.formatSignedPct
 import com.example.ui.theme.BearishCrimson
@@ -86,13 +93,23 @@ fun StockScannerScreen(
     onAddToWatchlist: (StockQuote) -> Unit,
     onOpenStockAnalysis: (String) -> Unit = {},
     onTriggerGlobalSearch: (String) -> Unit = {},
-    onOpenGlobalSearchOverlay: () -> Unit = {}
+    onOpenGlobalSearchOverlay: () -> Unit = {},
+    onScanIntradayOpportunities: (ChartTimeframe) -> Unit = {}
 ) {
     val isHindi = state.language == AppLanguage.HI
-    var modeTab by remember { mutableIntStateOf(0) } // 0 = Stock Technicals Scanner, 1 = Intraday Signals Desk, 2 = Advanced Setups (Phase 3A)
+    var modeTab by remember { mutableIntStateOf(0) } // 0 = Technicals, 1 = Signals, 2 = Setups, 3 = Intraday Opportunities (Phase 5.9)
     var signalActionFilter by remember { mutableStateOf<SignalAction?>(null) }
     var setupModeFilter by remember { mutableStateOf<ScannerMode?>(null) } // null = All, INTRADAY, SWING
     var setupBiasFilter by remember { mutableStateOf<SetupBias?>(null) } // null = All, BULLISH, BEARISH
+    var opportunityFilter by remember { mutableStateOf(StockIntradayScannerFilter.STRONG_BULLISH) }
+
+    val filteredOpportunities = remember(state.stockIntradayOpportunities, opportunityFilter, state.stockSearchQuery) {
+        StockIntradaySignalEngine.filterOpportunities(
+            items = state.stockIntradayOpportunities,
+            filter = opportunityFilter,
+            query = state.stockSearchQuery
+        )
+    }
 
     val allAdvancedSetups = remember(state.advancedIntradaySetups, state.advancedSwingSetups) {
         state.advancedIntradaySetups + state.advancedSwingSetups
@@ -146,37 +163,60 @@ fun StockScannerScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = modeTab == 0,
-                    onClick = { modeTab = 0 },
-                    label = { Text(if (isHindi) "तकनीकी (${filteredStocks.size})" else "Technicals (${filteredStocks.size})") },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = TelemetryCyanBg,
-                        selectedLabelColor = TelemetryCyan
-                    ),
-                    modifier = Modifier.testTag("scanner_mode_stocks")
-                )
-                FilterChip(
-                    selected = modeTab == 1,
-                    onClick = { modeTab = 1 },
-                    label = { Text(if (isHindi) "सिग्नल (${state.intradaySignals.size})" else "Signals (${state.intradaySignals.size})") },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = TelemetryCyanBg,
-                        selectedLabelColor = TelemetryCyan
-                    ),
-                    modifier = Modifier.testTag("scanner_mode_signals")
-                )
-                FilterChip(
-                    selected = modeTab == 2,
-                    onClick = { modeTab = 2 },
-                    label = { Text(if (isHindi) "सेटअप (${allAdvancedSetups.size})" else "Setups (${allAdvancedSetups.size})") },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = TelemetryCyanBg,
-                        selectedLabelColor = TelemetryCyan
-                    ),
-                    modifier = Modifier.testTag("scanner_mode_setups")
-                )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    FilterChip(
+                        selected = modeTab == 0,
+                        onClick = { modeTab = 0 },
+                        label = { Text(if (isHindi) "तकनीकी (${filteredStocks.size})" else "Technicals (${filteredStocks.size})") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TelemetryCyanBg,
+                            selectedLabelColor = TelemetryCyan
+                        ),
+                        modifier = Modifier.testTag("scanner_mode_stocks")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = modeTab == 1,
+                        onClick = { modeTab = 1 },
+                        label = { Text(if (isHindi) "सिग्नल (${state.intradaySignals.size})" else "Signals (${state.intradaySignals.size})") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TelemetryCyanBg,
+                            selectedLabelColor = TelemetryCyan
+                        ),
+                        modifier = Modifier.testTag("scanner_mode_signals")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = modeTab == 2,
+                        onClick = { modeTab = 2 },
+                        label = { Text(if (isHindi) "सेटअप (${allAdvancedSetups.size})" else "Setups (${allAdvancedSetups.size})") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TelemetryCyanBg,
+                            selectedLabelColor = TelemetryCyan
+                        ),
+                        modifier = Modifier.testTag("scanner_mode_setups")
+                    )
+                }
+                item {
+                    FilterChip(
+                        selected = modeTab == 3,
+                        onClick = {
+                            modeTab = 3
+                            if (state.stockIntradayOpportunities.isEmpty() && !state.isScanningIntradayOpportunities) {
+                                onScanIntradayOpportunities(state.selectedOpportunityTimeframe)
+                            }
+                        },
+                        label = { Text(if (isHindi) "इंट्राडे अवसर (${state.stockIntradayOpportunities.size})" else "Opportunities (${state.stockIntradayOpportunities.size})") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = TelemetryCyanBg,
+                            selectedLabelColor = TelemetryCyan
+                        ),
+                        modifier = Modifier.testTag("scanner_mode_opportunities")
+                    )
+                }
             }
         }
 
@@ -373,6 +413,204 @@ fun StockScannerScreen(
                     )
                 }
             }
+        } else {
+            item {
+                SectionHeader(
+                    title = if (isHindi) "NSE स्टॉक इंट्राडे सिग्नल इंजन (फेज 5.9)" else "Intraday Opportunities (NSE Stocks)",
+                    subtitle = "3m / 5m / 15m Candles • Equity Max 80/100 (OI/PCR 0/20 NOT AVAILABLE)"
+                )
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(ChartTimeframe.M3, ChartTimeframe.M5, ChartTimeframe.M15).forEach { tf ->
+                            FilterChip(
+                                selected = state.selectedOpportunityTimeframe == tf,
+                                onClick = { onScanIntradayOpportunities(tf) },
+                                label = { Text(tf.label, style = MaterialTheme.typography.labelSmall) },
+                                modifier = Modifier.testTag("opp_tf_${tf.id}")
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = { onScanIntradayOpportunities(state.selectedOpportunityTimeframe) },
+                        enabled = !state.isScanningIntradayOpportunities,
+                        modifier = Modifier.testTag("opp_scan_refresh_btn")
+                    ) {
+                        if (state.isScanningIntradayOpportunities) {
+                            CircularProgressIndicator(color = TelemetryCyan, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                            Spacer(Modifier.width(6.dp))
+                        }
+                        Text("Scan NSE", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(StockIntradayScannerFilter.entries) { f ->
+                        FilterChip(
+                            selected = opportunityFilter == f,
+                            onClick = { opportunityFilter = f },
+                            label = {
+                                Text(
+                                    text = if (isHindi) f.labelHi else f.labelEn,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = TelemetryCyanBg,
+                                selectedLabelColor = TelemetryCyan,
+                                containerColor = CarbonSurface
+                            ),
+                            modifier = Modifier.testTag("opp_filter_${f.name}")
+                        )
+                    }
+                }
+            }
+
+            if (filteredOpportunities.isEmpty()) {
+                item {
+                    EmptyTerminalHint(
+                        if (state.isScanningIntradayOpportunities)
+                            "Scanning eligible NSE equities on ${state.selectedOpportunityTimeframe.label} & 15m candles..."
+                        else if (state.stockIntradayOpportunities.isEmpty())
+                            "Tap Scan NSE to evaluate eligible NSE equities across ${state.selectedOpportunityTimeframe.label} and 15m candles."
+                        else
+                            "No NSE stocks match the selected Intraday Opportunity filter."
+                    )
+                }
+            } else {
+                items(filteredOpportunities, key = { "${it.symbol}_${it.timeframe.id}" }) { sig ->
+                    IntradayOpportunityCard(
+                        sig = sig,
+                        isHindi = isHindi,
+                        onClick = { onOpenStockAnalysis(sig.symbol) }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IntradayOpportunityCard(
+    sig: StockIntradaySignalResult,
+    isHindi: Boolean,
+    onClick: () -> Unit
+) {
+    val (actionBg, actionColor) = when (sig.action) {
+        StockIntradayAction.BUY -> BullishEmeraldBg to BullishEmerald
+        StockIntradayAction.SELL -> BearishCrimsonBg to BearishCrimson
+        StockIntradayAction.WAIT -> SaffronAmberBg to SaffronAmber
+        StockIntradayAction.INSUFFICIENT_DATA -> CarbonSurface to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        border = BorderStroke(1.dp, actionColor.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .testTag("intraday_opp_card_${sig.shortSymbol}")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${sig.shortSymbol} • ₹${formatInrPrice(sig.currentPrice)} (${formatSignedPct(sig.changePercent)})",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "${sig.timeframe.label} • 15m: ${sig.trend15mDirection.name} • ${sig.source}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Surface(color = actionBg, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, actionColor)) {
+                        Text(
+                            text = sig.action.labelEn,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = actionColor,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    DataStatusBadge(sig.dataStatus, isHindi)
+                }
+            }
+
+            Surface(color = SlateCard, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            text = "Quality Score: ${sig.tradeQualityScore.totalScore}/${sig.availableMaxScore} avail (${sig.tradeQualityScore.classification.labelEn})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TelemetryCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = sig.indicators.candlePattern,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SaffronAmber
+                        )
+                    }
+                    Text(
+                        text = sig.oiPcrAvailabilityNote,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    val ind = sig.indicators
+                    Text(
+                        text = "EMA9 ${ind.ema9?.let { formatInrPrice(it) } ?: "—"} | VWAP ${ind.vwap?.let { formatInrPrice(it) } ?: "—"} | RSI ${ind.rsi14?.let { String.format(Locale.US, "%.1f", it) } ?: "—"} | RVOL ${ind.relativeVolume?.let { String.format(Locale.US, "%.2fx", it) } ?: "N/A"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            if (sig.stopLoss != null && sig.target1 != null) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Entry: ₹${formatInrPrice(sig.entryZoneLow)}", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
+                    Text("SL: ₹${formatInrPrice(sig.stopLoss)}", style = MaterialTheme.typography.labelSmall, color = BearishCrimson)
+                    Text("T1: ₹${formatInrPrice(sig.target1)}", style = MaterialTheme.typography.labelSmall, color = BullishEmerald)
+                    Text("T2: ₹${formatInrPrice(sig.target2)}", style = MaterialTheme.typography.labelSmall, color = BullishEmerald)
+                }
+                Text(
+                    text = "R:R ${sig.riskRewardRatio} • Invalidation: ${sig.invalidationLevel}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (sig.blockingReasons.isNotEmpty()) {
+                Text(
+                    text = "Gate: ${sig.blockingReasons.joinToString(" | ")}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SaffronAmber
+                )
+            } else if (sig.reasons.isNotEmpty()) {
+                Text(
+                    text = sig.reasons.joinToString(" • "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = "Evaluated: ${formatIstTimestamp(sig.signalTimestampEpochMs)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

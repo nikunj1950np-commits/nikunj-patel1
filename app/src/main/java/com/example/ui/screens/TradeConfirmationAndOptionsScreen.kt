@@ -50,9 +50,13 @@ import com.example.domain.model.DerivativesChainSnapshot
 import com.example.domain.engine.OptionActionRecommendation
 import com.example.domain.engine.OptionsAnalysisSummary
 import com.example.domain.model.FactorImpact
+import com.example.domain.model.NiftyBankNiftyOptionsAnalysis
 import com.example.domain.model.OptionBuildupType
 import com.example.domain.model.OptionChainStrikeRow
+import com.example.domain.model.OptionContractCandidate
 import com.example.domain.model.OptionDecisionAction
+import com.example.domain.model.OptionMarketDirection
+import com.example.domain.model.OptionSetupAction
 import com.example.domain.model.TradeConfirmationResult
 import com.example.domain.model.TradeConfirmationStage
 import com.example.ui.components.DataStatusBadge
@@ -78,19 +82,20 @@ import java.util.Locale
 /**
  * Combined Screen for:
  * - MODULE 11: AI Trade Confirmation Engine (WAIT / SETUP FORMING / CONFIRMED with 10-check matrix)
- * - MODULE 12: Live Options Chain Intelligence (NIFTY, BANK NIFTY & SENSEX strike table, PCR, Max Pain, Buildup & Unusual OI)
+ * - MODULE 12 & PHASE 6.0: Live NIFTY 50 & BANK NIFTY Options Intelligence (Upstox V2 Option Chain)
  */
 @Composable
 fun TradeConfirmationAndOptionsScreen(
     state: TerminalUiState,
-    initialTab: Int = 0, // 0 = Module 11 Trade Confirmation, 1 = Module 12 Options Chain
+    initialTab: Int = 0, // 0 = Module 11 Trade Confirmation, 1 = Module 12 / Phase 6.0 Options Chain
     onBack: () -> Unit,
     onRefresh: () -> Unit,
-    onOpenUrl: (String) -> Unit
+    onOpenUrl: (String) -> Unit,
+    onSelectExpiry: (Boolean, String) -> Unit = { _, _ -> }
 ) {
     val isHindi = state.language == AppLanguage.HI
     var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) }
-    var selectedChainIdx by remember { mutableIntStateOf(0) } // 0 = NIFTY, 1 = BANK NIFTY, 2 = SENSEX
+    var selectedChainIdx by remember { mutableIntStateOf(0) } // 0 = NIFTY, 1 = BANK NIFTY, 2 = FINNIFTY, 3 = SENSEX
 
     LazyColumn(
         modifier = Modifier
@@ -205,8 +210,100 @@ fun TradeConfirmationAndOptionsScreen(
                 )
             }
 
-            item {
-                AdvancedOptionsIntelligenceCard(state.optionsIntelligenceSummary, isHindi)
+            val phase60Analysis: NiftyBankNiftyOptionsAnalysis? = when (selectedChainIdx) {
+                0 -> state.niftyOptionsIntelligence
+                1 -> state.bankNiftyOptionsIntelligence
+                else -> null
+            }
+
+            if (selectedChainIdx >= 2) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = SlateCard),
+                        border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.5f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().testTag("finnifty_sensex_unsupported_card")
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = if (selectedChainIdx == 2) "FINNIFTY Options Intelligence: Unavailable" else "SENSEX Options Intelligence: Unavailable",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = SaffronAmber,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (selectedChainIdx == 2)
+                                    "Upstox V3 live option chain and options intelligence are currently supported for NIFTY 50 and BANK NIFTY only. FINNIFTY options intelligence is not supported in this release."
+                                else
+                                    "Upstox V3 live option chain and options intelligence are currently supported for NIFTY 50 and BANK NIFTY only. BSE SENSEX options intelligence is not supported in this release.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else if (phase60Analysis != null) {
+                if (phase60Analysis.availableExpiries.isNotEmpty()) {
+                    item {
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Expiry:",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            phase60Analysis.availableExpiries.take(6).forEach { exp ->
+                                FilterChip(
+                                    selected = exp == phase60Analysis.expiryDate,
+                                    onClick = { onSelectExpiry(selectedChainIdx == 1, exp) },
+                                    label = { Text(exp) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = TelemetryCyanBg,
+                                        selectedLabelColor = TelemetryCyan
+                                    ),
+                                    modifier = Modifier.testTag("expiry_chip_$exp")
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Sections (3) PCR & Max Pain, (4) OI Buildup, (7) Market Direction, (8) Trade Setup Details
+                item {
+                    Phase60OptionsIntelligenceCard(phase60Analysis, isHindi)
+                }
+
+                // Section (5) CE Opportunities
+                item {
+                    OptionCandidatesCard(
+                        title = "5. CE Opportunities (${phase60Analysis.indexName})",
+                        subtitle = "ATM / 1-Step ITM Calls with Actual Upstox LTP, Spread & Greeks",
+                        candidates = phase60Analysis.ceCandidates,
+                        accent = BullishEmerald
+                    )
+                }
+
+                // Section (6) PE Opportunities
+                item {
+                    OptionCandidatesCard(
+                        title = "6. PE Opportunities (${phase60Analysis.indexName})",
+                        subtitle = "ATM / 1-Step ITM Puts with Actual Upstox LTP, Spread & Greeks",
+                        candidates = phase60Analysis.peCandidates,
+                        accent = BearishCrimson
+                    )
+                }
+
+                // Section (9) Data Freshness & Diagnostics
+                item {
+                    OptionsFreshnessDiagnosticsCard(phase60Analysis)
+                }
+            } else {
+                item {
+                    AdvancedOptionsIntelligenceCard(state.optionsIntelligenceSummary, isHindi)
+                }
             }
 
             item {
@@ -251,13 +348,14 @@ fun TradeConfirmationAndOptionsScreen(
                 }
             }
 
-            // Per-Strike CE / PE Option Chain Table
-            val rows = chain?.strikeRows.orEmpty()
+            // Per-Strike CE / PE Option Chain Table (Section 1: NIFTY Option Chain / Section 2: BANK NIFTY Option Chain)
+            val rows = phase60Analysis?.strikeRows?.takeIf { it.isNotEmpty() } ?: chain?.strikeRows.orEmpty()
             if (rows.isEmpty()) {
                 item {
                     EmptyTerminalHint(
-                        chain?.statusNote
-                            ?: "Live option chain strike table currently unavailable on this IP. Verify directly on NSE/BSE or connect an authorized broker feed."
+                        phase60Analysis?.blockingReasons?.firstOrNull()
+                            ?: chain?.statusNote
+                            ?: "Live option chain strike table currently unavailable. Configure Upstox Analytics Token or refresh."
                     )
                 }
             } else {
@@ -276,8 +374,13 @@ fun TradeConfirmationAndOptionsScreen(
                     OptionStrikeRowCard(r)
                 }
                 item {
+                    val usesExchangeGreeks = phase60Analysis?.diagnostics?.exchangeGreeksAvailable == true
                     Text(
-                        text = "Note: Calc Δ / Θ / ρ values are Black-Scholes calculated from real Spot, Strike, Expiry & IV (not exchange-provided).",
+                        text = if (usesExchangeGreeks) {
+                            "Note: Option Δ / Θ values shown above are Exchange-provided Upstox V2 Option Greeks."
+                        } else {
+                            "Note: Calc Δ / Θ / ρ values are Black-Scholes calculated from real Spot, Strike, Expiry & IV (not exchange-provided)."
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
@@ -682,6 +785,229 @@ private fun AdvancedOptionsIntelligenceCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Phase60OptionsIntelligenceCard(
+    analysis: NiftyBankNiftyOptionsAnalysis,
+    isHindi: Boolean
+) {
+    val (dirBg, dirColor) = when (analysis.marketDirection) {
+        OptionMarketDirection.BULLISH_BIAS -> BullishEmeraldBg to BullishEmerald
+        OptionMarketDirection.BEARISH_BIAS -> BearishCrimsonBg to BearishCrimson
+        OptionMarketDirection.SIDEWAYS_RANGE_BOUND -> SaffronAmberBg to SaffronAmber
+        OptionMarketDirection.NO_CLEAR_DIRECTION -> SlateCard to MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    val (actBg, actColor) = when (analysis.setupAction) {
+        OptionSetupAction.BUY_CE_CANDIDATE -> BullishEmeraldBg to BullishEmerald
+        OptionSetupAction.BUY_PE_CANDIDATE -> BearishCrimsonBg to BearishCrimson
+        OptionSetupAction.WAIT_NO_TRADE -> SaffronAmberBg to SaffronAmber
+    }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        border = BorderStroke(1.2.dp, TelemetryCyan.copy(alpha = 0.65f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("phase60_options_intelligence_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${analysis.indexName} Options Intelligence",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = TelemetryCyan
+                    )
+                    Text(
+                        text = "Exp ${analysis.expiryDate.ifBlank { "—" }} • Spot ${analysis.spotPrice?.let { formatInrPrice(it) } ?: "—"} • Lot ${analysis.lotSize ?: "—"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                DataStatusBadge(analysis.dataStatus, isHindi)
+            }
+
+            // (3) PCR & Max Pain + OI Walls
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                MiniLevel("PCR", analysis.pcr?.let { String.format(Locale.US, "%.2f", it) } ?: "N/A", TelemetryCyan)
+                MiniLevel("Max Pain", analysis.maxPainStrike?.let { fmt0(it) } ?: "N/A", SaffronAmber)
+                MiniLevel("Call Wall (Res)", analysis.highestCallOiStrike?.let { fmt0(it) } ?: "N/A", BearishCrimson)
+                MiniLevel("Put Wall (Sup)", analysis.highestPutOiStrike?.let { fmt0(it) } ?: "N/A", BullishEmerald)
+            }
+
+            // (4) OI Buildup Analysis
+            Surface(color = SlateCard, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("4. OI Buildup Analysis", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan, fontWeight = FontWeight.Bold)
+                    Text(analysis.buildupSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            text = "CE OI Δ: ${analysis.totalCallOiChange?.let { String.format(Locale.US, "%+,d", it) } ?: "N/A"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BearishCrimson
+                        )
+                        Text(
+                            text = "PE OI Δ: ${analysis.totalPutOiChange?.let { String.format(Locale.US, "%+,d", it) } ?: "N/A"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = BullishEmerald
+                        )
+                    }
+                }
+            }
+
+            // (7) Market Direction & Score
+            Surface(
+                color = dirBg,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, dirColor.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(
+                            text = "7. Market Direction: ${analysis.marketDirection.labelEn}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = dirColor
+                        )
+                        Text(
+                            text = "Score: ${analysis.tradeQualityScore.totalScore}/100",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = TelemetryCyan
+                        )
+                    }
+                    analysis.reasons.take(3).forEach { r ->
+                        Text("• $r", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+                    }
+                }
+            }
+
+            // (8) Trade Setup Details (Advisory Only)
+            Surface(
+                color = SlateCard,
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, actColor.copy(alpha = 0.65f)),
+                modifier = Modifier.fillMaxWidth().testTag("phase60_trade_setup_box")
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text("8. Trade Setup Details", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan, fontWeight = FontWeight.Bold)
+                        Surface(color = actBg, shape = RoundedCornerShape(6.dp), border = BorderStroke(1.dp, actColor)) {
+                            Text(
+                                text = analysis.setupAction.labelEn,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = actColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                    val cand = analysis.recommendedCandidate
+                    if (cand != null) {
+                        Text(
+                            text = "${cand.tradingLabel} (${cand.moneyness}) • Key: ${cand.instrumentKey}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            MiniLevel("Option LTP", "₹${formatInrPrice(cand.ltp)}", TelemetryCyan)
+                            MiniLevel("Stop Loss", cand.stopLoss?.let { "₹${formatInrPrice(it)}" } ?: "—", BearishCrimson)
+                            MiniLevel("Target 1", cand.target1?.let { "₹${formatInrPrice(it)}" } ?: "—", BullishEmerald)
+                            MiniLevel("Target 2", cand.target2?.let { "₹${formatInrPrice(it)}" } ?: "—", BullishEmerald)
+                            MiniLevel("R:R", cand.riskRewardRatio, SaffronAmber)
+                        }
+                        Text(cand.invalidationLevel, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    if (analysis.blockingReasons.isNotEmpty()) {
+                        analysis.blockingReasons.take(3).forEach { block ->
+                            Text("• Blocked: $block", style = MaterialTheme.typography.labelSmall, color = SaffronAmber)
+                        }
+                    }
+                }
+            }
+
+            Text(analysis.ivContextNote, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            analysis.expiryThetaWarning?.let { w ->
+                Surface(color = SaffronAmberBg, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = w,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SaffronAmber,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OptionCandidatesCard(
+    title: String,
+    subtitle: String,
+    candidates: List<OptionContractCandidate>,
+    accent: androidx.compose.ui.graphics.Color
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = accent)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (candidates.isEmpty()) {
+                Text("No verified candidates currently loaded.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            } else {
+                candidates.take(4).forEach { c ->
+                    Surface(color = SlateCard, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("${fmt0(c.strikePrice)} ${c.side} (${c.moneyness})", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = accent)
+                                Text("LTP ₹${formatInrPrice(c.ltp)} • ${c.liquidityNote}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("OI ${c.oi?.let { formatCompactVolume(it) } ?: "—"} | ΔOI ${c.changeInOi?.let { String.format(Locale.US, "%+,d", it) } ?: "—"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("IV ${c.iv?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—"} | Δ ${c.delta?.let { String.format(Locale.US, "%+.2f", it) } ?: "—"}", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OptionsFreshnessDiagnosticsCard(analysis: NiftyBankNiftyOptionsAnalysis) {
+    val d = analysis.diagnostics
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        border = BorderStroke(1.dp, HairlineBorder),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().testTag("phase60_diagnostics_card")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("9. Data Freshness & Diagnostics", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = TelemetryCyan)
+            Text("Instrument: ${d.instrumentKey} | Expiry: ${d.expiryDate.ifBlank { "Unavailable" }}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Chain API: ${d.apiStatus} (${d.strikeCount} strikes) | Contract API: ${d.contractApiStatus}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Spot Feed: ${d.spotDataStatus.labelEn} | Option Chain Feed: ${d.dataStatus.labelEn} | Greeks: ${if (d.exchangeGreeksAvailable) "Exchange-Provided" else "Unavailable"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("Prev OI Available Legs: ${d.prevOiAvailableCount} | Synced: ${formatIstTimestamp(d.lastFetchTimestampMs)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            d.suppressionReason?.let {
+                Text("Gate Note: $it", style = MaterialTheme.typography.labelSmall, color = SaffronAmber)
             }
         }
     }

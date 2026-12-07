@@ -68,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.AppLanguage
+import com.example.domain.model.DataStatus
 import com.example.domain.model.HistoricalBreadthPoint
 import com.example.domain.model.IndexListCategory
 import com.example.domain.model.IndexQuote
@@ -163,7 +164,9 @@ fun DashboardScreen(
         state.indices["^CRSLDX"]
     )
     val selectedBreadth = state.breadthByUniverse[state.selectedUniverse]
-    val sortedStocks = remember(state.allStockQuotes) { state.allStockQuotes.values.toList() }
+    val sortedStocks = remember(state.allStockQuotes) {
+        state.allStockQuotes.values.filter { it.price > 0.0 && it.dataStatus != DataStatus.UNAVAILABLE }
+    }
     val topGainers = remember(sortedStocks) { sortedStocks.sortedByDescending { it.changePercent }.take(6) }
     val topLosers = remember(sortedStocks) { sortedStocks.sortedBy { it.changePercent }.take(6) }
 
@@ -481,6 +484,25 @@ fun DashboardScreen(
                             declining = selectedBreadth.declining,
                             unchanged = selectedBreadth.unchanged
                         )
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Coverage: ${selectedBreadth.trackedCount}/${selectedBreadth.officialCount} (${String.format(Locale.US, "%.0f%%", selectedBreadth.coveragePct)}) • Missing: ${selectedBreadth.missingCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selectedBreadth.missingCount > 0) SaffronAmber else BullishEmerald
+                            )
+                            if (selectedBreadth.lastUpdatedEpochMs > 0L) {
+                                Text(
+                                    text = formatIstTimestamp(selectedBreadth.lastUpdatedEpochMs).substringAfterLast(", "),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TelemetryCyan
+                                )
+                            }
+                        }
                     }
                 }
             }

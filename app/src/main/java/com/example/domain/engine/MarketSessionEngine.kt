@@ -343,7 +343,7 @@ object MarketSessionEngine {
         } else {
             isUsExchangeOpen(nowEpochMs)
         }
-        return if (!isOpen && rawStatus == DataStatus.LIVE) {
+        return if (!isOpen && (rawStatus == DataStatus.LIVE || rawStatus == DataStatus.REST_SNAPSHOT)) {
             DataStatus.EOD
         } else {
             rawStatus
@@ -355,6 +355,7 @@ object MarketSessionEngine {
 
     enum class DataFreshnessFailure(val reasonEn: String, val reasonHi: String) {
         UNAVAILABLE("LIVE DATA UNAVAILABLE", "लाइव डेटा अनुपलब्ध"),
+        REST_SNAPSHOT("REST SNAPSHOT (Not WS LIVE)", "REST स्नैपशॉट (लाइव टिक नहीं)"),
         DELAYED("DELAYED DATA", "विलंबित डेटा"),
         EOD("EOD DATA", "ईओडी डेटा"),
         HISTORICAL("HISTORICAL DATA", "ऐतिहासिक डेटा"),
@@ -389,6 +390,8 @@ object MarketSessionEngine {
         if (dataStatus != DataStatus.LIVE) {
             val failure = when (dataStatus) {
                 DataStatus.UNAVAILABLE -> DataFreshnessFailure.UNAVAILABLE
+                DataStatus.REST_SNAPSHOT -> DataFreshnessFailure.REST_SNAPSHOT
+                DataStatus.STALE -> DataFreshnessFailure.STALE
                 DataStatus.DELAYED -> DataFreshnessFailure.DELAYED
                 DataStatus.EOD -> DataFreshnessFailure.EOD
                 DataStatus.HISTORICAL -> DataFreshnessFailure.HISTORICAL
@@ -448,6 +451,8 @@ object MarketSessionEngine {
         if (dataStatus != DataStatus.LIVE && dataStatus != DataStatus.EOD) {
             val failure = when (dataStatus) {
                 DataStatus.UNAVAILABLE -> DataFreshnessFailure.UNAVAILABLE
+                DataStatus.REST_SNAPSHOT -> DataFreshnessFailure.REST_SNAPSHOT
+                DataStatus.STALE -> DataFreshnessFailure.STALE
                 DataStatus.DELAYED -> DataFreshnessFailure.DELAYED
                 DataStatus.HISTORICAL -> DataFreshnessFailure.HISTORICAL
                 DataStatus.DEMO -> DataFreshnessFailure.DEMO

@@ -671,7 +671,7 @@ private fun IndiaUsWatchTerminalHost(
                                     symbol = activeOverlay.symbol,
                                     onBack = ::popOverlay,
                                     onSelectTimeframe = { tf -> viewModel.loadStockDeepAnalysis(activeOverlay.symbol, tf) },
-                                    onRefresh = { viewModel.loadStockDeepAnalysis(activeOverlay.symbol, uiState.selectedStockTimeframe) },
+                                    onRefresh = { viewModel.loadStockDeepAnalysis(activeOverlay.symbol, uiState.selectedStockTimeframe, forceRefresh = true) },
                                     onAddToWatchlist = { sym, name, sec ->
                                         viewModel.addStockToWatchlist(sym, name, sec)
                                     },
@@ -739,8 +739,14 @@ private fun IndiaUsWatchTerminalHost(
                                     state = uiState,
                                     initialTab = activeOverlay.initialTab,
                                     onBack = ::popOverlay,
-                                    onRefresh = { viewModel.refreshMarketData(context) },
-                                    onOpenUrl = ::openExternalUrl
+                                    onRefresh = {
+                                        viewModel.refreshMarketData(context)
+                                        viewModel.refreshUpstoxOptionsIntelligence(forceRefresh = true)
+                                    },
+                                    onOpenUrl = ::openExternalUrl,
+                                    onSelectExpiry = { isBankNifty, exp ->
+                                        viewModel.selectOptionsExpiry(isBankNifty, exp)
+                                    }
                                 )
 
                                 is TerminalOverlay.BreakoutOrCalc -> BreakoutAndCalculatorScreen(
@@ -895,6 +901,9 @@ private fun IndiaUsWatchTerminalHost(
                                 onOpenGlobalSearchOverlay = {
                                     viewModel.searchGlobalStocks(uiState.stockSearchQuery)
                                     pushOverlay(TerminalOverlay.GlobalSearch)
+                                },
+                                onScanIntradayOpportunities = { tf ->
+                                    viewModel.scanIntradayStockOpportunities(tf, forceRefresh = true)
                                 }
                             )
 

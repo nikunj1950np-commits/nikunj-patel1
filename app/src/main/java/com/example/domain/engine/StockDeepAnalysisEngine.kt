@@ -1,19 +1,21 @@
 package com.example.domain.engine
 
+import com.example.domain.model.ChartDiagnosticsTelemetry
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.DataStatus
 import com.example.domain.model.OfficialNewsItem
 import com.example.domain.model.StockDeepAnalysis
 import com.example.domain.model.StockQuote
 import com.example.domain.model.StockRecommendation
+import com.example.domain.model.TimeframeTrend
 import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Module 4 Engine: Advanced 15-point AI Stock Analysis across 5m, 15m, 1h, and Daily timeframes.
- * Computes EMA 9, EMA 21, RSI 14, MACD, VWAP, Volume Breakout, Support/Resistance,
- * Breakout/Breakdown levels, Price Action pattern, and strict BUY/SELL/WAIT explanations.
- * Never fabricates delivery %, stock FII/DII figures, or arbitrary confidence percentages.
+ * Module 4 & Phase 5.8 Engine: Multi-timeframe NSE & Global Stock Deep Analysis.
+ * Computes EMA 9/21/50/200, RSI 14, MACD 12/26/9, VWAP, Bollinger, Supertrend,
+ * Volume Breakout, Support/Resistance, Breakout/Breakdown levels, Trade Quality Score,
+ * and strict BUY/SELL/WAIT explanations with zero fabricated prices or candles.
  */
 object StockDeepAnalysisEngine {
 
@@ -41,7 +43,18 @@ object StockDeepAnalysisEngine {
         displayNameOverride: String? = null,
         sectorPerfPct: Double? = null,
         benchmarkPerfPct: Double? = null,
-        globalImpactSummary: String = ""
+        globalImpactSummary: String = "",
+        instrumentKey: String? = null,
+        lastWsTickTimestampMs: Long? = null,
+        lastRestSnapshotTimestampMs: Long? = null,
+        lastHistoricalCandleTimestampMs: Long? = null,
+        historicalApiStatus: String = "NOT_FETCHED",
+        historicalCandleCount: Int = bars.size,
+        wsSubscriptionStatus: String = "UNSUBSCRIBED",
+        candleAggregationStatus: String = "UNAVAILABLE",
+        missingCandleCount: Int = 0,
+        trend15mDirection: TimeframeTrend? = null,
+        isLastCandleConfirmedClosed: Boolean? = null
     ): StockDeepAnalysis {
         val meta = NseUniverseRegistry.bySymbol[symbol]
         val shortSym = meta?.shortSymbol ?: fallbackQuote?.shortSymbol ?: symbol.removeSuffix(".NS").removeSuffix(".BO")
@@ -130,11 +143,54 @@ object StockDeepAnalysisEngine {
             MarketSessionEngine.validateIntradayData(dataStatus, dataTimestampEpochMs, nowEpochMs)
         }
 
+        val tfMinutes = timeframeIntervalMinutes(timeframe)
+        val confirmedClose = isLastCandleConfirmedClosed ?: run {
+            val lastBar = bars.lastOrNull() ?: return@run false
+            if (isSwingTimeframe) {
+                (lastBar.timestampSec * 1000L) <= nowEpochMs
+            } else {
+                val closeMs = (lastBar.timestampSec * 1000L) + (tfMinutes * 60_000L)
+                closeMs <= nowEpochMs || bars.size >= 2
+            }
+        }
+
+        val needs15mTrendCheck = !isSwingTimeframe && tfMinutes < 15 && trend15mDirection != null
+        val trend15mAllowsBuy = !needs15mTrendCheck || trend15mDirection == TimeframeTrend.BULLISH
+        val trend15mAllowsSell = !needs15mTrendCheck || trend15mDirection == TimeframeTrend.BEARISH
+
         val isBullishConfirmed = dataValidation.isValid &&
+            confirmedClose &&
+            trend15mAllowsBuy &&
             emaBull && rsiBull && macdBull && vwapBull && (isVolBreakout || brokeResistance || emaFreshBullCross)
 
         val isBearishConfirmed = dataValidation.isValid &&
+            confirmedClose &&
+            trend15mAllowsSell &&
             emaBear && rsiBear && macdBear && vwapBear && (isVolBreakout || brokeSupport || emaFreshBearCross)
+
+        val effective15mTrend = trend15mDirection ?: when {
+            emaBull -> TimeframeTrend.BULLISH
+            emaBear -> TimeframeTrend.BEARISH
+            else -> TimeframeTrend.SIDEWAYS
+        }
+        val atSrLocation = brokeResistance || brokeSupport ||
+            supports.any { it > 0.0 && abs(currentPrice - it) / currentPrice <= 0.006 } ||
+            resistances.any { it > 0.0 && abs(currentPrice - it) / currentPrice <= 0.006 }
+
+        val tradeQualityScore = TradeQualityScoreEngine.calculateTradeQualityScore(
+            isCeDirection = isBullishConfirmed || (!isBearishConfirmed && !emaBear),
+            primaryTrend15m = effective15mTrend,
+            isEmaAligned = emaBull || emaBear,
+            isVwapAligned = (emaBull && vwapBull) || (emaBear && vwapBear),
+            pcr = null,
+            isOiBullishOrBearish = false, // Equities: OI/PCR unavailable (never invented or redistributed)
+            isVolumeAvailable = effectiveVol > 0L && rvol != null,
+            isVolumeAboveAvg = isVolBreakout,
+            isAtSupportOrResistance = atSrLocation,
+            isConfirmedClose = confirmedClose && bars.size >= 21,
+            isDataFresh = dataValidation.isValid,
+            dataStatus = dataStatus
+        )
 
         val recommendation: StockRecommendation
         var entryLow: Double? = null
@@ -144,6 +200,7 @@ object StockDeepAnalysisEngine {
         var target2: Double? = null
         var rrText = "—"
         val setupExplanation: String
+        var suppressionReason: String? = null
         val eodSwingPrefix = if (dataValidation.isEodSwing) "EOD/SWING Analysis (${timeframe.label}) — " else ""
 
         if (!dataValidation.isValid) {
@@ -153,17 +210,25 @@ object StockDeepAnalysisEngine {
             val requirementNote = if (isSwingTimeframe) {
                 "requires verified LIVE or EOD close (≤96h)"
             } else {
-                "requires fresh LIVE feed (≤15 min)"
+                "requires fresh WS LIVE feed (≤15 min)"
             }
+            suppressionReason = "$scopeLabel signal suppressed ($blockReason): $requirementNote."
             conflicts += "$scopeLabel signal blocked ($blockReason): $requirementNote."
             reasons += "Signal suppressed ($blockReason) — price $currencySymbol${fmt2(currentPrice)} is monitored between Support $currencySymbol${supports.firstOrNull()?.let { fmt2(it) } ?: "—"} and Resistance $currencySymbol${resistances.firstOrNull()?.let { fmt2(it) } ?: "—"}."
             reasons += "WAIT until $requirementNote before acting on BUY/SELL levels."
             setupExplanation = "$scopeLabel BUY/SELL blocked ($blockReason) on ${timeframe.label} timeframe. $requirementNote."
+        } else if (!confirmedClose) {
+            recommendation = StockRecommendation.WAIT
+            suppressionReason = "Waiting for confirmed closed ${timeframe.label} candle before issuing BUY/SELL."
+            conflicts += suppressionReason!!
+            reasons += "Current ${timeframe.label} bar is still forming or incomplete; indicator confirmation waits for candle close."
+            setupExplanation = "${eodSwingPrefix}Candle close confirmation pending on ${timeframe.label}."
         } else if (isBullishConfirmed) {
             recommendation = StockRecommendation.BUY_BULLISH
             if (dataValidation.isEodSwing) {
                 reasons += "EOD/SWING Analysis (${timeframe.label}) — based on verified closing candle data, not live intraday ticks."
             }
+            if (needs15mTrendCheck) reasons += "15-minute trend confirms BULLISH structure."
             if (emaFreshBullCross) reasons += "EMA 9 crossed above EMA 21 (${fmt2(ema9!!)} > ${fmt2(ema21!!)})."
             else reasons += "EMA 9 is above EMA 21 (${fmt2(ema9!!)} > ${fmt2(ema21!!)}), confirming uptrend."
             reasons += "RSI 14 is bullish at ${fmt1(rsi14!!)} (above 55 momentum threshold)."
@@ -186,6 +251,7 @@ object StockDeepAnalysisEngine {
             if (dataValidation.isEodSwing) {
                 reasons += "EOD/SWING Analysis (${timeframe.label}) — based on verified closing candle data, not live intraday ticks."
             }
+            if (needs15mTrendCheck) reasons += "15-minute trend confirms BEARISH structure."
             if (emaFreshBearCross) reasons += "EMA 9 crossed below EMA 21 (${fmt2(ema9!!)} < ${fmt2(ema21!!)})."
             else reasons += "EMA 9 is below EMA 21 (${fmt2(ema9!!)} < ${fmt2(ema21!!)}), confirming downtrend."
             reasons += "RSI 14 shows bearish momentum at ${fmt1(rsi14!!)} (below 45)."
@@ -206,8 +272,14 @@ object StockDeepAnalysisEngine {
         } else {
             recommendation = StockRecommendation.WAIT
             if (ema9 == null || ema21 == null || rsi14 == null || macd == null) {
-                conflicts += "Insufficient candle bars on ${timeframe.label} for complete indicator confirmation."
+                conflicts += "Insufficient candle bars on ${timeframe.label} (${bars.size} bars) for complete indicator confirmation."
             } else {
+                if (needs15mTrendCheck && emaBull && !trend15mAllowsBuy) {
+                    conflicts += "15m higher-timeframe trend (${trend15mDirection?.name}) does not confirm upside breakout."
+                }
+                if (needs15mTrendCheck && emaBear && !trend15mAllowsSell) {
+                    conflicts += "15m higher-timeframe trend (${trend15mDirection?.name}) does not confirm downside breakdown."
+                }
                 if (emaBull && !rsiBull) conflicts += "EMA 9>21 bullish but RSI (${fmt1(rsi14)}) lacks momentum confirmation."
                 if (emaBear && !rsiBear) conflicts += "EMA 9<21 bearish but RSI (${fmt1(rsi14)}) lacks downside confirmation."
                 if (emaBull && !macdBull) conflicts += "MACD histogram (${fmtSigned(macd.histogram)}) has not confirmed upside."
@@ -216,6 +288,8 @@ object StockDeepAnalysisEngine {
                     conflicts += "Volume (${rvol?.let { "${fmt2(it)}x" } ?: "N/A"}) & breakout confirmation missing."
                 }
             }
+            suppressionReason = conflicts.firstOrNull()
+                ?: "Multi-indicator confluence incomplete on ${timeframe.label}."
             if (reasons.isEmpty()) {
                 reasons += "Current price $currencySymbol${fmt2(currentPrice)} is between Support $currencySymbol${supports.firstOrNull()?.let { fmt2(it) } ?: "—"} and Resistance $currencySymbol${resistances.firstOrNull()?.let { fmt2(it) } ?: "—"}."
                 reasons += "WAIT until EMA 9/21, RSI 14, MACD, VWAP, and Volume align cleanly."
@@ -230,6 +304,25 @@ object StockDeepAnalysisEngine {
         } else {
             timeframe.holdingPeriodEn
         }
+        val indicatorReadiness = if (ema9 != null && ema21 != null && rsi14 != null && macd != null) {
+            "READY (${bars.size} bars)"
+        } else {
+            "INSUFFICIENT (${bars.size} bars)"
+        }
+        val diagnostics = ChartDiagnosticsTelemetry(
+            instrumentKey = instrumentKey,
+            historicalApiStatus = historicalApiStatus,
+            historicalCandleCount = historicalCandleCount,
+            lastHistoricalCandleTimestampMs = lastHistoricalCandleTimestampMs,
+            wsSubscriptionStatus = wsSubscriptionStatus,
+            lastWsTickTimestampMs = lastWsTickTimestampMs,
+            lastRestSnapshotTimestampMs = lastRestSnapshotTimestampMs,
+            candleAggregationStatus = candleAggregationStatus,
+            missingCandleCount = missingCandleCount,
+            indicatorReadiness = indicatorReadiness,
+            signalSuppressionReason = suppressionReason,
+            dataSourceStatus = dataStatus
+        )
 
         return StockDeepAnalysis(
             symbol = symbol,
@@ -310,8 +403,29 @@ object StockDeepAnalysisEngine {
             sectorPerfPct = sectorPerfPct,
             relativeStrengthVsSector = rsVsSector,
             relativeStrengthVsBenchmark = rsVsBenchmark,
-            globalImpactSummary = globalImpactSummary
+            globalImpactSummary = globalImpactSummary,
+            instrumentKey = instrumentKey,
+            lastWsTickTimestampMs = lastWsTickTimestampMs,
+            lastRestSnapshotTimestampMs = lastRestSnapshotTimestampMs,
+            lastHistoricalCandleTimestampMs = lastHistoricalCandleTimestampMs,
+            tradeQualityScore = tradeQualityScore,
+            suppressionReason = suppressionReason,
+            chartDiagnostics = diagnostics
         )
+    }
+
+    private fun timeframeIntervalMinutes(timeframe: ChartTimeframe): Int = when (timeframe) {
+        ChartTimeframe.M1 -> 1
+        ChartTimeframe.M3 -> 3
+        ChartTimeframe.M5 -> 5
+        ChartTimeframe.M10 -> 10
+        ChartTimeframe.M15 -> 15
+        ChartTimeframe.M30 -> 30
+        ChartTimeframe.H1 -> 60
+        ChartTimeframe.H4 -> 240
+        ChartTimeframe.D1 -> 1440
+        ChartTimeframe.W1 -> 10080
+        ChartTimeframe.MO1 -> 43200
     }
 
     private fun classifyPriceAction(

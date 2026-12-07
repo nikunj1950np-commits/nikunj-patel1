@@ -68,6 +68,19 @@ class Phase55UpstoxInstrumentMasterTest {
         override suspend fun getAllIndices(): List<UpstoxInstrumentEntity> =
             store.values.filter { it.segment == "NSE_INDEX" || it.segment == "BSE_INDEX" }
 
+        override suspend fun findNseEquitiesBySymbols(symbols: List<String>): List<UpstoxInstrumentEntity> {
+            val upperSet = symbols.map { it.uppercase(Locale.US) }.toSet()
+            return store.values.filter {
+                it.segment == "NSE_EQ" && upperSet.contains(it.tradingSymbol.uppercase(Locale.US))
+            }
+        }
+
+        override suspend fun getNseEquities(limit: Int): List<UpstoxInstrumentEntity> =
+            store.values
+                .filter { it.segment == "NSE_EQ" }
+                .sortedBy { it.tradingSymbol }
+                .take(limit)
+
         override suspend fun searchInstruments(
             rawQuery: String,
             prefixPattern: String,

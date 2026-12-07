@@ -1289,12 +1289,26 @@ object AdvancedTradingEngine {
         universe: MarketUniverse,
         allStockQuotes: Map<String, StockQuote>
     ): UniverseDetailedBreadth {
-        val constituents = NseUniverseRegistry.symbolsForUniverse(universe)
-            .distinct()
-            .mapNotNull { allStockQuotes[it] }
-            .sortedByDescending { it.changePercent }
+        val universeSymbols = NseUniverseRegistry.symbolsForUniverse(universe).distinct()
+        val constituents = if (universe == MarketUniverse.NSE_ALL_ELIGIBLE && allStockQuotes.size > universeSymbols.size) {
+            allStockQuotes.values.filter {
+                it.price > 0.0 && it.dataStatus != DataStatus.UNAVAILABLE &&
+                    (it.symbol.endsWith(".NS", ignoreCase = true) || universeSymbols.contains(it.symbol))
+            }
+        } else {
+            universeSymbols.mapNotNull { sym ->
+                allStockQuotes[sym]?.takeIf { it.price > 0.0 && it.dataStatus != DataStatus.UNAVAILABLE }
+            }
+        }.sortedByDescending { it.changePercent }
 
         val total = constituents.size
+        val officialCount = if (universe == MarketUniverse.NSE_ALL_ELIGIBLE) {
+            maxOf(universe.officialConstituentCount, total)
+        } else {
+            universe.officialConstituentCount
+        }
+        val missingCount = (officialCount - total).coerceAtLeast(0)
+        val coveragePct = if (officialCount > 0) ((total * 100.0) / officialCount).coerceIn(0.0, 100.0) else 0.0
         var adv = 0
         var dec = 0
         var unch = 0
@@ -1359,6 +1373,26 @@ object AdvancedTradingEngine {
             else -> adv.toDouble() / dec.toDouble()
         }
 
+        val isComplete = officialCount > 0 && missingCount == 0
+        val status = when {
+            constituents.isEmpty() -> DataStatus.UNAVAILABLE
+            isComplete && constituents.all { it.dataStatus == DataStatus.LIVE } -> DataStatus.LIVE
+            constituents.any { it.dataStatus == DataStatus.REST_SNAPSHOT || it.dataStatus == DataStatus.LIVE } ->
+                DataStatus.REST_SNAPSHOT
+            constituents.all { it.dataStatus == DataStatus.EOD } -> DataStatus.EOD
+            constituents.any { it.dataStatus == DataStatus.STALE } -> DataStatus.STALE
+            constituents.any { it.dataStatus == DataStatus.DELAYED } -> DataStatus.DELAYED
+            else -> constituents.first().dataStatus
+        }
+        val sources = constituents.map { it.source }.distinct()
+        val source = when {
+            sources.isEmpty() -> "Market Feed Adapter"
+            sources.size == 1 -> sources.first()
+            sources.any { it.contains("UPSTOX V3", ignoreCase = true) } &&
+                sources.any { it.contains("UPSTOX REST", ignoreCase = true) } -> "UPSTOX V3 + REST"
+            else -> sources.first()
+        }
+
         return UniverseDetailedBreadth(
             universe = universe,
             totalTracked = total,
@@ -1378,7 +1412,12 @@ object AdvancedTradingEngine {
             pctAboveEma20 = if (ema20Valid > 0) (aboveEma20 * 100.0 / ema20Valid) else null,
             pctAboveEma50 = if (ema50Valid > 0) (aboveEma50 * 100.0 / ema50Valid) else null,
             pctAboveEma200 = if (ema200Valid > 0) (aboveEma200 * 100.0 / ema200Valid) else null,
-            lastUpdatedEpochMs = maxTimestamp
+            lastUpdatedEpochMs = maxTimestamp,
+            officialCount = officialCount,
+            missingCount = missingCount,
+            coveragePct = coveragePct,
+            dataStatus = status,
+            source = source
         )
     }
 

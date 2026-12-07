@@ -52,11 +52,14 @@ import com.example.domain.engine.OhlcvBar
 import com.example.domain.engine.OptionsAnalysisSummary
 import com.example.domain.engine.ScannerSetupResult
 import com.example.domain.engine.StockDeepAnalysisEngine
+import com.example.domain.engine.StockIntradaySignalEngine
+import com.example.domain.engine.TechnicalIndicatorEngine
 import com.example.domain.model.ApiConnectionStatus
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.BacktestValidationResult
 import com.example.domain.model.BreakoutScannerItem
 import com.example.domain.model.CategorizedWatchlistItem
+import com.example.domain.model.ChartDiagnosticsTelemetry
 import com.example.domain.model.ChartPriceLevel
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.CommandCenterSnapshot
@@ -89,6 +92,7 @@ import com.example.domain.model.MarketUniverse
 import com.example.domain.model.NewsCountry
 import com.example.domain.model.NewsImpactAnalysis
 import com.example.domain.model.NewsSentiment
+import com.example.domain.model.NiftyBankNiftyOptionsAnalysis
 import com.example.domain.model.NiftySignalResult
 import com.example.domain.model.NseSector
 import com.example.domain.model.OfficialNewsItem
@@ -99,32 +103,47 @@ import com.example.domain.model.SmartAlertItem
 import com.example.domain.model.SmartAlertRuleType
 import com.example.domain.model.StockDeepAnalysis
 import com.example.domain.model.StockFilterType
+import com.example.domain.model.StockIntradayAction
+import com.example.domain.model.StockIntradaySignalResult
 import com.example.domain.model.StockOptionsChainData
 import com.example.domain.model.StockQuote
 import com.example.domain.model.StockTechnicals
+import com.example.domain.model.TimeframeTrend
 import com.example.domain.model.TrackingDimension
 import com.example.domain.model.TradeConfirmationResult
 import com.example.domain.model.TradingJournalAnalytics
 import com.example.domain.model.TradingJournalItem
 import com.example.domain.model.UniverseDetailedBreadth
 import com.example.domain.model.WatchlistCategory
+import com.example.domain.engine.NiftyBankNiftyOptionsEngine
 import com.example.data.remote.upstox.AggregatedTimeframeSnapshot
+import com.example.data.remote.upstox.AggregatedUpstoxCandle
 import com.example.data.remote.upstox.CandleOrigin
 import com.example.data.remote.upstox.CandleSeriesStatus
 import com.example.data.remote.upstox.InMemoryUpstoxTokenStorage
+import com.example.data.remote.upstox.UpstoxBatchQuoteFetchResult
+import com.example.data.remote.upstox.UpstoxCandleAggregator
 import com.example.data.remote.upstox.UpstoxConnectionState
 import com.example.data.remote.upstox.UpstoxFeedMode
+import com.example.data.remote.upstox.UpstoxHistoricalApiStatus
+import com.example.data.remote.upstox.UpstoxHistoricalClient
 import com.example.data.remote.upstox.UpstoxInstrumentMapping
 import com.example.data.remote.upstox.UpstoxInstrumentMasterManager
 import com.example.data.remote.upstox.UpstoxInstrumentMasterParser
+import com.example.data.remote.upstox.UpstoxMarketQuoteClient
 import com.example.data.remote.upstox.UpstoxMasterSyncResult
+import com.example.data.remote.upstox.UpstoxOptionApiStatus
+import com.example.data.remote.upstox.UpstoxOptionChainClient
+import com.example.data.remote.upstox.UpstoxOptionChainResult
 import com.example.data.remote.upstox.UpstoxRegistrySyncState
+import com.example.data.remote.upstox.UpstoxRestQuote
 import com.example.data.remote.upstox.UpstoxSubscriptionDiagnostics
 import com.example.data.remote.upstox.UpstoxSubscriptionManager
 import com.example.data.remote.upstox.UpstoxSubscriptionPriority
 import com.example.data.remote.upstox.UpstoxTick
 import com.example.data.remote.upstox.UpstoxTokenStorage
 import com.example.data.remote.upstox.UpstoxV3MarketDataClient
+import com.example.data.remote.upstox.toDerivativesChainSnapshot
 import com.example.domain.engine.NseUniverseRegistry
 import com.example.util.BreakingNewsNotifier
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -186,6 +205,10 @@ data class TerminalUiState(
     val upstoxRegistrySync: UpstoxRegistrySyncState = UpstoxRegistrySyncState(),
     val upstoxConfirmedIndexKeys: Map<String, String> = emptyMap(),
     val upstoxSubscriptionDiagnostics: UpstoxSubscriptionDiagnostics = UpstoxSubscriptionDiagnostics(),
+    val upstoxRestLastSyncMs: Long = 0L,
+    val upstoxRestQuoteCount: Int = 0,
+    val upstoxRestBatchSummary: String = "Not fetched yet",
+    val upstoxRestLastError: String? = null,
     val statusDetail: String = "Awaiting Upstox V3 feed & official NSE / RSS checks...",
     val lastSyncEpochMs: Long = 0L,
 
@@ -246,6 +269,7 @@ data class TerminalUiState(
     val activeStockSymbol: String? = null,
     val selectedStockTimeframe: ChartTimeframe = ChartTimeframe.M15,
     val stockAnalysisState: AsyncPanelState<StockDeepAnalysis> = AsyncPanelState.Idle,
+    val activeChartDiagnostics: ChartDiagnosticsTelemetry? = null,
 
     // GLOBALMARKET IQ Intraday Trading Suite (Modules 11–19)
     val tradeConfirmations: List<TradeConfirmationResult> = emptyList(),
@@ -297,8 +321,19 @@ data class TerminalUiState(
     val advancedIntradaySetups: List<ScannerSetupResult> = emptyList(),
     val advancedSwingSetups: List<ScannerSetupResult> = emptyList(),
 
-    // Phase 3B: Advanced Options Intelligence Summaries
+    // Phase 5.9: NSE Stock Intraday Signal Engine Opportunities
+    val stockIntradayOpportunities: List<StockIntradaySignalResult> = emptyList(),
+    val selectedOpportunityTimeframe: ChartTimeframe = ChartTimeframe.M5,
+    val isScanningIntradayOpportunities: Boolean = false,
+    val lastOpportunityScanMs: Long = 0L,
+
+    // Phase 3B & 6.0: Advanced Options Intelligence Summaries (Upstox V2 NIFTY 50 & BANK NIFTY)
     val optionsIntelligenceSummary: OptionsAnalysisSummary? = null,
+    val niftyOptionsIntelligence: NiftyBankNiftyOptionsAnalysis? = null,
+    val bankNiftyOptionsIntelligence: NiftyBankNiftyOptionsAnalysis? = null,
+    val isRefreshingOptionsIntelligence: Boolean = false,
+    val selectedNiftyOptionExpiry: String? = null,
+    val selectedBankNiftyOptionExpiry: String? = null,
 
     // Phase 3C: Advanced Macro Bias Assessment
     val marketBiasAssessment: MarketBiasAssessment? = null,
@@ -322,7 +357,10 @@ class MarketTerminalViewModel(
     private val iiflRepository: IiflReadOnlyRepository? = null,
     private val upstoxTokenStorage: UpstoxTokenStorage = InMemoryUpstoxTokenStorage(),
     private val upstoxClient: UpstoxV3MarketDataClient = UpstoxV3MarketDataClient(tokenStorage = upstoxTokenStorage),
-    private val upstoxInstrumentManager: UpstoxInstrumentMasterManager? = null
+    private val upstoxInstrumentManager: UpstoxInstrumentMasterManager? = null,
+    private val upstoxQuoteClient: UpstoxMarketQuoteClient = UpstoxMarketQuoteClient(tokenStorage = upstoxTokenStorage),
+    private val upstoxHistoricalClient: UpstoxHistoricalClient = UpstoxHistoricalClient(tokenStorage = upstoxTokenStorage),
+    private val upstoxOptionChainClient: UpstoxOptionChainClient = UpstoxOptionChainClient(tokenStorage = upstoxTokenStorage)
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -568,11 +606,13 @@ class MarketTerminalViewModel(
     private val upstoxKeyDisplayName = ConcurrentHashMap<String, String>()
     private val searchSelectedUpstoxKeys = LinkedHashSet<String>()
     private var activeChartUpstoxKey: String? = null
+    private var loadStockChartJob: kotlinx.coroutines.Job? = null
     private var lastNiftyEvalTickTs: Long = -1L
     private var lastNiftyEvalLtp: Double = -1.0
     private var lastNiftyEvalConnState: UpstoxConnectionState? = null
     private var lastNiftyEval3mSig: String = ""
     private var lastNiftyEval15mSig: String = ""
+    private var lastStockBreadthRecomputeMs: Long = 0L
 
     private data class CachedIntradayBars(
         val bars: List<OhlcvBar>,
@@ -581,6 +621,7 @@ class MarketTerminalViewModel(
     )
     private val intradayBarsCache = mutableMapOf<Pair<String, ChartTimeframe>, CachedIntradayBars>()
     private val tipsChartsMutex = Mutex()
+    private val opportunityScanMutex = Mutex()
     private val triggeredTipMilestones = mutableMapOf<String, Long>()
 
     fun setAppForeground(foreground: Boolean) {
@@ -854,7 +895,7 @@ class MarketTerminalViewModel(
                         // Update open Stock Deep Analysis screen strictly for matching symbol using per-instrument freshness
                         val currAnalysis = (updatedStockAnalysis as? AsyncPanelState.Success)?.data
                         if (currAnalysis != null && currAnalysis.symbol.equals(appSym, ignoreCase = true) &&
-                            (!currAnalysis.source.startsWith("UPSTOX", ignoreCase = true) || tick.timestampEpochMs >= currAnalysis.dataTimestampEpochMs)
+                            tick.timestampEpochMs >= (currAnalysis.lastWsTickTimestampMs ?: 0L)
                         ) {
                             val perStatus = computePerInstrumentDataStatus(
                                 appSymbol = appSym,
@@ -867,6 +908,20 @@ class MarketTerminalViewModel(
                                 ?: currAnalysis.currentPrice
                             val chg = tick.ltp - prevClose
                             val chgPct = if (prevClose > 0.0) (chg / prevClose) * 100.0 else currAnalysis.changePercent
+                            val tfMin = chartTimeframeToMinutes(currAnalysis.timeframe)
+                            val updatedBars = if (tfMin in UpstoxCandleAggregator.ALL_SUPPORTED_TIMEFRAMES) {
+                                val aggSnap = upstoxClient.candleAggregator.getSnapshot(key, tfMin, nowMs)
+                                mergeHistoricalWithAggregatorBars(
+                                    baseBars = currAnalysis.bars,
+                                    aggregatorSnapshot = aggSnap,
+                                    includeForming = true
+                                )
+                            } else currAnalysis.bars
+                            val updatedDiag = currAnalysis.chartDiagnostics?.copy(
+                                wsSubscriptionStatus = "SUBSCRIBED (FULL)",
+                                lastWsTickTimestampMs = tick.timestampEpochMs,
+                                dataSourceStatus = perStatus
+                            )
                             updatedStockAnalysis = AsyncPanelState.Success(
                                 currAnalysis.copy(
                                     currentPrice = tick.ltp,
@@ -875,21 +930,74 @@ class MarketTerminalViewModel(
                                     dayHigh = if (currAnalysis.dayHigh > 0.0) maxOf(currAnalysis.dayHigh, tick.ltp) else tick.ltp,
                                     dayLow = if (currAnalysis.dayLow > 0.0) minOf(currAnalysis.dayLow, tick.ltp) else tick.ltp,
                                     volume = tick.volume.coerceAtLeast(currAnalysis.volume),
+                                    bars = updatedBars,
                                     dataStatus = perStatus,
                                     source = "UPSTOX V3",
-                                    dataTimestampEpochMs = tick.timestampEpochMs
+                                    dataTimestampEpochMs = tick.timestampEpochMs,
+                                    lastWsTickTimestampMs = tick.timestampEpochMs,
+                                    chartDiagnostics = updatedDiag
                                 )
                             )
                         }
                     }
 
-                    st.copy(
-                        indices = updatedIndices,
-                        upstoxNiftyLtp = niftyLtp,
-                        upstoxBankNiftyLtp = bankNiftyLtp,
-                        allStockQuotes = updatedStocks ?: st.allStockQuotes,
-                        stockAnalysisState = updatedStockAnalysis
-                    )
+                    val finalStocks = updatedStocks ?: st.allStockQuotes
+                    val shouldRecomputeBreadth = updatedStocks != null &&
+                        (nowMs - lastStockBreadthRecomputeMs >= 1_500L)
+                    if (shouldRecomputeBreadth) {
+                        lastStockBreadthRecomputeMs = nowMs
+                        val breadthMap = MarketUniverse.entries.associateWith { universe ->
+                            MarketAnalyticsEngine.computeUniverseBreadth(
+                                universe = universe,
+                                deduplicatedQuotes = finalStocks,
+                                indexQuotes = updatedIndices
+                            )
+                        }
+                        val detailedBreadth = MarketUniverse.entries.associateWith { univ ->
+                            AdvancedTradingEngine.computeDetailedUniverseBreadth(univ, finalStocks)
+                        }
+                        val sectors = MarketAnalyticsEngine.computeSectorScanner(
+                            deduplicatedQuotes = finalStocks,
+                            previousSectorPctMap = previousSectorPctMap
+                        )
+                        val niftyBreadth = breadthMap[MarketUniverse.NIFTY_50] ?: st.breadthByUniverse[MarketUniverse.NIFTY_50]
+                        val assessment = if (niftyBreadth != null) {
+                            MarketAnalyticsEngine.assessMarketStrengthAndDivergence(
+                                niftyChangePct = updatedIndices["^NSEI"]?.changePercent,
+                                breadth = niftyBreadth
+                            )
+                        } else st.marketAssessment
+                        val rotation = MarketAnalyticsEngine.computeSectorRotation(
+                            sortedSectors = sectors,
+                            openingLeaderSector = openingLeaderSector ?: sectors.firstOrNull()?.sector
+                        )
+                        val sectorRotationIntel = IntradaySuiteEngine.computeSectorRotationIntelligence(
+                            sectorMetrics = sectors,
+                            niftyQuote = updatedIndices["^NSEI"]
+                        )
+                        st.copy(
+                            indices = updatedIndices,
+                            upstoxNiftyLtp = niftyLtp,
+                            upstoxBankNiftyLtp = bankNiftyLtp,
+                            allStockQuotes = finalStocks,
+                            breadthByUniverse = breadthMap,
+                            detailedBreadthByUniverse = detailedBreadth,
+                            isBreadthUsingCachedData = false,
+                            marketAssessment = assessment,
+                            sectorMetrics = sectors,
+                            sectorRotation = rotation,
+                            sectorRotationIntel = sectorRotationIntel,
+                            stockAnalysisState = updatedStockAnalysis
+                        )
+                    } else {
+                        st.copy(
+                            indices = updatedIndices,
+                            upstoxNiftyLtp = niftyLtp,
+                            upstoxBankNiftyLtp = bankNiftyLtp,
+                            allStockQuotes = finalStocks,
+                            stockAnalysisState = updatedStockAnalysis
+                        )
+                    }
                 }
                 // Only re-evaluate NIFTY 50 option signal when NIFTY data or NIFTY candles actually changed
                 evaluateUpstoxNiftySignalIfNeeded(nowMs)
@@ -918,7 +1026,9 @@ class MarketTerminalViewModel(
                             upstoxTickAgeSeconds = ageSec,
                             indices = syncedIndices,
                             allStockQuotes = syncedStocks,
-                            stockAnalysisState = syncedAnalysis
+                            stockAnalysisState = syncedAnalysis,
+                            activeChartDiagnostics = (syncedAnalysis as? AsyncPanelState.Success)?.data?.chartDiagnostics
+                                ?: st.activeChartDiagnostics
                         )
                     }
                 }
@@ -1151,6 +1261,8 @@ class MarketTerminalViewModel(
     }
 
     fun clearActiveStockChart() {
+        loadStockChartJob?.cancel()
+        loadStockChartJob = null
         _activeChartSymbol.value = ""
         val prevKey = activeChartUpstoxKey
         activeChartUpstoxKey = null
@@ -1162,7 +1274,12 @@ class MarketTerminalViewModel(
             keys = emptyList(),
             mode = UpstoxFeedMode.FULL
         )
-        _uiState.update { it.copy(activeStockSymbol = null) }
+        _uiState.update {
+            it.copy(
+                activeStockSymbol = null,
+                activeChartDiagnostics = null
+            )
+        }
     }
 
     fun syncUpstoxInstrumentMaster(force: Boolean = true) {
@@ -1201,9 +1318,136 @@ class MarketTerminalViewModel(
         viewModelScope.launch {
             try {
                 evaluateNiftyOptionSignal(context)
+                refreshUpstoxOptionsIntelligenceInternal(forceRefresh = true)
             } catch (e: Exception) {
                 Log.w(TAG, "Manual Nifty option signal refresh failed: ${e.message}")
             }
+        }
+    }
+
+    fun refreshUpstoxOptionsIntelligence(forceRefresh: Boolean = true) {
+        viewModelScope.launch {
+            refreshUpstoxOptionsIntelligenceInternal(forceRefresh = forceRefresh)
+        }
+    }
+
+    fun selectOptionsExpiry(isBankNifty: Boolean, expiry: String) {
+        _uiState.update { st ->
+            if (isBankNifty) {
+                st.copy(selectedBankNiftyOptionExpiry = expiry)
+            } else {
+                st.copy(selectedNiftyOptionExpiry = expiry)
+            }
+        }
+        refreshUpstoxOptionsIntelligence(forceRefresh = true)
+    }
+
+    private suspend fun refreshUpstoxOptionsIntelligenceInternal(forceRefresh: Boolean) {
+        _uiState.update { it.copy(isRefreshingOptionsIntelligence = true) }
+        try {
+            val st = _uiState.value
+            val (niftyChainRes, bankChainRes) = coroutineScope {
+                val nDef = async {
+                    upstoxOptionChainClient.fetchOptionChain(
+                        instrumentKey = UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50,
+                        expiryDate = st.selectedNiftyOptionExpiry,
+                        forceRefresh = forceRefresh
+                    )
+                }
+                val bDef = async {
+                    upstoxOptionChainClient.fetchOptionChain(
+                        instrumentKey = UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_BANK,
+                        expiryDate = st.selectedBankNiftyOptionExpiry,
+                        forceRefresh = forceRefresh
+                    )
+                }
+                nDef.await() to bDef.await()
+            }
+            applyUpstoxOptionChainResults(niftyChainRes, bankChainRes)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Phase 6.0 option chain refresh failed: ${e.message}")
+            _uiState.update {
+                it.copy(
+                    isRefreshingOptionsIntelligence = false,
+                    userMessage = "Options intelligence refresh failed: ${e.message}"
+                )
+            }
+        }
+    }
+
+    private fun applyUpstoxOptionChainResults(
+        niftyChainRes: UpstoxOptionChainResult,
+        bankChainRes: UpstoxOptionChainResult
+    ) {
+        val nowMs = System.currentTimeMillis()
+        val st = _uiState.value
+        val aggregator = upstoxClient.candleAggregator
+        
+        val niftySpot = st.upstoxNiftyLtp ?: st.indices["^NSEI"]?.price
+        val bankSpot = st.upstoxBankNiftyLtp ?: st.indices["^NSEBANK"]?.price
+
+        val niftySpotStatus = upstoxClient.getInstrumentDataStatus(
+            UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50,
+            UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_50,
+            nowMs
+        ).let { wsStatus ->
+            if (wsStatus == DataStatus.UNAVAILABLE && st.indices["^NSEI"]?.dataStatus != null) {
+                st.indices["^NSEI"]?.dataStatus ?: wsStatus
+            } else wsStatus
+        }
+
+        val bankSpotStatus = upstoxClient.getInstrumentDataStatus(
+            UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_BANK,
+            UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_BANK,
+            nowMs
+        ).let { wsStatus ->
+            if (wsStatus == DataStatus.UNAVAILABLE && st.indices["^NSEBANK"]?.dataStatus != null) {
+                st.indices["^NSEBANK"]?.dataStatus ?: wsStatus
+            } else wsStatus
+        }
+
+        val niftyAnalysis = NiftyBankNiftyOptionsEngine.evaluateOptionsIntelligence(
+            indexName = "NIFTY 50",
+            instrumentKey = UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50,
+            chainResult = niftyChainRes,
+            spotPriceOverride = niftySpot,
+            spotDataStatus = niftySpotStatus,
+            snapshot15m = aggregator.getSnapshot(UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50, 15, nowMs),
+            snapshot3m = aggregator.getSnapshot(UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50, 3, nowMs),
+            nowEpochMs = nowMs
+        )
+        val bankAnalysis = NiftyBankNiftyOptionsEngine.evaluateOptionsIntelligence(
+            indexName = "BANK NIFTY",
+            instrumentKey = UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_BANK,
+            chainResult = bankChainRes,
+            spotPriceOverride = bankSpot,
+            spotDataStatus = bankSpotStatus,
+            snapshot15m = aggregator.getSnapshot(UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_BANK, 15, nowMs),
+            snapshot3m = aggregator.getSnapshot(UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_BANK, 3, nowMs),
+            nowEpochMs = nowMs
+        )
+
+        val niftyDeriv = if (niftyChainRes.apiStatus == UpstoxOptionApiStatus.SUCCESS && niftyChainRes.strikes.isNotEmpty()) {
+            niftyChainRes.toDerivativesChainSnapshot("NIFTY 50", nowMs)
+        } else null
+        val bankDeriv = if (bankChainRes.apiStatus == UpstoxOptionApiStatus.SUCCESS && bankChainRes.strikes.isNotEmpty()) {
+            bankChainRes.toDerivativesChainSnapshot("BANK NIFTY", nowMs)
+        } else null
+
+        val optionErrorMsg = listOfNotNull(niftyChainRes.errorMessage, bankChainRes.errorMessage)
+            .firstOrNull { it.isNotBlank() }
+
+        _uiState.update { current ->
+            current.copy(
+                isRefreshingOptionsIntelligence = false,
+                niftyOptionsIntelligence = niftyAnalysis,
+                bankNiftyOptionsIntelligence = bankAnalysis,
+                niftyDerivatives = niftyDeriv ?: current.niftyDerivatives,
+                bankNiftyDerivatives = bankDeriv ?: current.bankNiftyDerivatives,
+                userMessage = optionErrorMsg ?: current.userMessage
+            )
         }
     }
 
@@ -1510,7 +1754,75 @@ class MarketTerminalViewModel(
             _uiState.update { it.copy(isRefreshingActiveTrades = true) }
             try {
                 val symbols = activeTrades.map { it.symbol }.distinct()
-                val quickQuotes = marketProvider.fetchQuickQuotes(symbols)
+                val indianSymbols = symbols.filter { MarketSessionEngine.isIndianSymbol(it) }
+                val nonIndianSymbols = symbols.filterNot { MarketSessionEngine.isIndianSymbol(it) }
+
+                val quickQuotes = if (nonIndianSymbols.isNotEmpty()) {
+                    marketProvider.fetchQuickQuotes(nonIndianSymbols).toMutableMap()
+                } else {
+                    mutableMapOf()
+                }
+
+                // 1) Resolve genuine Upstox WS ticks for active Indian trades first
+                val wsTicks = upstoxClient.latestTicks.value
+                val upstoxConn = upstoxClient.connectionState.value
+                val symbolsNeedingRest = mutableListOf<String>()
+
+                for (sym in indianSymbols) {
+                    val key = resolveUpstoxKeyForAppSymbol(sym)
+                    val tick = key?.let { wsTicks[it] }
+                    if (tick != null && tick.ltp > 0.0 && upstoxConn == UpstoxConnectionState.LIVE &&
+                        (now - tick.timestampEpochMs) <= com.example.data.remote.upstox.UpstoxCandleAggregator.STALE_TICK_THRESHOLD_MS
+                    ) {
+                        val existingPrev = _uiState.value.allStockQuotes[sym]?.previousClose
+                            ?: _uiState.value.indices[sym]?.previousClose
+                            ?: tick.closePrice
+                            ?: tick.ltp
+                        quickQuotes[sym] = com.example.data.remote.QuickLiveQuote(
+                            symbol = sym,
+                            price = tick.ltp,
+                            previousClose = existingPrev,
+                            dayHigh = tick.ltp,
+                            dayLow = tick.ltp,
+                            volume = tick.volume,
+                            dataStatus = DataStatus.LIVE,
+                            marketTimeMs = tick.timestampEpochMs,
+                            source = "UPSTOX V3"
+                        )
+                    } else {
+                        symbolsNeedingRest.add(sym)
+                    }
+                }
+
+                // 2) Fallback to Upstox REST Quotes for active Indian trades without live WS ticks
+                if (symbolsNeedingRest.isNotEmpty() && upstoxTokenStorage.isTokenConfigured()) {
+                    val keyBySym = resolveSymbolKeyMap(symbolsNeedingRest)
+                    if (keyBySym.isNotEmpty()) {
+                        val restRes = upstoxQuoteClient.fetchFullQuotes(keyBySym.values.distinct())
+                        val isOpen = MarketSessionEngine.evaluateSession(now).isIndianExchangeOpen
+                        keyBySym.forEach { (sym, key) ->
+                            restRes.quotesByKey[key]?.let { rq ->
+                                val restStatus = UpstoxMarketQuoteClient.classifyRestSnapshotStatus(
+                                    snapshotTsMs = rq.feedTimestampMs,
+                                    nowMs = now,
+                                    isExchangeOpen = isOpen
+                                )
+                                quickQuotes[sym] = com.example.data.remote.QuickLiveQuote(
+                                    symbol = sym,
+                                    price = rq.lastPrice,
+                                    previousClose = rq.previousClose,
+                                    dayHigh = rq.highPrice,
+                                    dayLow = rq.lowPrice,
+                                    volume = rq.volume,
+                                    dataStatus = restStatus,
+                                    marketTimeMs = rq.feedTimestampMs,
+                                    source = "UPSTOX REST"
+                                )
+                            }
+                        }
+                    }
+                }
+
                 val state = _uiState.value
                 val newTradeAlerts = mutableListOf<LiveTradeAlertEvent>()
                 var bestFeedStatus = DataStatus.UNAVAILABLE
@@ -1560,7 +1872,9 @@ class MarketTerminalViewModel(
                     quickQuotes.forEach { (sym, q) ->
                         val safeStatus = MarketSessionEngine.sanitizeStatusForSymbol(sym, q.dataStatus, now)
                         updatedIndices[sym]?.let { existing ->
-                            if (!existing.source.startsWith("UPSTOX", ignoreCase = true) || q.marketTimeMs >= existing.lastUpdatedEpochMs) {
+                            val isWsLive = existing.source.equals("UPSTOX V3", ignoreCase = true) &&
+                                existing.dataStatus == DataStatus.LIVE
+                            if (!isWsLive && q.marketTimeMs >= existing.lastUpdatedEpochMs) {
                                 val chg = q.price - q.previousClose
                                 val chgPct = if (q.previousClose > 0.0) (chg / q.previousClose) * 100.0 else existing.changePercent
                                 updatedIndices[sym] = existing.copy(
@@ -1570,23 +1884,29 @@ class MarketTerminalViewModel(
                                     dayHigh = q.dayHigh,
                                     dayLow = q.dayLow,
                                     dataStatus = safeStatus,
+                                    source = q.source,
                                     lastUpdatedEpochMs = q.marketTimeMs
                                 )
                             }
                         }
                         updatedStocks[sym]?.let { existing ->
-                            val chg = q.price - q.previousClose
-                            val chgPct = if (q.previousClose > 0.0) (chg / q.previousClose) * 100.0 else existing.changePercent
-                            updatedStocks[sym] = existing.copy(
-                                price = q.price,
-                                change = chg,
-                                changePercent = chgPct,
-                                dayHigh = q.dayHigh,
-                                dayLow = q.dayLow,
-                                volume = q.volume.coerceAtLeast(existing.volume),
-                                dataStatus = safeStatus,
-                                lastUpdatedEpochMs = q.marketTimeMs
-                            )
+                            val isWsLive = existing.source.equals("UPSTOX V3", ignoreCase = true) &&
+                                existing.dataStatus == DataStatus.LIVE
+                            if (!isWsLive && q.marketTimeMs >= existing.lastUpdatedEpochMs) {
+                                val chg = q.price - q.previousClose
+                                val chgPct = if (q.previousClose > 0.0) (chg / q.previousClose) * 100.0 else existing.changePercent
+                                updatedStocks[sym] = existing.copy(
+                                    price = q.price,
+                                    change = chg,
+                                    changePercent = chgPct,
+                                    dayHigh = q.dayHigh,
+                                    dayLow = q.dayLow,
+                                    volume = q.volume.coerceAtLeast(existing.volume),
+                                    dataStatus = safeStatus,
+                                    source = q.source,
+                                    lastUpdatedEpochMs = q.marketTimeMs
+                                )
+                            }
                         }
                     }
                     st.copy(
@@ -1637,39 +1957,55 @@ class MarketTerminalViewModel(
             }
             try {
                 val coreStage = marketProvider.fetchCoreIndicesAndMacros()
-                if (coreStage == null) {
-                    val bundle = marketProvider.fetchFullMarketSnapshot()
-                    processCompletedMarketBundle(bundle, context)
-                    return@launch
-                }
-                val coreStocks = marketProvider.fetchCoreBreadthStocks()
-                if (coreStocks.isEmpty()) {
+                val stage2 = fetchUpstoxCoreStageSnapshots(
+                    baseIndices = coreStage?.indices ?: _uiState.value.indices,
+                    baseStocks = _uiState.value.allStockQuotes
+                )
+                if (stage2.mergedStocks.isEmpty()) {
                     _uiState.update {
                         it.copy(
                             isRefreshingMarket = false,
-                            connectionStatus = if (coreStage.indices.values.any { idx -> idx.price != null }) {
+                            connectionStatus = if ((coreStage?.indices ?: _uiState.value.indices).values.any { idx -> idx.price != null }) {
                                 ApiConnectionStatus.PARTIAL
                             } else ApiConnectionStatus.OFFLINE,
-                            statusDetail = "Core NSE Breadth retry could not reach quote feed. Cached data preserved if available."
+                            upstoxRestLastError = stage2.restResult?.errorMessage ?: it.upstoxRestLastError,
+                            upstoxRestBatchSummary = upstoxQuoteClient.getLastBatchSummary(),
+                            statusDetail = stage2.restResult?.errorMessage
+                                ?: "Core NSE Breadth retry could not reach Upstox quote feed. Cached data preserved if available."
                         )
                     }
                     return@launch
                 }
                 emitIntermediateBreadthStage(
-                    indices = coreStage.indices,
-                    indexDailyBars = coreStage.indexDailyBars,
-                    macroQuotes = coreStage.macroQuotes,
-                    stocks = coreStocks,
+                    indices = stage2.mergedIndices,
+                    indexDailyBars = coreStage?.indexDailyBars ?: _uiState.value.indexDailyBars,
+                    macroQuotes = coreStage?.macroQuotes ?: _uiState.value.macroQuotes,
+                    stocks = stage2.mergedStocks,
                     nowMs = System.currentTimeMillis()
                 )
-                // Continue Stage 3 in background to enrich remaining stocks & NSE derivatives
-                val (remainingStocks, nseDirect) = coroutineScope {
-                    val remDef = async { marketProvider.fetchRemainingStocks(coreStocks.keys) }
+                // Continue Stage 3 to enrich remaining Room-registered NSE equities & NSE Direct F&O
+                val (extendedStocks, nseDirect) = coroutineScope {
+                    val remDef = async {
+                        if (stage2.restResult?.authFailed == true || stage2.restResult?.rateLimited == true) {
+                            stage2.mergedStocks
+                        } else {
+                            fetchUpstoxExtendedRegistryStocks(
+                                existingStocks = stage2.mergedStocks,
+                                alreadyFetchedKeys = stage2.fetchedKeys
+                            )
+                        }
+                    }
                     val nseDef = async { marketProvider.fetchNseDirectBundlePublic() }
                     remDef.await() to nseDef.await()
                 }
-                val mergedStocks = coreStocks + remainingStocks
-                val bundle = buildMergedFeedBundle(coreStage, mergedStocks, nseDirect)
+                val effectiveCore = coreStage?.copy(indices = stage2.mergedIndices)
+                    ?: com.example.data.remote.CoreMarketStageBundle(
+                        indices = stage2.mergedIndices,
+                        indexDailyBars = _uiState.value.indexDailyBars,
+                        macroQuotes = _uiState.value.macroQuotes,
+                        lastSyncEpochMs = System.currentTimeMillis()
+                    )
+                val bundle = buildMergedFeedBundle(effectiveCore, extendedStocks, nseDirect)
                 processCompletedMarketBundle(bundle, context)
             } catch (e: CancellationException) {
                 throw e
@@ -1751,11 +2087,39 @@ class MarketTerminalViewModel(
                         }.toMap()
                 }
 
-                // Phase 1 Progressive Loading: Stage 1 (Indices & Macros) -> Stage 2 (Core Breadth Stocks) -> Stage 3 (Remaining + NSE Direct)
+                // Phase 1 + Phase 5.7 Progressive Loading:
+                // Stage 1 (Indices & Macros + Upstox WS overlay) -> Stage 2 (Upstox REST Core Universe <=500 keys) -> Stage 3 (Extended Room Registry + NSE Direct)
                 val coreStage = marketProvider.fetchCoreIndicesAndMacros()
                 if (coreStage == null) {
+                    val baseIndices = _uiState.value.indices
+                    val stage2 = fetchUpstoxCoreStageSnapshots(
+                        baseIndices = baseIndices,
+                        baseStocks = _uiState.value.allStockQuotes
+                    )
+                    if (stage2.mergedStocks.isNotEmpty()) {
+                        emitIntermediateBreadthStage(
+                            indices = stage2.mergedIndices,
+                            indexDailyBars = _uiState.value.indexDailyBars,
+                            macroQuotes = _uiState.value.macroQuotes,
+                            stocks = stage2.mergedStocks,
+                            nowMs = System.currentTimeMillis()
+                        )
+                    }
                     val bundle = marketProvider.fetchFullMarketSnapshot()
-                    processCompletedMarketBundle(bundle, context)
+                    val mergedAllStocks = mergeProviderStocksWithUpstox(bundle.stockQuotes, stage2.mergedStocks)
+                    val finalStocks = if (stage2.restResult?.authFailed == true || stage2.restResult?.rateLimited == true) {
+                        mergedAllStocks
+                    } else {
+                        fetchUpstoxExtendedRegistryStocks(mergedAllStocks, stage2.fetchedKeys)
+                    }
+                    val overlaid = bundle.copy(
+                        indices = mergeIndexMapsPreferUpstox(bundle.indices, stage2.mergedIndices),
+                        stockQuotes = finalStocks,
+                        connectionStatus = if (finalStocks.isNotEmpty() || stage2.mergedIndices.values.any { it.price != null }) {
+                            ApiConnectionStatus.CONNECTED
+                        } else bundle.connectionStatus
+                    )
+                    processCompletedMarketBundle(overlaid, context)
                     lastMarketRefreshMs = System.currentTimeMillis()
                     return@launch
                 }
@@ -1764,35 +2128,47 @@ class MarketTerminalViewModel(
                 val stage1Session = MarketSessionEngine.evaluateSession(coreStage.lastSyncEpochMs)
                 _uiState.update { st ->
                     st.copy(
-                        indices = applyUpstoxOverlayToIndices(coreStage.indices),
+                        indices = applyUpstoxOverlayToIndices(mergeIndexMapsPreferUpstox(coreStage.indices, st.indices)),
                         indexDailyBars = coreStage.indexDailyBars,
                         macroQuotes = coreStage.macroQuotes,
                         marketSession = stage1Session,
                         providerName = marketProvider.providerName,
-                        statusDetail = "Indices & Macros loaded — syncing NSE Breadth & Sectors..."
+                        statusDetail = "Indices & Macros loaded — syncing Upstox NSE Breadth & Sectors..."
                     )
                 }
 
-                // STAGE 2 EMISSION: Core Breadth & Sector stocks render immediately!
-                val coreStocks = marketProvider.fetchCoreBreadthStocks()
-                if (coreStocks.isNotEmpty()) {
+                // STAGE 2 EMISSION: Core Universe via Upstox REST Market Quote API (batched <=500 keys) + WS overlay!
+                val providerCoreStocks = marketProvider.fetchCoreBreadthStocks()
+                val stage2 = fetchUpstoxCoreStageSnapshots(
+                    baseIndices = mergeIndexMapsPreferUpstox(coreStage.indices, _uiState.value.indices),
+                    baseStocks = mergeProviderStocksWithUpstox(providerCoreStocks, _uiState.value.allStockQuotes)
+                )
+                if (stage2.mergedStocks.isNotEmpty() || stage2.mergedIndices.isNotEmpty()) {
                     emitIntermediateBreadthStage(
-                        indices = coreStage.indices,
+                        indices = stage2.mergedIndices,
                         indexDailyBars = coreStage.indexDailyBars,
                         macroQuotes = coreStage.macroQuotes,
-                        stocks = coreStocks,
+                        stocks = stage2.mergedStocks,
                         nowMs = System.currentTimeMillis()
                     )
                 }
 
-                // STAGE 3: Remaining universe stocks + NSE FII/DII & Options Chain in parallel
-                val (remainingStocks, nseDirect) = coroutineScope {
-                    val remDef = async { marketProvider.fetchRemainingStocks(coreStocks.keys) }
+                // STAGE 3: Extended Room NSE Equities + NSE FII/DII & Options Chain in parallel
+                val (extendedStocks, nseDirect) = coroutineScope {
+                    val remDef = async {
+                        val providerRem = marketProvider.fetchRemainingStocks(stage2.mergedStocks.keys)
+                        val combinedBase = mergeProviderStocksWithUpstox(providerRem, stage2.mergedStocks)
+                        if (stage2.restResult?.authFailed == true || stage2.restResult?.rateLimited == true) {
+                            combinedBase
+                        } else {
+                            fetchUpstoxExtendedRegistryStocks(combinedBase, stage2.fetchedKeys)
+                        }
+                    }
                     val nseDef = async { marketProvider.fetchNseDirectBundlePublic() }
                     remDef.await() to nseDef.await()
                 }
-                val mergedStocks = coreStocks + remainingStocks
-                val bundle = buildMergedFeedBundle(coreStage, mergedStocks, nseDirect)
+                val updatedCoreStage = coreStage.copy(indices = stage2.mergedIndices)
+                val bundle = buildMergedFeedBundle(updatedCoreStage, extendedStocks, nseDirect)
                 processCompletedMarketBundle(bundle, context)
                 lastMarketRefreshMs = System.currentTimeMillis()
             } catch (e: CancellationException) {
@@ -1868,12 +2244,20 @@ class MarketTerminalViewModel(
         )
 
         val overlaidIndices = applyUpstoxOverlayToIndices(indices)
+        val overlaidStocks = overlayUpstoxTicksIntoStocks(
+            stocks = stocks,
+            ticks = upstoxClient.latestTicks.value,
+            keyToAppSymbol = upstoxKeyToAppSymbol,
+            keyDisplayName = upstoxKeyDisplayName,
+            connState = upstoxClient.connectionState.value,
+            nowMs = nowMs
+        )
         _uiState.update { st ->
             st.copy(
                 indices = overlaidIndices,
                 indexDailyBars = indexDailyBars,
                 macroQuotes = macroQuotes,
-                allStockQuotes = stocks,
+                allStockQuotes = overlaidStocks,
                 breadthByUniverse = breadthMap,
                 detailedBreadthByUniverse = detailedBreadth,
                 isBreadthUsingCachedData = false,
@@ -1884,7 +2268,7 @@ class MarketTerminalViewModel(
                 advancedIntradaySetups = advancedIntradayStage1,
                 advancedSwingSetups = advancedSwingStage1,
                 marketBiasAssessment = macroBiasStage1,
-                statusDetail = "Core Breadth (${stocks.size} stocks) synced — loading remaining universe & F&O..."
+                statusDetail = "Core Breadth (${overlaidStocks.size} stocks) synced — loading remaining universe & F&O..."
             )
         }
     }
@@ -1973,11 +2357,20 @@ class MarketTerminalViewModel(
     }
 
     private suspend fun processCompletedMarketBundle(rawBundle: MarketFeedBundle, context: Context?) {
+        val nowOverlayMs = System.currentTimeMillis()
         val overlaidIndices = applyUpstoxOverlayToIndices(rawBundle.indices)
+        val overlaidStocks = overlayUpstoxTicksIntoStocks(
+            stocks = rawBundle.stockQuotes,
+            ticks = upstoxClient.latestTicks.value,
+            keyToAppSymbol = upstoxKeyToAppSymbol,
+            keyDisplayName = upstoxKeyDisplayName,
+            connState = upstoxClient.connectionState.value,
+            nowMs = nowOverlayMs
+        )
         val upstoxConn = upstoxClient.connectionState.value
         val effectiveConnectionStatus = if (
             rawBundle.connectionStatus == ApiConnectionStatus.OFFLINE &&
-            (upstoxConn == UpstoxConnectionState.LIVE || upstoxConn == UpstoxConnectionState.CONNECTED)
+            (upstoxConn == UpstoxConnectionState.LIVE || upstoxConn == UpstoxConnectionState.CONNECTED || overlaidStocks.isNotEmpty())
         ) {
             ApiConnectionStatus.PARTIAL
         } else {
@@ -1985,6 +2378,7 @@ class MarketTerminalViewModel(
         }
         val bundle = rawBundle.copy(
             indices = overlaidIndices,
+            stockQuotes = overlaidStocks,
             connectionStatus = effectiveConnectionStatus
         )
         val breadthMap = MarketUniverse.entries.associateWith { universe ->
@@ -2312,6 +2706,7 @@ class MarketTerminalViewModel(
                 syncScannerAndBreadthSubscriptions()
                 try {
                     evaluateNiftyOptionSignal(context)
+                    refreshUpstoxOptionsIntelligenceInternal(forceRefresh = false)
                 } catch (e: Exception) {
                     Log.w(TAG, "Nifty option signal evaluation skipped: ${e.message}")
                 }
@@ -2669,46 +3064,23 @@ class MarketTerminalViewModel(
     }
 
     /**
-     * Loads real multi-timeframe candles (all 11 timeframes: 1m..1M) and computes
-     * full technicals (EMA 9/21/50/200, VWAP, RSI, MACD, Bollinger Bands, Supertrend),
-     * 52W High/Low, Market Cap, Relative Strength vs Sector/Benchmark, Global Impact, and Options Chain.
+     * Phase 5.8 Individual NSE Stock & Index Charts:
+     * Fetches genuine Upstox V3 Historical + Intraday candles for NSE equities & Indian indices,
+     * seeds Tier-1 UpstoxCandleAggregator (3m/5m/15m), subscribes FULL WS live ticks while open,
+     * preserves separate WS/REST/Historical timestamps, and validates 15m higher-timeframe alignment.
      */
     fun loadStockDeepAnalysis(
         symbol: String,
-        timeframe: ChartTimeframe = _uiState.value.selectedStockTimeframe
+        timeframe: ChartTimeframe = _uiState.value.selectedStockTimeframe,
+        forceRefresh: Boolean = false
     ) {
         _activeChartSymbol.value = symbol
         val prevSymbol = _uiState.value.activeStockSymbol
         if (prevSymbol != symbol) {
             loadStockOptionsChain(symbol, selectedExpiry = null)
         }
-        viewModelScope.launch {
-            val resolvedChartKey = if (MarketSessionEngine.isIndianSymbol(symbol)) {
-                resolveUpstoxKeyForAppSymbol(symbol)
-            } else {
-                null
-            }
-            val prevChartKey = activeChartUpstoxKey
-            if (prevChartKey != null && prevChartKey != resolvedChartKey) {
-                upstoxClient.candleAggregator.disableCandleInstrument(prevChartKey)
-            }
-            activeChartUpstoxKey = resolvedChartKey
-            if (resolvedChartKey != null) {
-                upstoxClient.candleAggregator.enableCandleInstrument(resolvedChartKey)
-                upstoxClient.subscriptionManager.replacePriorityTierKeys(
-                    priority = UpstoxSubscriptionPriority.TIER_1_ACTIVE_CHART,
-                    keys = listOf(resolvedChartKey),
-                    mode = UpstoxFeedMode.FULL
-                )
-            } else {
-                upstoxClient.subscriptionManager.replacePriorityTierKeys(
-                    priority = UpstoxSubscriptionPriority.TIER_1_ACTIVE_CHART,
-                    keys = emptyList(),
-                    mode = UpstoxFeedMode.FULL
-                )
-            }
-        }
-        viewModelScope.launch {
+        loadStockChartJob?.cancel()
+        loadStockChartJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     activeStockSymbol = symbol,
@@ -2717,11 +3089,35 @@ class MarketTerminalViewModel(
                 )
             }
             try {
+                val isIndian = MarketSessionEngine.isIndianSymbol(symbol)
+                val resolvedChartKey = if (isIndian) resolveUpstoxKeyForAppSymbol(symbol) else null
+                val prevChartKey = activeChartUpstoxKey
+                if (prevChartKey != null && prevChartKey != resolvedChartKey) {
+                    upstoxClient.candleAggregator.disableCandleInstrument(prevChartKey)
+                }
+                activeChartUpstoxKey = resolvedChartKey
+
+                if (resolvedChartKey != null) {
+                    upstoxClient.candleAggregator.enableCandleInstrument(
+                        instrumentKey = resolvedChartKey,
+                        instrumentTimeframes = UpstoxCandleAggregator.ALL_SUPPORTED_TIMEFRAMES
+                    )
+                    upstoxClient.subscriptionManager.replacePriorityTierKeys(
+                        priority = UpstoxSubscriptionPriority.TIER_1_ACTIVE_CHART,
+                        keys = listOf(resolvedChartKey),
+                        mode = UpstoxFeedMode.FULL
+                    )
+                } else {
+                    upstoxClient.subscriptionManager.replacePriorityTierKeys(
+                        priority = UpstoxSubscriptionPriority.TIER_1_ACTIVE_CHART,
+                        keys = emptyList(),
+                        mode = UpstoxFeedMode.FULL
+                    )
+                }
+
                 val state = _uiState.value
                 val cachedQuote = state.allStockQuotes[symbol]
-                val parsed = marketProvider.fetchStockTimeframeBars(symbol, timeframe)
-
-                val isIndian = MarketSessionEngine.isIndianSymbol(symbol)
+                val cachedIdx = state.indices[symbol]
                 val sectorPerf = cachedQuote?.let { q ->
                     state.sectorMetrics.firstOrNull { it.sector == q.primarySector }?.pctChange
                 }
@@ -2733,6 +3129,224 @@ class MarketTerminalViewModel(
                 val globalImpact = buildGlobalImpactSummary(symbol, state.macroQuotes, state.indices["^NSEI"])
 
                 val analysisNowMs = System.currentTimeMillis()
+                if (resolvedChartKey != null) {
+                    val tfMinutes = chartTimeframeToMinutes(timeframe)
+                    val histResult = upstoxHistoricalClient.fetchStockChartCandles(
+                        instrumentKey = resolvedChartKey,
+                        timeframe = timeframe,
+                        forceRefresh = forceRefresh
+                    )
+                    val closedHistCandles = histResult.candles.filter { candle ->
+                        (candle.bucketStartEpochMs + tfMinutes * 60_000L) <= analysisNowMs
+                    }
+                    if (tfMinutes in UpstoxCandleAggregator.ALL_SUPPORTED_TIMEFRAMES && closedHistCandles.isNotEmpty()) {
+                        upstoxClient.candleAggregator.seedHistoricalCandles(
+                            instrumentKey = resolvedChartKey,
+                            timeframeMinutes = tfMinutes,
+                            candles = closedHistCandles
+                        )
+                    }
+
+                    // Ensure 15m higher-timeframe trend context when analyzing lower intraday timeframes
+                    var trend15mDir: TimeframeTrend? = null
+                    if (tfMinutes < 15) {
+                        var snap15m = upstoxClient.candleAggregator.getSnapshot(resolvedChartKey, 15, analysisNowMs)
+                        if (snap15m.completedCandles.size < 21) {
+                            val res15 = upstoxHistoricalClient.fetchStockChartCandles(
+                                instrumentKey = resolvedChartKey,
+                                timeframe = ChartTimeframe.M15,
+                                forceRefresh = forceRefresh
+                            )
+                            val closed15 = res15.candles.filter { c ->
+                                (c.bucketStartEpochMs + 15 * 60_000L) <= analysisNowMs
+                            }
+                            if (closed15.isNotEmpty()) {
+                                upstoxClient.candleAggregator.seedHistoricalCandles(
+                                    instrumentKey = resolvedChartKey,
+                                    timeframeMinutes = 15,
+                                    candles = closed15
+                                )
+                            }
+                            snap15m = upstoxClient.candleAggregator.getSnapshot(resolvedChartKey, 15, analysisNowMs)
+                        }
+                        val bars15 = snap15m.completedCandles.map {
+                            OhlcvBar(it.bucketStartEpochMs / 1000L, it.open, it.high, it.low, it.close, it.volume ?: 0L)
+                        }
+                        trend15mDir = computeTrendDirectionFromBars(bars15)
+                    }
+
+                    val aggSnap = if (tfMinutes in UpstoxCandleAggregator.ALL_SUPPORTED_TIMEFRAMES) {
+                        upstoxClient.candleAggregator.getSnapshot(resolvedChartKey, tfMinutes, analysisNowMs)
+                    } else null
+
+                    val mergedBars = mergeHistoricalWithAggregatorBars(
+                        baseBars = histResult.bars,
+                        aggregatorSnapshot = aggSnap,
+                        includeForming = true
+                    )
+
+                    val wsTick = upstoxClient.latestTicks.value[resolvedChartKey]
+                    val wsConn = upstoxClient.connectionState.value
+                    val lastWsMs = wsTick?.timestampEpochMs?.takeIf { it > 0L }
+                    val lastRestMs = when {
+                        cachedQuote != null && cachedQuote.source.equals("UPSTOX REST", ignoreCase = true) ->
+                            cachedQuote.lastUpdatedEpochMs.takeIf { it > 0L }
+                        cachedIdx != null && cachedIdx.source.equals("UPSTOX REST", ignoreCase = true) ->
+                            cachedIdx.lastUpdatedEpochMs.takeIf { it > 0L }
+                        else -> null
+                    }
+                    val lastHistMs = histResult.lastHistoricalCandleTimestampMs
+
+                    val wsFreshStatus = lastWsMs?.let { ts ->
+                        computePerInstrumentDataStatus(symbol, ts, wsConn, analysisNowMs)
+                    }
+                    val isIndianOpen = MarketSessionEngine.evaluateSession(analysisNowMs).isIndianExchangeOpen
+
+                    val (effectiveStatus, effectiveSource, effectiveTs) = when {
+                        wsTick != null && wsFreshStatus == DataStatus.LIVE ->
+                            Triple(DataStatus.LIVE, "UPSTOX V3", lastWsMs ?: analysisNowMs)
+                        !isIndianOpen && (mergedBars.isNotEmpty() || cachedQuote != null || cachedIdx?.price != null) ->
+                            Triple(
+                                DataStatus.EOD,
+                                if (lastRestMs != null) "UPSTOX REST / HISTORICAL V3" else "UPSTOX HISTORICAL V3",
+                                maxOf(lastWsMs ?: 0L, lastRestMs ?: 0L, lastHistMs ?: 0L)
+                            )
+                        wsFreshStatus != null && lastWsMs != null ->
+                            Triple(wsFreshStatus, "UPSTOX V3", lastWsMs)
+                        cachedQuote != null && cachedQuote.source.equals("UPSTOX REST", ignoreCase = true) ->
+                            Triple(
+                                MarketSessionEngine.sanitizeStatusForSymbol(symbol, cachedQuote.dataStatus, analysisNowMs),
+                                "UPSTOX REST",
+                                cachedQuote.lastUpdatedEpochMs
+                            )
+                        cachedIdx?.price != null && cachedIdx.source.equals("UPSTOX REST", ignoreCase = true) ->
+                            Triple(
+                                MarketSessionEngine.sanitizeStatusForSymbol(symbol, cachedIdx.dataStatus, analysisNowMs),
+                                "UPSTOX REST",
+                                cachedIdx.lastUpdatedEpochMs
+                            )
+                        mergedBars.isNotEmpty() ->
+                            Triple(DataStatus.HISTORICAL, "UPSTOX HISTORICAL V3", lastHistMs ?: analysisNowMs)
+                        else ->
+                            Triple(DataStatus.UNAVAILABLE, "UPSTOX HISTORICAL V3", analysisNowMs)
+                    }
+
+                    val lastBar = mergedBars.lastOrNull()
+                    val currentPrice = wsTick?.ltp?.takeIf { it > 0.0 }
+                        ?: cachedQuote?.price?.takeIf { it > 0.0 }
+                        ?: cachedIdx?.price?.takeIf { it > 0.0 }
+                        ?: lastBar?.close
+                        ?: 0.0
+
+                    if (currentPrice <= 0.0 && mergedBars.isEmpty()) {
+                        val errMsg = histResult.errorMessage
+                            ?: "No Upstox Historical or Quote data available for $symbol (${timeframe.label})."
+                        _uiState.update {
+                            it.copy(
+                                stockAnalysisState = AsyncPanelState.Error(errMsg),
+                                activeChartDiagnostics = ChartDiagnosticsTelemetry(
+                                    instrumentKey = resolvedChartKey,
+                                    historicalApiStatus = histResult.apiStatus.label,
+                                    historicalCandleCount = 0,
+                                    wsSubscriptionStatus = if (wsConn == UpstoxConnectionState.LIVE || wsConn == UpstoxConnectionState.CONNECTED) "SUBSCRIBED (FULL)" else wsConn.name,
+                                    lastWsTickTimestampMs = lastWsMs,
+                                    lastRestSnapshotTimestampMs = lastRestMs,
+                                    candleAggregationStatus = aggSnap?.status?.name ?: "UNAVAILABLE",
+                                    signalSuppressionReason = errMsg,
+                                    dataSourceStatus = DataStatus.UNAVAILABLE
+                                )
+                            )
+                        }
+                        return@launch
+                    }
+
+                    val prevClose = cachedQuote?.previousClose?.takeIf { it > 0.0 }
+                        ?: cachedIdx?.previousClose?.takeIf { it > 0.0 }
+                        ?: wsTick?.closePrice?.takeIf { it > 0.0 }
+                        ?: mergedBars.dropLast(1).lastOrNull()?.close
+                        ?: currentPrice
+                    val dayHigh = maxOf(
+                        cachedQuote?.dayHigh ?: 0.0,
+                        cachedIdx?.dayHigh ?: 0.0,
+                        currentPrice
+                    )
+                    val dayLow = listOfNotNull(
+                        cachedQuote?.dayLow?.takeIf { it > 0.0 },
+                        cachedIdx?.dayLow?.takeIf { it > 0.0 },
+                        currentPrice.takeIf { it > 0.0 }
+                    ).minOrNull() ?: currentPrice
+                    val volume = maxOf(
+                        wsTick?.volume ?: 0L,
+                        cachedQuote?.volume ?: 0L,
+                        lastBar?.volume ?: 0L
+                    )
+                    val isLastClosed = lastBar != null &&
+                        ((lastBar.timestampSec * 1000L + tfMinutes * 60_000L) <= analysisNowMs)
+                    val wsSubLabel = when {
+                        upstoxClient.subscriptionManager.diagnostics.value.activeByKey.containsKey(resolvedChartKey) ->
+                            "SUBSCRIBED (${upstoxClient.subscriptionManager.diagnostics.value.activeByKey[resolvedChartKey]?.name ?: "FULL"})"
+                        wsConn == UpstoxConnectionState.LIVE || wsConn == UpstoxConnectionState.CONNECTED -> "PENDING_SUB"
+                        else -> wsConn.name
+                    }
+                    val missingIntervals = histResult.missingIntervalCount +
+                        (aggSnap?.let {
+                            UpstoxCandleAggregator.countMissingSameDayIntervals(it.completedCandles, tfMinutes)
+                        } ?: 0)
+
+                    val analysis = StockDeepAnalysisEngine.analyzeStock(
+                        symbol = symbol,
+                        fallbackQuote = cachedQuote,
+                        timeframe = timeframe,
+                        bars = mergedBars,
+                        currentPrice = currentPrice,
+                        previousClose = prevClose,
+                        dayHigh = dayHigh,
+                        dayLow = dayLow,
+                        volume = volume,
+                        dataStatus = effectiveStatus,
+                        source = effectiveSource,
+                        dataTimestampEpochMs = effectiveTs,
+                        allNews = state.officialNews,
+                        nowEpochMs = analysisNowMs,
+                        openPrice = cachedQuote?.openPrice?.takeIf { it > 0.0 } ?: mergedBars.firstOrNull()?.open ?: 0.0,
+                        displayNameOverride = upstoxKeyDisplayName[resolvedChartKey],
+                        sectorPerfPct = sectorPerf,
+                        benchmarkPerfPct = benchmarkPerf,
+                        globalImpactSummary = globalImpact,
+                        instrumentKey = resolvedChartKey,
+                        lastWsTickTimestampMs = lastWsMs,
+                        lastRestSnapshotTimestampMs = lastRestMs,
+                        lastHistoricalCandleTimestampMs = lastHistMs,
+                        historicalApiStatus = buildString {
+                            append(histResult.apiStatus.label)
+                            if (histResult.usedLowerTimeframeAggregation) append(" (1m→${timeframe.label})")
+                            if (histResult.fromCache) append(" [Cache]")
+                        },
+                        historicalCandleCount = histResult.candles.size,
+                        wsSubscriptionStatus = wsSubLabel,
+                        candleAggregationStatus = aggSnap?.status?.name ?: if (tfMinutes in UpstoxCandleAggregator.ALL_SUPPORTED_TIMEFRAMES) "SEEDED" else "HIST_ONLY",
+                        missingCandleCount = missingIntervals,
+                        trend15mDirection = trend15mDir,
+                        isLastCandleConfirmedClosed = isLastClosed
+                    )
+                    _uiState.update {
+                        it.copy(
+                            stockAnalysisState = AsyncPanelState.Success(analysis),
+                            activeChartDiagnostics = analysis.chartDiagnostics
+                        )
+                    }
+                    val aiNote = aiService.explainStockSetup(analysis, state.language)
+                    _uiState.update { current ->
+                        val currSuccess = current.stockAnalysisState as? AsyncPanelState.Success
+                        if (currSuccess != null && currSuccess.data.symbol == symbol && currSuccess.data.timeframe == timeframe) {
+                            current.copy(stockAnalysisState = AsyncPanelState.Success(currSuccess.data.copy(aiNarrativeExplanation = aiNote)))
+                        } else current
+                    }
+                    return@launch
+                }
+
+                // Non-Indian or unmapped symbol fallback to configured MarketDataProvider
+                val parsed = marketProvider.fetchStockTimeframeBars(symbol, timeframe)
                 if (parsed == null) {
                     if (cachedQuote != null) {
                         val sanitizedFallbackStatus = MarketSessionEngine.sanitizeStatusForSymbol(
@@ -2757,12 +3371,19 @@ class MarketTerminalViewModel(
                             nowEpochMs = analysisNowMs,
                             sectorPerfPct = sectorPerf,
                             benchmarkPerfPct = benchmarkPerf,
-                            globalImpactSummary = globalImpact
+                            globalImpactSummary = globalImpact,
+                            historicalApiStatus = if (isIndian) "UNMAPPED_KEY" else "PROVIDER_UNAVAILABLE",
+                            historicalCandleCount = 0
                         )
-                        _uiState.update { it.copy(stockAnalysisState = AsyncPanelState.Success(fallbackAnalysis)) }
+                        _uiState.update {
+                            it.copy(
+                                stockAnalysisState = AsyncPanelState.Success(fallbackAnalysis),
+                                activeChartDiagnostics = fallbackAnalysis.chartDiagnostics
+                            )
+                        }
                     } else {
                         _uiState.update {
-                            it.copy(stockAnalysisState = AsyncPanelState.Error("Unable to load real chart data for $symbol (${timeframe.label}). Check connection and retry."))
+                            it.copy(stockAnalysisState = AsyncPanelState.Error("Unable to load real chart data for $symbol (${timeframe.label}). Sync Upstox Instrument Master or check connection."))
                         }
                     }
                     return@launch
@@ -2801,9 +3422,17 @@ class MarketTerminalViewModel(
                     displayNameOverride = parsed.displayName,
                     sectorPerfPct = sectorPerf,
                     benchmarkPerfPct = benchmarkPerf,
-                    globalImpactSummary = globalImpact
+                    globalImpactSummary = globalImpact,
+                    historicalApiStatus = "PROVIDER_FEED",
+                    historicalCandleCount = parsed.bars.size,
+                    lastHistoricalCandleTimestampMs = parsed.bars.lastOrNull()?.timestampSec?.times(1000L)
                 )
-                _uiState.update { it.copy(stockAnalysisState = AsyncPanelState.Success(analysis)) }
+                _uiState.update {
+                    it.copy(
+                        stockAnalysisState = AsyncPanelState.Success(analysis),
+                        activeChartDiagnostics = analysis.chartDiagnostics
+                    )
+                }
 
                 // Enrich with concise AI setup explanation asynchronously without blocking UI
                 val aiNote = aiService.explainStockSetup(analysis, state.language)
@@ -2821,6 +3450,20 @@ class MarketTerminalViewModel(
                     it.copy(stockAnalysisState = AsyncPanelState.Error(e.localizedMessage ?: "Failed to analyze $symbol."))
                 }
             }
+        }
+    }
+
+    private fun computeTrendDirectionFromBars(bars: List<OhlcvBar>): TimeframeTrend {
+        if (bars.size < 21) return TimeframeTrend.SIDEWAYS
+        val closes = bars.map { it.close }
+        val ema9 = TechnicalIndicatorEngine.calculateEmaSeries(closes, 9).lastOrNull() ?: return TimeframeTrend.SIDEWAYS
+        val ema21 = TechnicalIndicatorEngine.calculateEmaSeries(closes, 21).lastOrNull() ?: return TimeframeTrend.SIDEWAYS
+        if (ema9.isNaN() || ema21.isNaN()) return TimeframeTrend.SIDEWAYS
+        val diffPct = if (ema21 > 0.0) kotlin.math.abs(ema9 - ema21) / ema21 else 0.0
+        return when {
+            diffPct < 0.0008 -> TimeframeTrend.SIDEWAYS
+            ema9 > ema21 -> TimeframeTrend.BULLISH
+            else -> TimeframeTrend.BEARISH
         }
     }
 
@@ -2995,6 +3638,145 @@ class MarketTerminalViewModel(
                 _uiState.update { it.copy(isLoadingTipsCharts = false) }
             } finally {
                 tipsChartsMutex.unlock()
+            }
+        }
+    }
+
+    /**
+     * Phase 5.9: Scans eligible NSE equities using Upstox V3 Historical + Intraday candles (3m/5m/15m)
+     * plus any already-subscribed WS live ticks without subscribing the whole NSE universe to WS FULL.
+     */
+    fun scanIntradayStockOpportunities(
+        timeframe: ChartTimeframe = _uiState.value.selectedOpportunityTimeframe,
+        forceRefresh: Boolean = false
+    ) {
+        val scanTf = if (timeframe in StockIntradaySignalEngine.SUPPORTED_TIMEFRAMES) timeframe else ChartTimeframe.M5
+        viewModelScope.launch {
+            if (!opportunityScanMutex.tryLock()) return@launch
+            try {
+                _uiState.update {
+                    it.copy(
+                        selectedOpportunityTimeframe = scanTf,
+                        isScanningIntradayOpportunities = true
+                    )
+                }
+                val st = _uiState.value
+                val watchlistIndian = categorizedWatchlist.value
+                    .map { it.symbol }
+                    .filter { MarketSessionEngine.isIndianSymbol(it) && !it.startsWith("^") }
+                val activeTradesIndian = liveMonitoredTrades.value
+                    .filter { it.isActive && MarketSessionEngine.isIndianSymbol(it.symbol) && !it.symbol.startsWith("^") }
+                    .map { it.symbol }
+                val highMoverIndian = st.allStockQuotes.values
+                    .filter { MarketSessionEngine.isIndianSymbol(it.symbol) && !it.symbol.startsWith("^") }
+                    .sortedByDescending { kotlin.math.abs(it.changePercent) }
+                    .map { it.symbol }
+                val fallbackNse = NseUniverseRegistry.allStocks.map { it.symbol }
+                val scanSymbols = (watchlistIndian + activeTradesIndian + highMoverIndian + fallbackNse)
+                    .distinct()
+                    .take(20)
+
+                val keyMap = resolveSymbolKeyMap(scanSymbols)
+                val nowMs = System.currentTimeMillis()
+                val wsConn = upstoxClient.connectionState.value
+                val sem = Semaphore(3)
+                var rateLimitOrAuthHit = false
+
+                val evaluated = coroutineScope {
+                    scanSymbols.mapNotNull { sym ->
+                        val key = keyMap[sym] ?: return@mapNotNull null
+                        async {
+                            sem.withPermit {
+                                if (rateLimitOrAuthHit) return@withPermit null
+                                val tfRes = upstoxHistoricalClient.fetchStockChartCandles(key, scanTf, forceRefresh)
+                                if (tfRes.authFailed || tfRes.rateLimited) {
+                                    rateLimitOrAuthHit = true
+                                }
+                                val res15 = if (scanTf == ChartTimeframe.M15 || rateLimitOrAuthHit) {
+                                    tfRes
+                                } else {
+                                    upstoxHistoricalClient.fetchStockChartCandles(key, ChartTimeframe.M15, forceRefresh)
+                                }
+                                val tfMin = chartTimeframeToMinutes(scanTf)
+                                val aggTf = upstoxClient.candleAggregator.getSnapshot(key, tfMin, nowMs)
+                                val agg15 = upstoxClient.candleAggregator.getSnapshot(key, 15, nowMs)
+
+                                val barsTf = mergeHistoricalWithAggregatorBars(tfRes.bars, aggTf, includeForming = false)
+                                val bars15 = mergeHistoricalWithAggregatorBars(res15.bars, agg15, includeForming = false)
+                                val quote = st.allStockQuotes[sym]
+                                val wsTick = upstoxClient.latestTicks.value[key]
+
+                                val (effStatus, effSource, effTs) = when {
+                                    wsTick != null && computePerInstrumentDataStatus(sym, wsTick.timestampEpochMs, wsConn, nowMs) == DataStatus.LIVE ->
+                                        Triple(DataStatus.LIVE, "UPSTOX V3", wsTick.timestampEpochMs)
+                                    quote != null && quote.source.equals("UPSTOX REST", ignoreCase = true) ->
+                                        Triple(
+                                            MarketSessionEngine.sanitizeStatusForSymbol(sym, quote.dataStatus, nowMs),
+                                            "UPSTOX REST",
+                                            quote.lastUpdatedEpochMs
+                                        )
+                                    barsTf.isNotEmpty() ->
+                                        Triple(
+                                            MarketSessionEngine.sanitizeStatusForSymbol(sym, DataStatus.HISTORICAL, nowMs),
+                                            "UPSTOX HISTORICAL V3",
+                                            tfRes.lastHistoricalCandleTimestampMs ?: nowMs
+                                        )
+                                    else -> Triple(DataStatus.UNAVAILABLE, "UPSTOX V3", nowMs)
+                                }
+
+                                val lastBar = barsTf.lastOrNull()
+                                val isLastClosed = lastBar != null &&
+                                    ((lastBar.timestampSec * 1000L + tfMin * 60_000L) <= nowMs)
+                                val currPrice = wsTick?.ltp?.takeIf { it > 0.0 }
+                                    ?: quote?.price?.takeIf { it > 0.0 }
+                                    ?: lastBar?.close
+                                    ?: 0.0
+                                val meta = NseUniverseRegistry.bySymbol[sym]
+                                val shortSym = quote?.shortSymbol ?: meta?.shortSymbol ?: sym.removeSuffix(".NS").removeSuffix(".BO")
+                                val stockName = quote?.name ?: upstoxKeyDisplayName[key] ?: meta?.name ?: shortSym
+
+                                StockIntradaySignalEngine.evaluateStockSignal(
+                                    symbol = sym,
+                                    shortSymbol = shortSym,
+                                    stockName = stockName,
+                                    instrumentKey = key,
+                                    timeframe = scanTf,
+                                    bars = barsTf,
+                                    bars15m = bars15,
+                                    currentPrice = currPrice,
+                                    previousClose = quote?.previousClose ?: 0.0,
+                                    dayHigh = quote?.dayHigh ?: 0.0,
+                                    dayLow = quote?.dayLow ?: 0.0,
+                                    volume = maxOf(wsTick?.volume ?: 0L, quote?.volume ?: 0L, lastBar?.volume ?: 0L),
+                                    dataStatus = effStatus,
+                                    source = effSource,
+                                    dataTimestampEpochMs = effTs,
+                                    isLastCandleClosed = isLastClosed,
+                                    nowEpochMs = nowMs
+                                )
+                            }
+                        }
+                    }.awaitAll().filterNotNull()
+                }.sortedWith(
+                    compareByDescending<StockIntradaySignalResult> {
+                        it.action == StockIntradayAction.BUY || it.action == StockIntradayAction.SELL
+                    }.thenByDescending { it.tradeQualityScore.totalScore }
+                )
+
+                _uiState.update {
+                    it.copy(
+                        stockIntradayOpportunities = evaluated,
+                        isScanningIntradayOpportunities = false,
+                        lastOpportunityScanMs = System.currentTimeMillis()
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Phase 5.9 intraday opportunity scan failed: ${e.message}")
+                _uiState.update { it.copy(isScanningIntradayOpportunities = false) }
+            } finally {
+                opportunityScanMutex.unlock()
             }
         }
     }
@@ -3878,7 +4660,22 @@ class MarketTerminalViewModel(
             if (stocks.isEmpty()) return stocks
             var mutable: MutableMap<String, StockQuote>? = null
             stocks.forEach { (sym, existing) ->
-                if (existing.source.startsWith("UPSTOX", ignoreCase = true)) {
+                if (existing.source.equals("UPSTOX REST", ignoreCase = true)) {
+                    val isOpen = if (MarketSessionEngine.isIndianSymbol(sym)) {
+                        MarketSessionEngine.evaluateSession(nowMs).isIndianExchangeOpen
+                    } else {
+                        MarketSessionEngine.isUsExchangeOpen(nowMs)
+                    }
+                    val safeStatus = UpstoxMarketQuoteClient.classifyRestSnapshotStatus(
+                        snapshotTsMs = existing.lastUpdatedEpochMs,
+                        nowMs = nowMs,
+                        isExchangeOpen = isOpen
+                    )
+                    if (existing.dataStatus != safeStatus) {
+                        if (mutable == null) mutable = stocks.toMutableMap()
+                        mutable!![sym] = existing.copy(dataStatus = safeStatus)
+                    }
+                } else if (existing.source.startsWith("UPSTOX", ignoreCase = true)) {
                     val safeStatus = computePerInstrumentDataStatus(sym, existing.lastUpdatedEpochMs, connState, nowMs)
                     if (existing.dataStatus != safeStatus) {
                         if (mutable == null) mutable = stocks.toMutableMap()
@@ -3889,6 +4686,44 @@ class MarketTerminalViewModel(
             return mutable ?: stocks
         }
 
+        internal fun chartTimeframeToMinutes(tf: ChartTimeframe): Int = when (tf) {
+            ChartTimeframe.M1 -> 1
+            ChartTimeframe.M3 -> 3
+            ChartTimeframe.M5 -> 5
+            ChartTimeframe.M10 -> 10
+            ChartTimeframe.M15 -> 15
+            ChartTimeframe.M30 -> 30
+            ChartTimeframe.H1 -> 60
+            ChartTimeframe.H4 -> 240
+            ChartTimeframe.D1 -> 1440
+            ChartTimeframe.W1 -> 10080
+            ChartTimeframe.MO1 -> 43200
+        }
+
+        internal fun mergeHistoricalWithAggregatorBars(
+            baseBars: List<OhlcvBar>,
+            aggregatorSnapshot: AggregatedTimeframeSnapshot?,
+            includeForming: Boolean = true
+        ): List<OhlcvBar> {
+            if (aggregatorSnapshot == null) return baseBars
+            val bySec = LinkedHashMap<Long, OhlcvBar>(baseBars.size + aggregatorSnapshot.completedCandles.size + 1)
+            baseBars.forEach { bar -> bySec[bar.timestampSec] = bar }
+            aggregatorSnapshot.completedCandles.forEach { c ->
+                val sec = c.bucketStartEpochMs / 1000L
+                val existing = bySec[sec]
+                bySec[sec] = if (existing == null || c.tickCount > 0) {
+                    OhlcvBar(sec, c.open, c.high, c.low, c.close, c.volume ?: 0L)
+                } else existing
+            }
+            if (includeForming) {
+                aggregatorSnapshot.formingCandle?.let { f ->
+                    val sec = f.bucketStartEpochMs / 1000L
+                    bySec[sec] = OhlcvBar(sec, f.open, f.high, f.low, f.close, f.volume ?: 0L)
+                }
+            }
+            return bySec.values.sortedBy { it.timestampSec }
+        }
+
         internal fun syncActiveStockAnalysisStatus(
             analysisState: AsyncPanelState<StockDeepAnalysis>,
             connState: UpstoxConnectionState,
@@ -3896,9 +4731,29 @@ class MarketTerminalViewModel(
         ): AsyncPanelState<StockDeepAnalysis> {
             val loaded = (analysisState as? AsyncPanelState.Success)?.data ?: return analysisState
             if (!loaded.source.startsWith("UPSTOX", ignoreCase = true)) return analysisState
-            val safeStatus = computePerInstrumentDataStatus(loaded.symbol, loaded.dataTimestampEpochMs, connState, nowMs)
+            val safeStatus = when {
+                loaded.source.equals("UPSTOX REST", ignoreCase = true) -> {
+                    val isOpen = if (MarketSessionEngine.isIndianSymbol(loaded.symbol)) {
+                        MarketSessionEngine.evaluateSession(nowMs).isIndianExchangeOpen
+                    } else {
+                        MarketSessionEngine.isUsExchangeOpen(nowMs)
+                    }
+                    UpstoxMarketQuoteClient.classifyRestSnapshotStatus(
+                        snapshotTsMs = loaded.lastRestSnapshotTimestampMs ?: loaded.dataTimestampEpochMs,
+                        nowMs = nowMs,
+                        isExchangeOpen = isOpen
+                    )
+                }
+                loaded.dataStatus == DataStatus.HISTORICAL || loaded.dataStatus == DataStatus.EOD -> loaded.dataStatus
+                else -> computePerInstrumentDataStatus(loaded.symbol, loaded.dataTimestampEpochMs, connState, nowMs)
+            }
             return if (loaded.dataStatus != safeStatus) {
-                AsyncPanelState.Success(loaded.copy(dataStatus = safeStatus))
+                AsyncPanelState.Success(
+                    loaded.copy(
+                        dataStatus = safeStatus,
+                        chartDiagnostics = loaded.chartDiagnostics?.copy(dataSourceStatus = safeStatus)
+                    )
+                )
             } else {
                 analysisState
             }
@@ -3982,6 +4837,413 @@ class MarketTerminalViewModel(
             }
             return syncUpstoxIndicesStatus(mutable, connState, nowMs)
         }
+
+        internal fun inferStockAppSymbolFromKey(instrumentKey: String, tradingSymbol: String): String {
+            val mappedIndex = UpstoxInstrumentMapping.toAppSymbol(instrumentKey)
+            if (mappedIndex != null) return mappedIndex
+            val bare = tradingSymbol.trim().ifEmpty { instrumentKey.substringAfter('|', instrumentKey).trim() }
+                .uppercase(Locale.US)
+            return when {
+                instrumentKey.startsWith("BSE_EQ|", ignoreCase = true) -> "$bare.BO"
+                instrumentKey.startsWith("NSE_EQ|", ignoreCase = true) -> "$bare.NS"
+                else -> bare
+            }
+        }
+
+        internal fun mergeUpstoxRestQuotesIntoStocks(
+            existingStocks: Map<String, StockQuote>,
+            restQuotes: Map<String, UpstoxRestQuote>,
+            keyToAppSymbol: Map<String, String> = emptyMap(),
+            keyDisplayName: Map<String, String> = emptyMap(),
+            isExchangeOpen: Boolean,
+            nowMs: Long,
+            staleThresholdMs: Long = UpstoxMarketQuoteClient.DEFAULT_REST_STALE_THRESHOLD_MS
+        ): Map<String, StockQuote> {
+            if (restQuotes.isEmpty()) return existingStocks
+            val mutable = existingStocks.toMutableMap()
+            restQuotes.forEach { (key, rq) ->
+                if (!rq.lastPrice.isFinite() || rq.lastPrice <= 0.0) return@forEach
+                val appSym = keyToAppSymbol[key] ?: inferStockAppSymbolFromKey(key, rq.tradingSymbol)
+                if (appSym.startsWith("^")) return@forEach
+                val incomingTs = rq.feedTimestampMs.takeIf { it > 0L } ?: rq.fetchedAtMs
+                val existing = mutable[appSym]
+                if (existing != null) {
+                    val isExistingWsLive = existing.source.equals("UPSTOX V3", ignoreCase = true) &&
+                        existing.dataStatus == DataStatus.LIVE
+                    if (isExistingWsLive) return@forEach
+                    if (existing.source.equals("UPSTOX V3", ignoreCase = true) && existing.lastUpdatedEpochMs >= incomingTs) {
+                        return@forEach
+                    }
+                    if (existing.dataStatus != DataStatus.UNAVAILABLE && existing.lastUpdatedEpochMs > incomingTs) {
+                        return@forEach
+                    }
+                }
+                val restStatus = UpstoxMarketQuoteClient.classifyRestSnapshotStatus(
+                    snapshotTsMs = incomingTs,
+                    nowMs = nowMs,
+                    isExchangeOpen = isExchangeOpen,
+                    staleThresholdMs = staleThresholdMs
+                )
+                val meta = NseUniverseRegistry.bySymbol[appSym]
+                val shortSym = meta?.shortSymbol ?: rq.tradingSymbol.ifBlank { appSym.removeSuffix(".NS").removeSuffix(".BO") }
+                mutable[appSym] = if (existing != null) {
+                    existing.copy(
+                        price = rq.lastPrice,
+                        previousClose = rq.previousClose,
+                        change = rq.netChange,
+                        changePercent = rq.changePercent,
+                        volume = rq.volume,
+                        dayHigh = rq.highPrice,
+                        dayLow = rq.lowPrice,
+                        openPrice = rq.openPrice,
+                        dataStatus = restStatus,
+                        source = "UPSTOX REST",
+                        lastUpdatedEpochMs = incomingTs
+                    )
+                } else {
+                    StockQuote(
+                        symbol = appSym,
+                        shortSymbol = shortSym,
+                        name = meta?.name ?: keyDisplayName[key] ?: shortSym,
+                        primarySector = meta?.primarySector ?: NseSector.NIFTY_FIN_SERVICE,
+                        sectors = meta?.sectors ?: setOf(NseSector.NIFTY_FIN_SERVICE),
+                        price = rq.lastPrice,
+                        previousClose = rq.previousClose,
+                        change = rq.netChange,
+                        changePercent = rq.changePercent,
+                        volume = rq.volume,
+                        dayHigh = rq.highPrice,
+                        dayLow = rq.lowPrice,
+                        technicals = StockTechnicals(null, null, null, null, null, null, null, null),
+                        dataStatus = restStatus,
+                        source = "UPSTOX REST",
+                        lastUpdatedEpochMs = incomingTs,
+                        openPrice = rq.openPrice
+                    )
+                }
+            }
+            return mutable
+        }
+
+        internal fun mergeUpstoxRestQuotesIntoIndices(
+            existingIndices: Map<String, IndexQuote>,
+            restQuotes: Map<String, UpstoxRestQuote>,
+            keyToAppSymbol: Map<String, String> = emptyMap(),
+            isExchangeOpen: Boolean,
+            nowMs: Long,
+            staleThresholdMs: Long = UpstoxMarketQuoteClient.DEFAULT_REST_STALE_THRESHOLD_MS
+        ): Map<String, IndexQuote> {
+            if (restQuotes.isEmpty()) return existingIndices
+            val mutable = existingIndices.toMutableMap()
+            restQuotes.forEach { (key, rq) ->
+                if (!rq.lastPrice.isFinite() || rq.lastPrice <= 0.0) return@forEach
+                val appSym = keyToAppSymbol[key] ?: UpstoxInstrumentMapping.toAppSymbol(key) ?: return@forEach
+                val incomingTs = rq.feedTimestampMs.takeIf { it > 0L } ?: rq.fetchedAtMs
+                val existing = mutable[appSym]
+                if (existing != null) {
+                    val isExistingWsLive = existing.source.equals("UPSTOX V3", ignoreCase = true) &&
+                        existing.dataStatus == DataStatus.LIVE
+                    if (isExistingWsLive) return@forEach
+                    if (existing.source.equals("UPSTOX V3", ignoreCase = true) && existing.lastUpdatedEpochMs >= incomingTs) {
+                        return@forEach
+                    }
+                    if (existing.dataStatus != DataStatus.UNAVAILABLE && existing.lastUpdatedEpochMs > incomingTs) {
+                        return@forEach
+                    }
+                }
+                val restStatus = UpstoxMarketQuoteClient.classifyRestSnapshotStatus(
+                    snapshotTsMs = incomingTs,
+                    nowMs = nowMs,
+                    isExchangeOpen = isExchangeOpen,
+                    staleThresholdMs = staleThresholdMs
+                )
+                val (nameEn, nameHi) = when (appSym) {
+                    UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_50 -> "Nifty 50" to "निफ्टी 50"
+                    UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_BANK -> "Bank Nifty" to "बैंक निफ्टी"
+                    UpstoxInstrumentMapping.APP_SYMBOL_SENSEX -> "Sensex" to "सेंसेक्स"
+                    UpstoxInstrumentMapping.APP_SYMBOL_FINNIFTY -> "FinNifty" to "फिननिफ्टी"
+                    UpstoxInstrumentMapping.APP_SYMBOL_MIDCPNIFTY -> "Midcap Nifty" to "मिडकैप निफ्टी"
+                    UpstoxInstrumentMapping.APP_SYMBOL_INDIA_VIX -> "India VIX" to "इंडिया VIX"
+                    else -> rq.tradingSymbol to rq.tradingSymbol
+                }
+                mutable[appSym] = IndexQuote(
+                    symbol = appSym,
+                    nameEn = existing?.nameEn ?: nameEn,
+                    nameHi = existing?.nameHi ?: nameHi,
+                    price = rq.lastPrice,
+                    change = rq.netChange,
+                    changePercent = rq.changePercent,
+                    previousClose = rq.previousClose,
+                    dayHigh = rq.highPrice,
+                    dayLow = rq.lowPrice,
+                    dataStatus = restStatus,
+                    source = "UPSTOX REST",
+                    lastUpdatedEpochMs = incomingTs
+                )
+            }
+            return mutable
+        }
+
+        internal fun overlayUpstoxTicksIntoStocks(
+            stocks: Map<String, StockQuote>,
+            ticks: Map<String, UpstoxTick>,
+            keyToAppSymbol: Map<String, String>,
+            keyDisplayName: Map<String, String>,
+            connState: UpstoxConnectionState,
+            nowMs: Long
+        ): Map<String, StockQuote> {
+            if (ticks.isEmpty()) return stocks
+            val mutable = stocks.toMutableMap()
+            ticks.forEach { (key, tick) ->
+                if (!tick.ltp.isFinite() || tick.ltp <= 0.0) return@forEach
+                val appSym = keyToAppSymbol[key] ?: UpstoxInstrumentMapping.toAppSymbol(key) ?: return@forEach
+                if (appSym.startsWith("^")) return@forEach
+                val existing = mutable[appSym]
+                val shouldOverlay = existing == null ||
+                    !existing.source.equals("UPSTOX V3", ignoreCase = true) ||
+                    tick.timestampEpochMs >= existing.lastUpdatedEpochMs
+                if (!shouldOverlay) return@forEach
+                val perStatus = computePerInstrumentDataStatus(appSym, tick.timestampEpochMs, connState, nowMs)
+                val prevClose = existing?.previousClose?.takeIf { it > 0.0 }
+                    ?: tick.closePrice?.takeIf { it > 0.0 }
+                    ?: tick.ltp
+                val chg = tick.ltp - prevClose
+                val chgPct = if (prevClose > 0.0) (chg / prevClose) * 100.0 else 0.0
+                mutable[appSym] = if (existing != null) {
+                    existing.copy(
+                        price = tick.ltp,
+                        previousClose = prevClose,
+                        change = chg,
+                        changePercent = chgPct,
+                        volume = tick.volume.coerceAtLeast(existing.volume),
+                        dayHigh = if (existing.dayHigh > 0.0) maxOf(existing.dayHigh, tick.ltp) else tick.ltp,
+                        dayLow = if (existing.dayLow > 0.0) minOf(existing.dayLow, tick.ltp) else tick.ltp,
+                        dataStatus = perStatus,
+                        source = "UPSTOX V3",
+                        lastUpdatedEpochMs = tick.timestampEpochMs
+                    )
+                } else {
+                    val meta = NseUniverseRegistry.bySymbol[appSym]
+                    val shortSym = meta?.shortSymbol ?: appSym.removeSuffix(".NS").removeSuffix(".BO")
+                    StockQuote(
+                        symbol = appSym,
+                        shortSymbol = shortSym,
+                        name = meta?.name ?: keyDisplayName[key] ?: shortSym,
+                        primarySector = meta?.primarySector ?: NseSector.NIFTY_FIN_SERVICE,
+                        sectors = meta?.sectors ?: setOf(NseSector.NIFTY_FIN_SERVICE),
+                        price = tick.ltp,
+                        previousClose = prevClose,
+                        change = chg,
+                        changePercent = chgPct,
+                        volume = tick.volume,
+                        dayHigh = tick.ltp,
+                        dayLow = tick.ltp,
+                        technicals = StockTechnicals(null, null, null, null, null, null, null, null),
+                        dataStatus = perStatus,
+                        source = "UPSTOX V3",
+                        lastUpdatedEpochMs = tick.timestampEpochMs
+                    )
+                }
+            }
+            return mutable
+        }
+    }
+
+    private data class UpstoxRestStageOutcome(
+        val mergedIndices: Map<String, IndexQuote>,
+        val mergedStocks: Map<String, StockQuote>,
+        val fetchedKeys: Set<String>,
+        val restResult: UpstoxBatchQuoteFetchResult?
+    )
+
+    private suspend fun resolveSymbolKeyMap(appSymbols: Collection<String>): Map<String, String> {
+        val result = LinkedHashMap<String, String>(appSymbols.size)
+        val unresolved = mutableListOf<String>()
+        for (sym in appSymbols) {
+            val cleaned = sym.trim()
+            if (cleaned.isEmpty()) continue
+            val directIdx = UpstoxInstrumentMapping.toUpstoxKey(cleaned)
+            if (directIdx != null) {
+                upstoxKeyToAppSymbol[directIdx] = UpstoxInstrumentMapping.toAppSymbol(directIdx) ?: cleaned
+                appSymbolToUpstoxKey[cleaned] = directIdx
+                result[cleaned] = directIdx
+                continue
+            }
+            val cached = appSymbolToUpstoxKey[cleaned]
+            if (cached != null) {
+                result[cleaned] = cached
+            } else if (MarketSessionEngine.isIndianSymbol(cleaned)) {
+                unresolved.add(cleaned)
+            }
+        }
+        if (unresolved.isNotEmpty() && upstoxInstrumentManager != null) {
+            val resolvedMap = upstoxInstrumentManager.resolveBatchForAppSymbols(unresolved)
+            resolvedMap.forEach { (appSym, entity) ->
+                val officialKey = entity.instrumentKey
+                if (UpstoxSubscriptionManager.isValidUpstoxInstrumentKey(officialKey)) {
+                    val canonical = UpstoxInstrumentMapping.toAppSymbol(officialKey) ?: when (entity.segment) {
+                        UpstoxInstrumentMasterParser.SEGMENT_NSE_EQ -> "${entity.tradingSymbol}.NS"
+                        UpstoxInstrumentMasterParser.SEGMENT_BSE_EQ -> "${entity.tradingSymbol}.BO"
+                        else -> appSym
+                    }
+                    upstoxKeyToAppSymbol[officialKey] = canonical
+                    appSymbolToUpstoxKey[appSym] = officialKey
+                    appSymbolToUpstoxKey[canonical] = officialKey
+                    upstoxKeyDisplayName[officialKey] = entity.name
+                    result[appSym] = officialKey
+                }
+            }
+        }
+        return result
+    }
+
+    private suspend fun fetchUpstoxCoreStageSnapshots(
+        baseIndices: Map<String, IndexQuote>,
+        baseStocks: Map<String, StockQuote>
+    ): UpstoxRestStageOutcome {
+        if (!upstoxTokenStorage.isTokenConfigured()) {
+            _uiState.update {
+                it.copy(
+                    upstoxRestBatchSummary = "Token not configured",
+                    upstoxRestLastError = null
+                )
+            }
+            return UpstoxRestStageOutcome(baseIndices, baseStocks, emptySet(), null)
+        }
+        val coreSymbols = buildList {
+            add(UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_50)
+            add(UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_BANK)
+            add(UpstoxInstrumentMapping.APP_SYMBOL_SENSEX)
+            add(UpstoxInstrumentMapping.APP_SYMBOL_FINNIFTY)
+            add(UpstoxInstrumentMapping.APP_SYMBOL_MIDCPNIFTY)
+            add(UpstoxInstrumentMapping.APP_SYMBOL_INDIA_VIX)
+            addAll(NseUniverseRegistry.allStocks.map { it.symbol })
+            categorizedWatchlist.value.map { it.symbol }
+                .filter { MarketSessionEngine.isIndianSymbol(it) }
+                .forEach { add(it) }
+            liveMonitoredTrades.value.filter { it.isActive && MarketSessionEngine.isIndianSymbol(it.symbol) }
+                .forEach { add(it.symbol) }
+        }.distinct()
+
+        val keyBySym = resolveSymbolKeyMap(coreSymbols)
+        val keys = keyBySym.values.distinct()
+        if (keys.isEmpty()) {
+            return UpstoxRestStageOutcome(baseIndices, baseStocks, emptySet(), null)
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val isOpen = MarketSessionEngine.evaluateSession(nowMs).isIndianExchangeOpen
+        val restRes = upstoxQuoteClient.fetchFullQuotes(keys)
+
+        val mergedIdx = mergeUpstoxRestQuotesIntoIndices(
+            existingIndices = baseIndices,
+            restQuotes = restRes.quotesByKey,
+            keyToAppSymbol = upstoxKeyToAppSymbol,
+            isExchangeOpen = isOpen,
+            nowMs = nowMs
+        )
+        val mergedStk = mergeUpstoxRestQuotesIntoStocks(
+            existingStocks = baseStocks,
+            restQuotes = restRes.quotesByKey,
+            keyToAppSymbol = upstoxKeyToAppSymbol,
+            keyDisplayName = upstoxKeyDisplayName,
+            isExchangeOpen = isOpen,
+            nowMs = nowMs
+        )
+
+        _uiState.update {
+            it.copy(
+                upstoxRestLastSyncMs = if (restRes.quotesByKey.isNotEmpty()) restRes.fetchedAtMs else it.upstoxRestLastSyncMs,
+                upstoxRestQuoteCount = mergedStk.size,
+                upstoxRestBatchSummary = upstoxQuoteClient.getLastBatchSummary(),
+                upstoxRestLastError = restRes.errorMessage
+            )
+        }
+        return UpstoxRestStageOutcome(
+            mergedIndices = mergedIdx,
+            mergedStocks = mergedStk,
+            fetchedKeys = keys.toSet(),
+            restResult = restRes
+        )
+    }
+
+    private suspend fun fetchUpstoxExtendedRegistryStocks(
+        existingStocks: Map<String, StockQuote>,
+        alreadyFetchedKeys: Set<String>
+    ): Map<String, StockQuote> {
+        if (!upstoxTokenStorage.isTokenConfigured() || upstoxInstrumentManager == null) {
+            return existingStocks
+        }
+        val nseEqMap = upstoxInstrumentManager.getNseEquityKeyMap(limit = 1500)
+        if (nseEqMap.isEmpty()) return existingStocks
+
+        val remainingKeys = mutableListOf<String>()
+        nseEqMap.forEach { (appSym, entity) ->
+            val key = entity.instrumentKey
+            upstoxKeyToAppSymbol[key] = appSym
+            appSymbolToUpstoxKey[appSym] = key
+            upstoxKeyDisplayName[key] = entity.name
+            if (!alreadyFetchedKeys.contains(key)) {
+                remainingKeys.add(key)
+            }
+        }
+        if (remainingKeys.isEmpty()) return existingStocks
+
+        val restRes = upstoxQuoteClient.fetchFullQuotes(remainingKeys)
+        val nowMs = System.currentTimeMillis()
+        val isOpen = MarketSessionEngine.evaluateSession(nowMs).isIndianExchangeOpen
+        val merged = mergeUpstoxRestQuotesIntoStocks(
+            existingStocks = existingStocks,
+            restQuotes = restRes.quotesByKey,
+            keyToAppSymbol = upstoxKeyToAppSymbol,
+            keyDisplayName = upstoxKeyDisplayName,
+            isExchangeOpen = isOpen,
+            nowMs = nowMs
+        )
+        _uiState.update {
+            it.copy(
+                upstoxRestLastSyncMs = if (restRes.quotesByKey.isNotEmpty()) restRes.fetchedAtMs else it.upstoxRestLastSyncMs,
+                upstoxRestQuoteCount = merged.size,
+                upstoxRestBatchSummary = upstoxQuoteClient.getLastBatchSummary(),
+                upstoxRestLastError = restRes.errorMessage ?: it.upstoxRestLastError
+            )
+        }
+        return merged
+    }
+
+    private fun mergeProviderStocksWithUpstox(
+        providerStocks: Map<String, StockQuote>,
+        existingStocks: Map<String, StockQuote>
+    ): Map<String, StockQuote> {
+        if (providerStocks.isEmpty()) return existingStocks
+        if (existingStocks.isEmpty()) return providerStocks
+        val mutable = providerStocks.toMutableMap()
+        existingStocks.forEach { (sym, existing) ->
+            val incoming = mutable[sym]
+            if (incoming == null || existing.source.startsWith("UPSTOX", ignoreCase = true) ||
+                existing.lastUpdatedEpochMs > incoming.lastUpdatedEpochMs
+            ) {
+                mutable[sym] = existing
+            }
+        }
+        return mutable
+    }
+
+    private fun mergeIndexMapsPreferUpstox(
+        base: Map<String, IndexQuote>,
+        preferred: Map<String, IndexQuote>
+    ): Map<String, IndexQuote> {
+        if (preferred.isEmpty()) return base
+        val mutable = base.toMutableMap()
+        preferred.forEach { (sym, pref) ->
+            val cur = mutable[sym]
+            if (cur == null || pref.source.startsWith("UPSTOX", ignoreCase = true) ||
+                pref.lastUpdatedEpochMs > cur.lastUpdatedEpochMs
+            ) {
+                mutable[sym] = pref
+            }
+        }
+        return mutable
     }
 
     fun generateDiagnosticReport(): String {
@@ -4007,11 +5269,29 @@ class MarketTerminalViewModel(
             appendLine("Active Subscriptions: ${subDiag.activeTotalCount}/${subDiag.maxTotalLimit} (FULL: ${subDiag.activeFullCount}/${subDiag.maxFullLimit}, LTPC: ${subDiag.activeLtpcCount}/${subDiag.maxLtpcLimit})")
             appendLine("WebSocket Connections Used: 1 / ${subDiag.maxConnectionsStandard} (Standard Max)")
             appendLine("Last Subscription Diff: ${subDiag.lastDiffSummary}")
+            appendLine("Upstox REST Quotes Synced: ${st.upstoxRestQuoteCount} (${st.upstoxRestBatchSummary})")
+            appendLine("Upstox REST Last Error: ${st.upstoxRestLastError ?: "None"}")
             appendLine("3m Candles: ${st.upstoxNifty3mStatus} (${st.upstoxNifty3mClosedCount} completed, ${st.upstoxNifty3mIncompleteCount} incomplete)")
             appendLine("15m Candles: ${st.upstoxNifty15mStatus} (${st.upstoxNifty15mClosedCount} completed, ${st.upstoxNifty15mIncompleteCount} incomplete)")
             appendLine("Candle Origin: ${st.upstoxCandleOriginLabel}")
             appendLine("Signal Action: ${st.niftySignalResult?.action?.labelEn ?: "WAIT"}")
             appendLine("Trade Quality Score: ${st.niftySignalResult?.tradeQualityScore?.totalScore ?: "N/A"}/100")
+            st.activeChartDiagnostics?.let { cd ->
+                appendLine("--- Active Stock Chart Diagnostics ---")
+                appendLine("Chart Instrument Key: ${cd.instrumentKey ?: "Unmapped"}")
+                appendLine("Historical API Status: ${cd.historicalApiStatus} (${cd.historicalCandleCount} candles)")
+                appendLine("WS Subscription Status: ${cd.wsSubscriptionStatus}")
+                appendLine("Candle Aggregation: ${cd.candleAggregationStatus} (Missing intervals: ${cd.missingCandleCount})")
+                appendLine("Indicator Readiness: ${cd.indicatorReadiness}")
+                appendLine("Signal Suppression: ${cd.signalSuppressionReason ?: "None"}")
+            }
+            listOfNotNull(st.niftyOptionsIntelligence, st.bankNiftyOptionsIntelligence).forEach { opt ->
+                appendLine("--- ${opt.indexName} Options Intelligence (Phase 6.0) ---")
+                appendLine("Expiry: ${opt.expiryDate.ifBlank { "Unavailable" }} | API: ${opt.diagnostics.apiStatus} | Strikes: ${opt.diagnostics.strikeCount}")
+                appendLine("PCR: ${opt.pcr ?: "N/A"} | Max Pain: ${opt.maxPainStrike ?: "N/A"} | Greeks: ${if (opt.diagnostics.exchangeGreeksAvailable) "Exchange" else "Unavailable"}")
+                appendLine("Direction: ${opt.marketDirection.labelEn} | Setup: ${opt.setupAction.labelEn} | Score: ${opt.tradeQualityScore.totalScore}/100")
+                appendLine("Suppression: ${opt.blockingReasons.firstOrNull() ?: "None"}")
+            }
             appendLine("=== END OF DIAGNOSTIC REPORT ===")
         }
     }

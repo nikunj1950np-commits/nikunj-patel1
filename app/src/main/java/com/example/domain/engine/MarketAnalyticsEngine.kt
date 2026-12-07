@@ -30,20 +30,37 @@ object MarketAnalyticsEngine {
         indexQuotes: Map<String, IndexQuote>
     ): MarketBreadthSummary {
         val uniqueSymbols = NseUniverseRegistry.symbolsForUniverse(universe)
-        val quotes = uniqueSymbols.mapNotNull { deduplicatedQuotes[it] }
+        val validQuotes = if (universe == MarketUniverse.NSE_ALL_ELIGIBLE && deduplicatedQuotes.size > uniqueSymbols.size) {
+            deduplicatedQuotes.values.filter {
+                it.price > 0.0 && it.dataStatus != DataStatus.UNAVAILABLE &&
+                    (it.symbol.endsWith(".NS", ignoreCase = true) || uniqueSymbols.contains(it.symbol))
+            }
+        } else {
+            uniqueSymbols.mapNotNull { sym ->
+                deduplicatedQuotes[sym]?.takeIf { it.price > 0.0 && it.dataStatus != DataStatus.UNAVAILABLE }
+            }
+        }
         val indexQuote = universe.indexSymbol?.let { indexQuotes[it] }
 
         var up = 0
         var down = 0
         var unchanged = 0
-        for (q in quotes) {
+        for (q in validQuotes) {
             when {
                 q.changePercent > 0.02 -> up++
                 q.changePercent < -0.02 -> down++
                 else -> unchanged++
             }
         }
-        val total = quotes.size
+        val total = validQuotes.size
+        val officialCount = if (universe == MarketUniverse.NSE_ALL_ELIGIBLE && uniqueSymbols.isNotEmpty()) {
+            maxOf(universe.officialConstituentCount, total)
+        } else {
+            universe.officialConstituentCount
+        }
+        val missingCount = (officialCount - total).coerceAtLeast(0)
+        val coveragePct = if (officialCount > 0) ((total * 100.0) / officialCount).coerceIn(0.0, 100.0) else 0.0
+        val isComplete = officialCount > 0 && missingCount == 0
         val advPct = if (total > 0) (up * 100.0) / total else 0.0
         val decPct = if (total > 0) (down * 100.0) / total else 0.0
         val adRatio = when {
@@ -61,22 +78,42 @@ object MarketAnalyticsEngine {
             else -> "Balanced / Choppy" to "संतुलित / उतार-चढ़ाव"
         }
 
-        val status = quotes.firstOrNull()?.dataStatus ?: indexQuote?.dataStatus ?: DataStatus.UNAVAILABLE
-        val source = quotes.firstOrNull()?.source ?: indexQuote?.source ?: "Market Feed Adapter"
-        val updatedMs = quotes.maxOfOrNull { it.lastUpdatedEpochMs }
+        val status = when {
+            validQuotes.isEmpty() -> DataStatus.UNAVAILABLE
+            isComplete && validQuotes.all { it.dataStatus == DataStatus.LIVE } -> DataStatus.LIVE
+            validQuotes.any { it.dataStatus == DataStatus.REST_SNAPSHOT || it.dataStatus == DataStatus.LIVE } ->
+                DataStatus.REST_SNAPSHOT
+            validQuotes.all { it.dataStatus == DataStatus.EOD } -> DataStatus.EOD
+            validQuotes.any { it.dataStatus == DataStatus.STALE } -> DataStatus.STALE
+            validQuotes.any { it.dataStatus == DataStatus.DELAYED } -> DataStatus.DELAYED
+            else -> validQuotes.first().dataStatus
+        }
+
+        val distinctSources = validQuotes.map { it.source }.distinct()
+        val source = when {
+            validQuotes.isEmpty() -> indexQuote?.source ?: "Market Feed Adapter"
+            distinctSources.size == 1 -> distinctSources.first()
+            distinctSources.any { it.contains("UPSTOX V3", ignoreCase = true) } &&
+                distinctSources.any { it.contains("UPSTOX REST", ignoreCase = true) } -> "UPSTOX V3 + REST"
+            else -> distinctSources.first()
+        }
+        val updatedMs = validQuotes.maxOfOrNull { it.lastUpdatedEpochMs }
             ?: indexQuote?.lastUpdatedEpochMs
             ?: 0L
 
-        val coverageNote = if (total == universe.officialConstituentCount) {
-            "Full $total/${universe.officialConstituentCount} constituents tracked"
+        val covPctStr = String.format(java.util.Locale.US, "%.0f%%", coveragePct)
+        val coverageNote = if (total == 0) {
+            "0/$officialCount constituents available (0%) • Missing: $officialCount"
+        } else if (isComplete) {
+            "Full $total/$officialCount constituents ($covPctStr) • $source"
         } else {
-            "Tracked $total unique liquid constituents of ${universe.officialConstituentCount} (connect broker feed for full tick universe)"
+            "Coverage $total/$officialCount ($covPctStr) • Missing: $missingCount • $source"
         }
 
         return MarketBreadthSummary(
             universe = universe,
             trackedCount = total,
-            officialCount = universe.officialConstituentCount,
+            officialCount = officialCount,
             advancing = up,
             declining = down,
             unchanged = unchanged,
@@ -89,7 +126,10 @@ object MarketAnalyticsEngine {
             dataStatus = status,
             source = source,
             lastUpdatedEpochMs = updatedMs,
-            coverageNote = coverageNote
+            coverageNote = coverageNote,
+            missingCount = missingCount,
+            coveragePct = coveragePct,
+            isCompleteCoverage = isComplete
         )
     }
 
@@ -196,7 +236,9 @@ object MarketAnalyticsEngine {
     ): List<SectorMetrics> {
         return NseSector.entries.map { sector ->
             val symbols = NseUniverseRegistry.symbolsForSector(sector)
-            val quotes = symbols.mapNotNull { deduplicatedQuotes[it] }
+            val quotes = symbols.mapNotNull { sym ->
+                deduplicatedQuotes[sym]?.takeIf { it.price > 0.0 && it.dataStatus != DataStatus.UNAVAILABLE }
+            }
             val up = quotes.count { it.changePercent > 0.02 }
             val down = quotes.count { it.changePercent < -0.02 }
             val unch = quotes.size - up - down
@@ -282,11 +324,12 @@ object MarketAnalyticsEngine {
         filter: StockFilterType,
         query: String = ""
     ): List<StockQuote> {
+        val validStocks = stocks.filter { it.price > 0.0 && it.dataStatus != DataStatus.UNAVAILABLE }
         val searched = if (query.isBlank()) {
-            stocks
+            validStocks
         } else {
             val q = query.trim().lowercase()
-            stocks.filter {
+            validStocks.filter {
                 it.shortSymbol.lowercase().contains(q) ||
                     it.name.lowercase().contains(q) ||
                     it.primarySector.titleEn.lowercase().contains(q)
@@ -296,16 +339,16 @@ object MarketAnalyticsEngine {
             StockFilterType.ALL -> searched.sortedByDescending { abs(it.changePercent) }
             StockFilterType.TOP_20_GAINERS -> searched.sortedByDescending { it.changePercent }.take(20)
             StockFilterType.TOP_20_LOSERS -> searched.sortedBy { it.changePercent }.take(20)
-            StockFilterType.HIGHEST_VOLUME -> searched.sortedByDescending { it.volume }.take(25)
+            StockFilterType.HIGHEST_VOLUME -> searched.filter { it.volume > 0L }.sortedByDescending { it.volume }.take(25)
             StockFilterType.STRONG_BULLISH -> searched.filter {
                 it.changePercent >= 1.0 &&
-                    (it.technicals.vwap == null || it.price >= it.technicals.vwap) &&
-                    (it.technicals.rsi14 == null || it.technicals.rsi14 >= 55.0)
+                    it.technicals.vwap != null && it.price >= it.technicals.vwap &&
+                    it.technicals.rsi14 != null && it.technicals.rsi14 >= 55.0
             }.sortedByDescending { it.changePercent }
             StockFilterType.STRONG_BEARISH -> searched.filter {
                 it.changePercent <= -1.0 &&
-                    (it.technicals.vwap == null || it.price <= it.technicals.vwap) &&
-                    (it.technicals.rsi14 == null || it.technicals.rsi14 <= 45.0)
+                    it.technicals.vwap != null && it.price <= it.technicals.vwap &&
+                    it.technicals.rsi14 != null && it.technicals.rsi14 <= 45.0
             }.sortedBy { it.changePercent }
             StockFilterType.CROSSING_VWAP -> searched.filter { it.technicals.isCrossingVwap }
                 .sortedByDescending { abs(it.changePercent) }

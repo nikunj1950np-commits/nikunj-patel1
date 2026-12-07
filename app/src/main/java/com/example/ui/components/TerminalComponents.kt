@@ -115,6 +115,8 @@ fun DataStatusBadge(
 ) {
     val (bg, fg) = when (status) {
         DataStatus.LIVE -> BullishEmeraldBg to BullishEmerald
+        DataStatus.REST_SNAPSHOT -> Color(0xFF102A43) to Color(0xFF60A5FA)
+        DataStatus.STALE -> Color(0xFF3B1F0B) to Color(0xFFFB923C)
         DataStatus.DELAYED -> SaffronAmberBg to SaffronAmber
         DataStatus.EOD -> TelemetryCyanBg to TelemetryCyan
         DataStatus.HISTORICAL -> TelemetryCyanBg to TelemetryCyan

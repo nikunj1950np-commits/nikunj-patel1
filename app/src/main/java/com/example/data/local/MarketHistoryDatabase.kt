@@ -371,6 +371,12 @@ interface UpstoxInstrumentDao {
     @Query("SELECT * FROM upstox_instruments WHERE segment IN ('NSE_INDEX', 'BSE_INDEX')")
     suspend fun getAllIndices(): List<UpstoxInstrumentEntity>
 
+    @Query("SELECT * FROM upstox_instruments WHERE segment = 'NSE_EQ' AND UPPER(tradingSymbol) IN (:symbols)")
+    suspend fun findNseEquitiesBySymbols(symbols: List<String>): List<UpstoxInstrumentEntity>
+
+    @Query("SELECT * FROM upstox_instruments WHERE segment = 'NSE_EQ' ORDER BY tradingSymbol ASC LIMIT :limit")
+    suspend fun getNseEquities(limit: Int = 2000): List<UpstoxInstrumentEntity>
+
     @Query(
         """
         SELECT * FROM upstox_instruments

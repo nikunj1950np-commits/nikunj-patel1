@@ -1,7 +1,6 @@
 package com.example.domain.engine
 
 import com.example.domain.model.DataStatus
-import com.example.domain.model.NiftySignalAction
 import com.example.domain.model.TimeframeTrend
 import java.util.Locale
 
@@ -14,45 +13,41 @@ enum class TradeQualityClassification(val labelEn: String, val labelHi: String) 
 data class TradeQualityScoreBreakdown(
     val emaTrendScore: Int, // max 20
     val vwapScore: Int,      // max 15
-    val oiPcrScore: Int,     // max 20
+    val oiPcrScore: Int,     // max 20 (0 for equities)
     val volumeScore: Int,    // max 15
     val supportResistanceScore: Int, // max 15
     val candleConfirmationScore: Int, // max 15
-    val totalScore: Int,     // max 100
+    val totalScore: Int,     // max 100 for options, max 80 for equities
     val classification: TradeQualityClassification,
     val scoringReasons: List<String>,
     val riskWarnings: List<String>,
     val isDataFresh: Boolean,
-    val isVolumeAvailable: Boolean
+    val isVolumeAvailable: Boolean,
+    val isEquity: Boolean = false
 )
 
 /**
- * Approved 0–100 Weighted Trade Quality Score Engine for NIFTY & BANK NIFTY Options Intraday.
- *
- * Pillar Weights:
- * 1. EMA 9/21 Trend: 20
- * 2. VWAP: 15
- * 3. OI / PCR: 20
- * 4. Volume: 15
- * 5. Support / Resistance: 15
- * 6. Candle Confirmation: 15
- * TOTAL: 100
- *
- * Classifications:
- * - 80–100: STRONG SETUP CANDIDATE
- * - 65–79: MODERATE SETUP
- * - 0–64: AVOID / WAIT
- *
- * Rules:
- * - Missing, stale or invalid data never receives positive points.
- * - Spot index volume is never fabricated (unavailable volume scores 0 with explicit notice).
- * - Requires fresh, completed 3-minute candles and confirmed 15-minute trend.
- * - Score does not guarantee profit; does not override mandatory confirmation gates.
+ * Approved Trade Quality Score Engine supporting both Options (0–100) and NSE Cash Equities (0–80 max, OI/PCR = 0).
  */
 object TradeQualityScoreEngine {
 
+    fun classifyScore(totalScore: Int, isEquity: Boolean): TradeQualityClassification {
+        return if (isEquity) {
+            when {
+                totalScore >= 65 -> TradeQualityClassification.MODERATE_SETUP
+                else -> TradeQualityClassification.AVOID_WAIT
+            }
+        } else {
+            when {
+                totalScore >= 80 -> TradeQualityClassification.STRONG_SETUP
+                totalScore >= 65 -> TradeQualityClassification.MODERATE_SETUP
+                else -> TradeQualityClassification.AVOID_WAIT
+            }
+        }
+    }
+
     fun calculateTradeQualityScore(
-        isCeDirection: Boolean, // true for CE setup, false for PE setup
+        isCeDirection: Boolean,
         primaryTrend15m: TimeframeTrend,
         isEmaAligned: Boolean,
         isVwapAligned: Boolean,
@@ -63,7 +58,8 @@ object TradeQualityScoreEngine {
         isAtSupportOrResistance: Boolean,
         isConfirmedClose: Boolean,
         isDataFresh: Boolean,
-        dataStatus: DataStatus
+        dataStatus: DataStatus,
+        isEquity: Boolean = false
     ): TradeQualityScoreBreakdown {
         val reasons = mutableListOf<String>()
         val warnings = mutableListOf<String>()
@@ -82,7 +78,8 @@ object TradeQualityScoreEngine {
                 scoringReasons = listOf("Stale, delayed or unavailable feed — Score 0 (AVOID / WAIT)."),
                 riskWarnings = warnings,
                 isDataFresh = false,
-                isVolumeAvailable = isVolumeAvailable
+                isVolumeAvailable = isVolumeAvailable,
+                isEquity = isEquity
             )
         }
 
@@ -109,19 +106,28 @@ object TradeQualityScoreEngine {
             warnings += "VWAP Alignment (0/15): Price unaligned with VWAP."
         }
 
-        // 3. OI / PCR (20 pts)
-        val pcrValid = pcr != null && pcr > 0.0
-        val oiPcrScore = when {
-            !pcrValid -> 0
-            isCeDirection && (pcr ?: 1.0) >= 1.15 && isOiBullishOrBearish -> 20
-            !isCeDirection && (pcr ?: 1.0) <= 0.85 && isOiBullishOrBearish -> 20
-            pcrValid && isOiBullishOrBearish -> 12
-            else -> 0
-        }
-        if (oiPcrScore > 0) {
-            reasons += "OI / PCR Intelligence ($oiPcrScore/20): PCR (${String.format(Locale.US, "%.2f", pcr ?: 1.0)}) & OI buildup confirm setup."
+        // 3. OI / PCR (20 pts for options, 0 for equities)
+        val oiPcrScore = if (isEquity) {
+            0
         } else {
-            warnings += "OI / PCR Intelligence (0/20): ${if (!pcrValid) "Missing or unconfigured Option Chain OI/PCR data" else "Neutral PCR / OI buildup"}."
+            val pcrValid = pcr != null && pcr > 0.0
+            when {
+                !pcrValid -> 0
+                isCeDirection && (pcr ?: 1.0) >= 1.15 && isOiBullishOrBearish -> 20
+                !isCeDirection && (pcr ?: 1.0) <= 0.85 && isOiBullishOrBearish -> 20
+                pcrValid && isOiBullishOrBearish -> 12
+                else -> 0
+            }
+        }
+        if (!isEquity) {
+            val pcrValid = pcr != null && pcr > 0.0
+            if (oiPcrScore > 0) {
+                reasons += "OI / PCR Intelligence ($oiPcrScore/20): PCR (${String.format(Locale.US, "%.2f", pcr ?: 1.0)}) & OI buildup confirm setup."
+            } else {
+                warnings += "OI / PCR Intelligence (0/20): ${if (!pcrValid) "Missing or unconfigured Option Chain OI/PCR data" else "Neutral PCR / OI buildup"}."
+            }
+        } else {
+            warnings += "OI / PCR Intelligence (0/20): Not applicable to NSE cash equities (Equity max score: 80)."
         }
 
         // 4. Volume (15 pts)
@@ -147,19 +153,16 @@ object TradeQualityScoreEngine {
         // 6. Candle Confirmation (15 pts)
         val candleConfirmationScore = if (isConfirmedClose) 15 else 0
         if (candleConfirmationScore > 0) {
-            reasons += "Candle Confirmation (15/15): Confirmed closed 3-minute candle verified."
+            reasons += "Candle Confirmation (15/15): Confirmed closed candle verified."
         } else {
-            warnings += "Candle Confirmation (0/15): Forming or incomplete candle candle close."
+            warnings += "Candle Confirmation (0/15): Forming or incomplete candle close."
         }
 
+        val maxAllowed = if (isEquity) 80 else 100
         val totalScore = (emaTrendScore + vwapScore + oiPcrScore + volumeScore +
-            supportResistanceScore + candleConfirmationScore).coerceIn(0, 100)
+            supportResistanceScore + candleConfirmationScore).coerceIn(0, maxAllowed)
 
-        val classification = when {
-            totalScore >= 80 -> TradeQualityClassification.STRONG_SETUP
-            totalScore >= 65 -> TradeQualityClassification.MODERATE_SETUP
-            else -> TradeQualityClassification.AVOID_WAIT
-        }
+        val classification = classifyScore(totalScore, isEquity)
 
         return TradeQualityScoreBreakdown(
             emaTrendScore = emaTrendScore,
@@ -173,7 +176,8 @@ object TradeQualityScoreEngine {
             scoringReasons = reasons,
             riskWarnings = warnings,
             isDataFresh = isDataFresh,
-            isVolumeAvailable = isVolumeAvailable
+            isVolumeAvailable = isVolumeAvailable,
+            isEquity = isEquity
         )
     }
 }
