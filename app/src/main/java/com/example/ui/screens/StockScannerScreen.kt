@@ -417,7 +417,7 @@ fun StockScannerScreen(
             item {
                 SectionHeader(
                     title = if (isHindi) "NSE स्टॉक इंट्राडे सिग्नल इंजन (फेज 5.9)" else "Intraday Opportunities (NSE Stocks)",
-                    subtitle = "3m / 5m / 15m Candles • Equity Max 80/100 (OI/PCR 0/20 NOT AVAILABLE)"
+                    subtitle = "3m / 5m / 15m Candles • Equity maximum: 80/100 (OI/PCR 0/20 NOT AVAILABLE)"
                 )
                 Spacer(Modifier.height(6.dp))
                 Row(
@@ -552,7 +552,11 @@ private fun IntradayOpportunityCard(
                 Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text(
-                            text = "Quality Score: ${sig.tradeQualityScore.totalScore}/${sig.availableMaxScore} avail (${sig.tradeQualityScore.classification.labelEn})",
+                            text = if (sig.tradeQualityScore.isEquity) {
+                                "Quality Score: ${sig.tradeQualityScore.totalScore}/100 (Equity maximum: ${sig.availableMaxScore}) • ${sig.tradeQualityScore.classification.labelEn}"
+                            } else {
+                                "Quality Score: ${sig.tradeQualityScore.totalScore}/100 (${sig.tradeQualityScore.classification.labelEn})"
+                            },
                             style = MaterialTheme.typography.labelSmall,
                             color = TelemetryCyan,
                             fontWeight = FontWeight.Bold

@@ -11,6 +11,8 @@ import com.example.data.remote.upstox.UpstoxOptionChainResult
 import com.example.data.remote.upstox.UpstoxOptionLegData
 import com.example.data.remote.upstox.UpstoxOptionStrikeEntry
 import com.example.domain.engine.NiftyBankNiftyOptionsEngine
+import com.example.domain.engine.TradeQualityClassification
+import com.example.domain.engine.TradeQualityScoreEngine
 import com.example.domain.model.DataStatus
 import com.example.domain.model.OptionBuildupType
 import com.example.domain.model.OptionMarketDirection
@@ -402,6 +404,10 @@ class Phase60OptionsIntelligenceTest {
 
         assertEquals(OptionMarketDirection.BULLISH_BIAS, analysis.marketDirection)
         assertEquals(OptionSetupAction.BUY_CE_CANDIDATE, analysis.setupAction)
+        // BUG-01 requirement: option-chain source metadata must stay REST_SNAPSHOT, never relabeled LIVE
+        assertEquals(DataStatus.REST_SNAPSHOT, analysis.dataStatus)
+        assertEquals(DataStatus.REST_SNAPSHOT, analysis.diagnostics.dataStatus)
+        assertEquals(DataStatus.LIVE, analysis.diagnostics.spotDataStatus)
         assertEquals(OptionBuildupType.SHORT_COVERING, analysis.dominantCeBuildup)
         assertEquals(OptionBuildupType.SHORT_BUILDUP, analysis.dominantPeBuildup)
         assertNotNull(analysis.recommendedCandidate)
@@ -442,5 +448,120 @@ class Phase60OptionsIntelligenceTest {
         assertNull(unavailable.recommendedCandidate)
         assertNull(unavailable.pcr)
         assertTrue(unavailable.strikeRows.isEmpty())
+    }
+
+    @Test
+    fun `BUG01 regression stale chain over 120s or non-LIVE spot forces zero score and WAIT_NO_TRADE`() {
+        val strikes = listOf(24400.0, 24500.0, 24600.0).map { strike ->
+            UpstoxOptionStrikeEntry(
+                strikePrice = strike,
+                expiry = "2026-12-10",
+                underlyingKey = "NSE_INDEX|Nifty 50",
+                underlyingSpotPrice = 24510.0,
+                pcr = 1.38,
+                callOption = UpstoxOptionLegData(
+                    instrumentKey = "NSE_FO|CE_${strike.toInt()}",
+                    ltp = 155.0,
+                    closePrice = 130.0,
+                    priceChange = 25.0,
+                    volume = 180_000L,
+                    oi = 3_200_000L,
+                    prevOi = 3_500_000L,
+                    changeInOi = -300_000L,
+                    bidPrice = 154.5,
+                    bidQty = 300L,
+                    askPrice = 155.5,
+                    askQty = 300L,
+                    delta = 0.54,
+                    gamma = 0.0012,
+                    theta = -13.0,
+                    vega = 11.0,
+                    iv = 13.5,
+                    pop = 52.0
+                ),
+                putOption = UpstoxOptionLegData(
+                    instrumentKey = "NSE_FO|PE_${strike.toInt()}",
+                    ltp = 118.0,
+                    closePrice = 142.0,
+                    priceChange = -24.0,
+                    volume = 220_000L,
+                    oi = 4_900_000L,
+                    prevOi = 4_200_000L,
+                    changeInOi = 700_000L,
+                    bidPrice = 117.5,
+                    bidQty = 300L,
+                    askPrice = 118.4,
+                    askQty = 300L,
+                    delta = -0.46,
+                    gamma = 0.0012,
+                    theta = -12.5,
+                    vega = 10.8,
+                    iv = 13.9,
+                    pop = 48.0
+                )
+            )
+        }
+        val bull15m = makeTrendingSpotSnapshot("NSE_INDEX|Nifty 50", 15, 24350.0, 5.0)
+        val bull3m = makeTrendingSpotSnapshot("NSE_INDEX|Nifty 50", 3, 24420.0, 3.0)
+
+        // 1. Option chain older than 120s (121s old) even with LIVE spot -> DELAYED + score 0 + WAIT_NO_TRADE
+        val staleChain = UpstoxOptionChainResult(
+            instrumentKey = "NSE_INDEX|Nifty 50",
+            expiryDate = "2026-12-10",
+            availableExpiries = listOf("2026-12-10"),
+            lotSize = 75,
+            apiStatus = UpstoxOptionApiStatus.SUCCESS,
+            strikes = strikes,
+            underlyingSpotPrice = 24510.0,
+            apiReportedPcr = 1.38,
+            fetchedAtMs = openMarketMs - 121_000L
+        )
+        val staleRes = NiftyBankNiftyOptionsEngine.evaluateOptionsIntelligence(
+            indexName = "NIFTY 50",
+            instrumentKey = "NSE_INDEX|Nifty 50",
+            chainResult = staleChain,
+            spotPriceOverride = 24510.0,
+            spotDataStatus = DataStatus.LIVE,
+            snapshot15m = bull15m,
+            snapshot3m = bull3m,
+            nowEpochMs = openMarketMs
+        )
+        assertEquals(DataStatus.DELAYED, staleRes.dataStatus)
+        assertEquals(0, staleRes.tradeQualityScore.totalScore)
+        assertEquals(OptionSetupAction.WAIT_NO_TRADE, staleRes.setupAction)
+
+        // 2. Spot feed DELAYED (even with fresh 10s chain) -> REST_SNAPSHOT metadata preserved, score 0, WAIT_NO_TRADE
+        val freshChain = staleChain.copy(fetchedAtMs = openMarketMs - 10_000L)
+        val delayedSpotRes = NiftyBankNiftyOptionsEngine.evaluateOptionsIntelligence(
+            indexName = "NIFTY 50",
+            instrumentKey = "NSE_INDEX|Nifty 50",
+            chainResult = freshChain,
+            spotPriceOverride = 24510.0,
+            spotDataStatus = DataStatus.DELAYED,
+            snapshot15m = bull15m,
+            snapshot3m = bull3m,
+            nowEpochMs = openMarketMs
+        )
+        assertEquals(DataStatus.REST_SNAPSHOT, delayedSpotRes.dataStatus)
+        assertEquals(0, delayedSpotRes.tradeQualityScore.totalScore)
+        assertEquals(OptionSetupAction.WAIT_NO_TRADE, delayedSpotRes.setupAction)
+
+        // 3. Default TradeQualityScoreEngine caller with REST_SNAPSHOT still zeroes out score
+        val blockedRestScore = TradeQualityScoreEngine.calculateTradeQualityScore(
+            isCeDirection = true,
+            primaryTrend15m = com.example.domain.model.TimeframeTrend.BULLISH,
+            isEmaAligned = true,
+            isVwapAligned = true,
+            pcr = 1.38,
+            isOiBullishOrBearish = true,
+            isVolumeAvailable = true,
+            isVolumeAboveAvg = true,
+            isAtSupportOrResistance = true,
+            isConfirmedClose = true,
+            isDataFresh = true,
+            dataStatus = DataStatus.REST_SNAPSHOT
+        )
+        assertEquals(0, blockedRestScore.totalScore)
+        assertEquals(TradeQualityClassification.AVOID_WAIT, blockedRestScore.classification)
     }
 }

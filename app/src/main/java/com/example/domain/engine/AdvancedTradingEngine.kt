@@ -263,12 +263,14 @@ object AdvancedTradingEngine {
         val (supports, resistances) = MarketDecisionEngine.computeSupportResistanceLevels(bars, spot)
         val priceAction = TechnicalIndicatorEngine.analyzePriceActionPatterns(bars, spot, supports, resistances)
 
-        // Integrate Options Intelligence Engine whenever verified option chain rows exist
-        val optionsIntel = if (derivatives != null && derivatives.strikeRows.isNotEmpty()) {
+        val validDerivatives = validatedLiveDerivatives(derivatives, nowEpochMs)
+
+        // Integrate Options Intelligence Engine strictly when verified fresh LIVE option chain rows exist
+        val optionsIntel = if (validDerivatives != null && validDerivatives.strikeRows.isNotEmpty()) {
             AdvancedOptionsIntelligenceEngine.analyzeOptionsIntelligence(
                 symbol = displayName,
                 spotPrice = spot,
-                rows = derivatives.strikeRows,
+                rows = validDerivatives.strikeRows,
                 technicals = StockTechnicals(
                     vwap = vwapProxy,
                     ema9 = ema9,
@@ -281,9 +283,9 @@ object AdvancedTradingEngine {
                     ema50 = ema50,
                     ema200 = ema200
                 ),
-                expiryDateStr = derivatives.expiryDate,
-                dataStatus = derivatives.dataStatus,
-                dataTimestampEpochMs = derivatives.lastUpdatedEpochMs,
+                expiryDateStr = validDerivatives.expiryDate,
+                dataStatus = validDerivatives.dataStatus,
+                dataTimestampEpochMs = validDerivatives.lastUpdatedEpochMs,
                 nowEpochMs = nowEpochMs
             )
         } else null
@@ -337,9 +339,9 @@ object AdvancedTradingEngine {
             if (breadth.advancingPct >= 60.0) bullConfirmations += "Market Breadth bullish (${breadth.advancing} UP / ${breadth.declining} DN)"
             else if (breadth.decliningPct >= 60.0) bearConfirmations += "Market Breadth bearish (${breadth.declining} DN / ${breadth.advancing} UP)"
         }
-        val pcr = derivatives?.pcr
-        val putChg = derivatives?.putWritingChange ?: 0L
-        val callChg = derivatives?.callWritingChange ?: 0L
+        val pcr = validDerivatives?.pcr
+        val putChg = validDerivatives?.putWritingChange ?: 0L
+        val callChg = validDerivatives?.callWritingChange ?: 0L
         if (pcr != null) {
             if (pcr >= 1.05 && putChg >= callChg) bullConfirmations += "PCR ${fmt2(pcr)} with stronger Put writing"
             else if (pcr <= 0.85 && callChg > putChg) bearConfirmations += "PCR ${fmt2(pcr)} with aggressive Call writing"
@@ -437,10 +439,10 @@ object AdvancedTradingEngine {
 
         val pdhPdlText = if (pdh != null && pdl != null) "PDH ${fmt2(pdh)} | PDL ${fmt2(pdl)}" else "PDH/PDL unavailable"
         val oiText = if (pcr != null) {
-            "PCR ${fmt2(pcr)} • MaxPain ${derivatives?.maxPainStrike?.let { fmt0(it) } ?: "—"}" +
+            "PCR ${fmt2(pcr)} • MaxPain ${validDerivatives?.maxPainStrike?.let { fmt0(it) } ?: "—"}" +
                 (optionsIntel?.expiryRiskNote?.let { " • $it" } ?: "")
         } else {
-            "NSE F&O OI unavailable (mobile IP / broker feed needed)"
+            "NSE F&O OI unavailable (live verified feed required)"
         }
 
         val cancelList = when (action) {
@@ -467,14 +469,14 @@ object AdvancedTradingEngine {
         var optPremium: Double? = null
 
         if ((action == IntradayTipAction.BUY_CE || action == IntradayTipAction.BUY_PE) &&
-            derivatives != null && derivatives.strikeRows.isNotEmpty()
+            validDerivatives != null && validDerivatives.strikeRows.isNotEmpty()
         ) {
-            val atmRow = derivatives.strikeRows.minByOrNull { abs(it.strikePrice - spot) }
+            val atmRow = validDerivatives.strikeRows.minByOrNull { abs(it.strikePrice - spot) }
             if (atmRow != null) {
                 val ltp = if (action == IntradayTipAction.BUY_CE) atmRow.ceLtp else atmRow.peLtp
                 if (ltp != null && ltp > 0.0) {
                     recStrike = atmRow.strikePrice
-                    optExpiry = derivatives.expiryDate
+                    optExpiry = validDerivatives.expiryDate
                     optType = if (action == IntradayTipAction.BUY_CE) "CE" else "PE"
                     optPremium = ltp
                 }
@@ -1040,11 +1042,16 @@ object AdvancedTradingEngine {
         livePrice: Double?,
         stockQuote: StockQuote?,
         derivatives: DerivativesChainSnapshot?,
-        nowEpochMs: Long = System.currentTimeMillis()
+        nowEpochMs: Long = System.currentTimeMillis(),
+        dataStatus: DataStatus = DataStatus.LIVE,
+        dataTimestampEpochMs: Long = nowEpochMs
     ): LiveTradeEvaluationResult {
         if (!trade.isActive || livePrice == null || livePrice <= 0.0) {
             return LiveTradeEvaluationResult(trade, null)
         }
+
+        val dataValidation = MarketSessionEngine.validateIntradayData(dataStatus, dataTimestampEpochMs, nowEpochMs)
+        val isFreshLive = dataValidation.isValid
 
         val isBull = trade.isBullishDirection
         val pnlPoints = if (isBull) livePrice - trade.entryPrice else trade.entryPrice - livePrice
@@ -1062,98 +1069,100 @@ object AdvancedTradingEngine {
         // Dynamic Trailing Stop Loss progression:
         // At Target 1 -> move Trailing SL to Entry (breakeven)
         // At Target 2 -> move Trailing SL to Target 1 (lock profit)
-        if (isBull) {
-            when {
-                livePrice <= trade.initialStopLoss -> {
-                    newStatus = LiveTradeStatus.STOP_LOSS_HIT
-                    exitPrice = livePrice
-                    closedAt = nowEpochMs
-                    statusReason = "Stop Loss hit at ${fmt2(livePrice)} (SL ${fmt2(trade.initialStopLoss)})."
-                    alertTitle = "STOP LOSS HIT: ${trade.displayName}"
-                    alertMsg = statusReason
-                    alertSeverity = FactorImpact.NEGATIVE
+        if (isFreshLive) {
+            if (isBull) {
+                when {
+                    livePrice <= trade.initialStopLoss -> {
+                        newStatus = LiveTradeStatus.STOP_LOSS_HIT
+                        exitPrice = livePrice
+                        closedAt = nowEpochMs
+                        statusReason = "Stop Loss hit at ${fmt2(livePrice)} (SL ${fmt2(trade.initialStopLoss)})."
+                        alertTitle = "STOP LOSS HIT: ${trade.displayName}"
+                        alertMsg = statusReason
+                        alertSeverity = FactorImpact.NEGATIVE
+                    }
+                    livePrice <= trade.trailingStopLoss && trade.trailingStopLoss > trade.initialStopLoss -> {
+                        newStatus = LiveTradeStatus.TRAILING_SL_HIT
+                        exitPrice = livePrice
+                        closedAt = nowEpochMs
+                        statusReason = "Trailing Stop Loss triggered at ${fmt2(livePrice)} — protected gains."
+                        alertTitle = "TRAILING SL EXIT: ${trade.displayName}"
+                        alertMsg = statusReason
+                        alertSeverity = FactorImpact.NEUTRAL
+                    }
+                    livePrice >= trade.target3 -> {
+                        newStatus = LiveTradeStatus.TARGET_3_HIT
+                        exitPrice = livePrice
+                        closedAt = nowEpochMs
+                        newTrailingSl = maxOf(newTrailingSl, trade.target2)
+                        statusReason = "Target 3 (${fmt2(trade.target3)}) achieved at ${fmt2(livePrice)}!"
+                        alertTitle = "TARGET 3 REACHED: ${trade.displayName}"
+                        alertMsg = statusReason
+                        alertSeverity = FactorImpact.POSITIVE
+                    }
+                    livePrice >= trade.target2 && trade.status != LiveTradeStatus.TARGET_2_HIT -> {
+                        newStatus = LiveTradeStatus.TARGET_2_HIT
+                        newTrailingSl = maxOf(newTrailingSl, trade.target1)
+                        statusReason = "Target 2 reached — Trailing SL raised to Target 1 (${fmt2(newTrailingSl)})."
+                        alertTitle = "TARGET 2 REACHED: ${trade.displayName}"
+                        alertMsg = statusReason
+                        alertSeverity = FactorImpact.POSITIVE
+                    }
+                    livePrice >= trade.target1 && trade.status == LiveTradeStatus.ACTIVE -> {
+                        newStatus = LiveTradeStatus.TARGET_1_HIT
+                        newTrailingSl = maxOf(newTrailingSl, trade.entryPrice)
+                        statusReason = "Target 1 reached — Trailing SL moved to breakeven (${fmt2(newTrailingSl)})."
+                        alertTitle = "TARGET 1 REACHED: ${trade.displayName}"
+                        alertMsg = statusReason
+                        alertSeverity = FactorImpact.POSITIVE
+                    }
                 }
-                livePrice <= trade.trailingStopLoss && trade.trailingStopLoss > trade.initialStopLoss -> {
-                    newStatus = LiveTradeStatus.TRAILING_SL_HIT
-                    exitPrice = livePrice
-                    closedAt = nowEpochMs
-                    statusReason = "Trailing Stop Loss triggered at ${fmt2(livePrice)} — protected gains."
-                    alertTitle = "TRAILING SL EXIT: ${trade.displayName}"
-                    alertMsg = statusReason
-                    alertSeverity = FactorImpact.NEUTRAL
-                }
-                livePrice >= trade.target3 -> {
-                    newStatus = LiveTradeStatus.TARGET_3_HIT
-                    exitPrice = livePrice
-                    closedAt = nowEpochMs
-                    newTrailingSl = maxOf(newTrailingSl, trade.target2)
-                    statusReason = "Target 3 (${fmt2(trade.target3)}) achieved at ${fmt2(livePrice)}!"
-                    alertTitle = "TARGET 3 REACHED: ${trade.displayName}"
-                    alertMsg = statusReason
-                    alertSeverity = FactorImpact.POSITIVE
-                }
-                livePrice >= trade.target2 && trade.status != LiveTradeStatus.TARGET_2_HIT -> {
-                    newStatus = LiveTradeStatus.TARGET_2_HIT
-                    newTrailingSl = maxOf(newTrailingSl, trade.target1)
-                    statusReason = "Target 2 reached — Trailing SL raised to Target 1 (${fmt2(newTrailingSl)})."
-                    alertTitle = "TARGET 2 REACHED: ${trade.displayName}"
-                    alertMsg = statusReason
-                    alertSeverity = FactorImpact.POSITIVE
-                }
-                livePrice >= trade.target1 && trade.status == LiveTradeStatus.ACTIVE -> {
-                    newStatus = LiveTradeStatus.TARGET_1_HIT
-                    newTrailingSl = maxOf(newTrailingSl, trade.entryPrice)
-                    statusReason = "Target 1 reached — Trailing SL moved to breakeven (${fmt2(newTrailingSl)})."
-                    alertTitle = "TARGET 1 REACHED: ${trade.displayName}"
-                    alertMsg = statusReason
-                    alertSeverity = FactorImpact.POSITIVE
-                }
-            }
-        } else {
-            when {
-                livePrice >= trade.initialStopLoss -> {
-                    newStatus = LiveTradeStatus.STOP_LOSS_HIT
-                    exitPrice = livePrice
-                    closedAt = nowEpochMs
-                    statusReason = "Stop Loss hit at ${fmt2(livePrice)} (SL ${fmt2(trade.initialStopLoss)})."
-                    alertTitle = "STOP LOSS HIT: ${trade.displayName}"
-                    alertMsg = statusReason
-                    alertSeverity = FactorImpact.NEGATIVE
-                }
-                livePrice >= trade.trailingStopLoss && trade.trailingStopLoss < trade.initialStopLoss -> {
-                    newStatus = LiveTradeStatus.TRAILING_SL_HIT
-                    exitPrice = livePrice
-                    closedAt = nowEpochMs
-                    statusReason = "Trailing Stop Loss triggered at ${fmt2(livePrice)}."
-                    alertTitle = "TRAILING SL EXIT: ${trade.displayName}"
-                    alertMsg = statusReason
-                    alertSeverity = FactorImpact.NEUTRAL
-                }
-                livePrice <= trade.target3 -> {
-                    newStatus = LiveTradeStatus.TARGET_3_HIT
-                    exitPrice = livePrice
-                    closedAt = nowEpochMs
-                    newTrailingSl = minOf(newTrailingSl, trade.target2)
-                    statusReason = "Target 3 (${fmt2(trade.target3)}) achieved at ${fmt2(livePrice)}!"
-                    alertTitle = "TARGET 3 REACHED: ${trade.displayName}"
-                    alertMsg = statusReason
-                    alertSeverity = FactorImpact.POSITIVE
-                }
-                livePrice <= trade.target2 && trade.status != LiveTradeStatus.TARGET_2_HIT -> {
-                    newStatus = LiveTradeStatus.TARGET_2_HIT
-                    newTrailingSl = minOf(newTrailingSl, trade.target1)
-                    statusReason = "Target 2 reached — Trailing SL lowered to Target 1 (${fmt2(newTrailingSl)})."
-                    alertTitle = "TARGET 2 REACHED: ${trade.displayName}"
-                    alertMsg = statusReason
-                    alertSeverity = FactorImpact.POSITIVE
-                }
-                livePrice <= trade.target1 && trade.status == LiveTradeStatus.ACTIVE -> {
-                    newStatus = LiveTradeStatus.TARGET_1_HIT
-                    newTrailingSl = minOf(newTrailingSl, trade.entryPrice)
-                    statusReason = "Target 1 reached — Trailing SL moved to breakeven (${fmt2(newTrailingSl)})."
-                    alertTitle = "TARGET 1 REACHED: ${trade.displayName}"
-                    alertMsg = statusReason
-                    alertSeverity = FactorImpact.POSITIVE
+            } else {
+                when {
+                    livePrice >= trade.initialStopLoss -> {
+                        newStatus = LiveTradeStatus.STOP_LOSS_HIT
+                        exitPrice = livePrice
+                        closedAt = nowEpochMs
+                        statusReason = "Stop Loss hit at ${fmt2(livePrice)} (SL ${fmt2(trade.initialStopLoss)})."
+                        alertTitle = "STOP LOSS HIT: ${trade.displayName}"
+                        alertMsg = statusReason
+                        alertSeverity = FactorImpact.NEGATIVE
+                    }
+                    livePrice >= trade.trailingStopLoss && trade.trailingStopLoss < trade.initialStopLoss -> {
+                        newStatus = LiveTradeStatus.TRAILING_SL_HIT
+                        exitPrice = livePrice
+                        closedAt = nowEpochMs
+                        statusReason = "Trailing Stop Loss triggered at ${fmt2(livePrice)}."
+                        alertTitle = "TRAILING SL EXIT: ${trade.displayName}"
+                        alertMsg = statusReason
+                        alertSeverity = FactorImpact.NEUTRAL
+                    }
+                    livePrice <= trade.target3 -> {
+                        newStatus = LiveTradeStatus.TARGET_3_HIT
+                        exitPrice = livePrice
+                        closedAt = nowEpochMs
+                        newTrailingSl = minOf(newTrailingSl, trade.target2)
+                        statusReason = "Target 3 (${fmt2(trade.target3)}) achieved at ${fmt2(livePrice)}!"
+                        alertTitle = "TARGET 3 REACHED: ${trade.displayName}"
+                        alertMsg = statusReason
+                        alertSeverity = FactorImpact.POSITIVE
+                    }
+                    livePrice <= trade.target2 && trade.status != LiveTradeStatus.TARGET_2_HIT -> {
+                        newStatus = LiveTradeStatus.TARGET_2_HIT
+                        newTrailingSl = minOf(newTrailingSl, trade.target1)
+                        statusReason = "Target 2 reached — Trailing SL lowered to Target 1 (${fmt2(newTrailingSl)})."
+                        alertTitle = "TARGET 2 REACHED: ${trade.displayName}"
+                        alertMsg = statusReason
+                        alertSeverity = FactorImpact.POSITIVE
+                    }
+                    livePrice <= trade.target1 && trade.status == LiveTradeStatus.ACTIVE -> {
+                        newStatus = LiveTradeStatus.TARGET_1_HIT
+                        newTrailingSl = minOf(newTrailingSl, trade.entryPrice)
+                        statusReason = "Target 1 reached — Trailing SL moved to breakeven (${fmt2(newTrailingSl)})."
+                        alertTitle = "TARGET 1 REACHED: ${trade.displayName}"
+                        alertMsg = statusReason
+                        alertSeverity = FactorImpact.POSITIVE
+                    }
                 }
             }
         }
@@ -1190,8 +1199,9 @@ object AdvancedTradingEngine {
             }
         }
 
-        if (alertMsg == null && derivatives?.pcr != null) {
-            val pcr = derivatives.pcr
+        val validDerivatives = validatedLiveDerivatives(derivatives, nowEpochMs)
+        if (alertMsg == null && validDerivatives?.pcr != null) {
+            val pcr = validDerivatives.pcr
             if (isBull && pcr < 0.78) {
                 strengthDelta -= 12
                 alertTitle = "OI / PCR SHIFT: ${trade.displayName}"
@@ -1419,6 +1429,20 @@ object AdvancedTradingEngine {
             dataStatus = status,
             source = source
         )
+    }
+
+    private fun validatedLiveDerivatives(
+        derivatives: DerivativesChainSnapshot?,
+        nowEpochMs: Long
+    ): DerivativesChainSnapshot? {
+        if (derivatives == null) return null
+        return if (
+            MarketSessionEngine.validateIntradayData(
+                dataStatus = derivatives.dataStatus,
+                dataTimestampEpochMs = derivatives.lastUpdatedEpochMs,
+                nowEpochMs = nowEpochMs
+            ).isValid
+        ) derivatives else null
     }
 
     private fun fmt0(v: Double) = String.format(Locale.US, "%,.0f", v)

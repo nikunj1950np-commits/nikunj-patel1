@@ -225,8 +225,9 @@ object IntradaySuiteEngine {
             bias = srBias, passed = srBias != FactorImpact.NEUTRAL
         )
 
-        // 8. Options OI / PCR
-        val pcr = derivatives?.pcr
+        // 8. Options OI / PCR (strictly fresh LIVE intraday derivatives only)
+        val validDerivatives = validatedLiveDerivatives(derivatives, nowEpochMs)
+        val pcr = validDerivatives?.pcr
         val oiBias = when {
             pcr == null -> FactorImpact.NEUTRAL
             pcr >= 1.05 -> FactorImpact.POSITIVE
@@ -673,15 +674,80 @@ object IntradaySuiteEngine {
     // MODULE 16: Economic Calendar & News Impact AI (India & US Official Events)
     // =========================================================================
 
+    const val NEWS_LIVE_MAX_AGE_MS = 60L * 60L * 1000L
+    const val NEWS_DELAYED_MAX_AGE_MS = 24L * 60L * 60L * 1000L
+    const val NEWS_EOD_MAX_AGE_MS = 96L * 60L * 60L * 1000L
+
+    fun classifyNewsStatus(
+        rawStatus: DataStatus,
+        publishedEpochMs: Long,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): DataStatus {
+        if (rawStatus == DataStatus.UNAVAILABLE || rawStatus == DataStatus.HISTORICAL || rawStatus == DataStatus.DEMO) {
+            return rawStatus
+        }
+        if (publishedEpochMs <= 0L || publishedEpochMs > nowEpochMs) {
+            return DataStatus.UNAVAILABLE
+        }
+        val ageMs = nowEpochMs - publishedEpochMs
+        val ageStatus = when {
+            ageMs <= NEWS_LIVE_MAX_AGE_MS -> DataStatus.LIVE
+            ageMs <= NEWS_DELAYED_MAX_AGE_MS -> DataStatus.DELAYED
+            ageMs <= NEWS_EOD_MAX_AGE_MS -> DataStatus.EOD
+            else -> DataStatus.STALE
+        }
+        return when {
+            rawStatus == DataStatus.STALE -> DataStatus.STALE
+            rawStatus == DataStatus.EOD && ageStatus != DataStatus.STALE -> DataStatus.EOD
+            rawStatus == DataStatus.DELAYED && (ageStatus == DataStatus.LIVE || ageStatus == DataStatus.DELAYED) -> DataStatus.DELAYED
+            rawStatus == DataStatus.REST_SNAPSHOT && ageStatus == DataStatus.LIVE -> DataStatus.REST_SNAPSHOT
+            else -> ageStatus
+        }
+    }
+
     fun buildEconomicCalendar(
         officialNews: List<OfficialNewsItem>,
-        macroQuotes: List<MacroQuote>
+        macroQuotes: List<MacroQuote>,
+        nowEpochMs: Long = System.currentTimeMillis()
     ): List<EconomicCalendarEvent> {
         fun matchNews(vararg keywords: String, dim: TrackingDimension? = null): OfficialNewsItem? {
-            return officialNews.firstOrNull { item ->
+            val matches = officialNews.filter { item ->
                 val hay = "${item.title} ${item.summary}".lowercase(Locale.US)
                 (dim != null && item.dimension == dim) || keywords.any { hay.contains(it) }
             }
+            return matches.firstOrNull { it.publishedEpochMs in 1L..nowEpochMs } ?: matches.firstOrNull()
+        }
+
+        fun resolveEventFreshness(
+            item: OfficialNewsItem?,
+            fallbackSchedule: String,
+            liveLabel: String,
+            recentLabel: String,
+            priorLabel: String,
+            staleLabel: String,
+            snapshotLabel: String,
+            unmatchedLabel: String
+        ): Triple<DataStatus, String, String> {
+            if (item == null) {
+                return Triple(DataStatus.UNAVAILABLE, fallbackSchedule, unmatchedLabel)
+            }
+            val status = classifyNewsStatus(item.dataStatus, item.publishedEpochMs, nowEpochMs)
+            val displayTime = if (item.publishedEpochMs in 1L..nowEpochMs) {
+                item.publishedTimeDisplay
+                    .takeIf { it.isNotBlank() && !it.equals("Date unavailable", ignoreCase = true) }
+                    ?: fallbackSchedule
+            } else {
+                "Timestamp unavailable"
+            }
+            val actualLabel = when (status) {
+                DataStatus.LIVE -> liveLabel
+                DataStatus.REST_SNAPSHOT -> snapshotLabel
+                DataStatus.DELAYED -> recentLabel
+                DataStatus.EOD, DataStatus.HISTORICAL -> priorLabel
+                DataStatus.STALE -> staleLabel
+                DataStatus.UNAVAILABLE, DataStatus.DEMO -> "UNVERIFIED TIMESTAMP"
+            }
+            return Triple(status, displayTime, actualLabel)
         }
 
         val rbiNews = matchNews("rbi", "repo", "mpc", "monetary policy", dim = TrackingDimension.RBI_POLICY)
@@ -696,122 +762,197 @@ object IntradaySuiteEngine {
         val usdinr = macroQuotes.firstOrNull { it.id == "USDINR" }
         val crude = macroQuotes.firstOrNull { it.id == "BRENT" }
 
+        val (rbiStatus, rbiTime, rbiActual) = resolveEventFreshness(
+            item = rbiNews,
+            fallbackSchedule = "Bi-Monthly Schedule • 10:00 AM IST",
+            liveLabel = "LIVE UPDATE",
+            recentLabel = "RECENT UPDATE",
+            priorLabel = "PRIOR RELEASE",
+            staleLabel = "STALE UPDATE",
+            snapshotLabel = "SNAPSHOT UPDATE",
+            unmatchedLabel = "Awaiting Next Release"
+        )
+        val (fedStatus, fedTime, fedActual) = resolveEventFreshness(
+            item = fedNews,
+            fallbackSchedule = "FOMC Schedule • 11:30 PM IST",
+            liveLabel = "LIVE UPDATE",
+            recentLabel = "RECENT UPDATE",
+            priorLabel = "PRIOR RELEASE",
+            staleLabel = "STALE UPDATE",
+            snapshotLabel = "SNAPSHOT UPDATE",
+            unmatchedLabel = "Awaiting Next Release"
+        )
+        val (cpiStatus, cpiTime, cpiActual) = resolveEventFreshness(
+            item = cpiNews,
+            fallbackSchedule = "Monthly 12th–15th • 5:30 PM / 6:00 PM IST",
+            liveLabel = "LIVE UPDATE",
+            recentLabel = "RECENT UPDATE",
+            priorLabel = "PRIOR RELEASE",
+            staleLabel = "STALE UPDATE",
+            snapshotLabel = "SNAPSHOT UPDATE",
+            unmatchedLabel = "Awaiting Official Release"
+        )
+        val (gdpStatus, gdpTime, gdpActual) = resolveEventFreshness(
+            item = gdpNews,
+            fallbackSchedule = "Quarterly • 4:00 PM IST",
+            liveLabel = "LIVE UPDATE",
+            recentLabel = "RECENT UPDATE",
+            priorLabel = "PRIOR RELEASE",
+            staleLabel = "STALE UPDATE",
+            snapshotLabel = "SNAPSHOT UPDATE",
+            unmatchedLabel = "Awaiting Next Release"
+        )
+        val (jobsStatus, jobsTime, jobsActual) = resolveEventFreshness(
+            item = jobsNews,
+            fallbackSchedule = "1st Friday Monthly • 6:00 PM IST",
+            liveLabel = "LIVE UPDATE",
+            recentLabel = "RECENT UPDATE",
+            priorLabel = "PRIOR RELEASE",
+            staleLabel = "STALE UPDATE",
+            snapshotLabel = "SNAPSHOT UPDATE",
+            unmatchedLabel = "Awaiting Next Release"
+        )
+        val (govtStatus, govtTime, govtActual) = resolveEventFreshness(
+            item = govtNews,
+            fallbackSchedule = "Continuous Official Press Feed",
+            liveLabel = "LIVE RELEASE",
+            recentLabel = "RECENT RELEASE",
+            priorLabel = "PRIOR RELEASE",
+            staleLabel = "STALE RELEASE",
+            snapshotLabel = "SNAPSHOT RELEASE",
+            unmatchedLabel = "Monitoring Feeds"
+        )
+        val (corpStatus, corpTime, corpActual) = resolveEventFreshness(
+            item = corpNews,
+            fallbackSchedule = "Quarterly Earnings Window (IST)",
+            liveLabel = "LIVE FILING",
+            recentLabel = "RECENT FILING",
+            priorLabel = "PRIOR FILING",
+            staleLabel = "STALE FILING",
+            snapshotLabel = "SNAPSHOT FILING",
+            unmatchedLabel = "Monitoring SEBI/Exchange"
+        )
+
         return listOf(
             EconomicCalendarEvent(
                 id = "rbi_mpc",
                 title = "RBI Monetary Policy (Repo Rate & Liquidity Stance)",
                 country = NewsCountry.INDIA,
                 category = "RBI Policy",
-                dateTimeIst = rbiNews?.publishedTimeDisplay ?: "Bi-Monthly Schedule • 10:00 AM IST",
+                dateTimeIst = rbiTime,
                 previousValue = "Official RBI Release",
                 forecastValue = "Check RBI Press Calendar",
-                actualValue = rbiNews?.let { "LIVE UPDATE" } ?: "Awaiting Next Release",
+                actualValue = rbiActual,
                 impactLevel = EconomicImpactLevel.HIGH,
-                aiInterpretation = rbiNews?.let {
-                    "Latest RBI headline (${it.quickSentiment.labelEn}): directly drives Bank Nifty, PSU Banks, NBFCs & Realty."
-                } ?: "Repo rate & CRR guidance are primary catalysts for Bank Nifty, Financial Services, and Auto credit demand.",
+                aiInterpretation = if (rbiNews != null && rbiStatus != DataStatus.UNAVAILABLE) {
+                    "Latest RBI headline (${rbiNews.quickSentiment.labelEn}): directly drives Bank Nifty, PSU Banks, NBFCs & Realty."
+                } else {
+                    "Repo rate & CRR guidance are primary catalysts for Bank Nifty, Financial Services, and Auto credit demand."
+                },
                 linkedHeadline = rbiNews?.title,
                 sourceName = rbiNews?.sourceName ?: "Reserve Bank of India (RBI)",
                 sourceUrl = rbiNews?.sourceUrl ?: "https://www.rbi.org.in/",
-                dataStatus = if (rbiNews != null) DataStatus.LIVE else DataStatus.EOD
+                dataStatus = rbiStatus
             ),
             EconomicCalendarEvent(
                 id = "us_fomc",
                 title = "US Federal Reserve (FOMC Rate Decision & Statement)",
                 country = NewsCountry.USA,
                 category = "Federal Reserve",
-                dateTimeIst = fedNews?.publishedTimeDisplay ?: "FOMC Schedule • 11:30 PM IST",
+                dateTimeIst = fedTime,
                 previousValue = dxy?.price?.let { "DXY ${fmt2(it)}" } ?: "Official Fed Release",
                 forecastValue = "Check Federal Reserve Calendar",
-                actualValue = fedNews?.let { "LIVE UPDATE" } ?: "Awaiting Next Release",
+                actualValue = fedActual,
                 impactLevel = EconomicImpactLevel.HIGH,
-                aiInterpretation = fedNews?.let {
-                    "Latest Fed release (${it.quickSentiment.labelEn}): impacts US yields, USD/INR, FII flows & Nifty IT opening gap."
-                } ?: "Hawkish Fed lifts DXY & pressures FII inflows; dovish Fed boosts Nasdaq, Nifty IT & emerging-market risk appetite.",
+                aiInterpretation = if (fedNews != null && fedStatus != DataStatus.UNAVAILABLE) {
+                    "Latest Fed release (${fedNews.quickSentiment.labelEn}): impacts US yields, USD/INR, FII flows & Nifty IT opening gap."
+                } else {
+                    "Hawkish Fed lifts DXY & pressures FII inflows; dovish Fed boosts Nasdaq, Nifty IT & emerging-market risk appetite."
+                },
                 linkedHeadline = fedNews?.title,
                 sourceName = fedNews?.sourceName ?: "Federal Reserve (US)",
                 sourceUrl = fedNews?.sourceUrl ?: "https://www.federalreserve.gov/",
-                dataStatus = if (fedNews != null) DataStatus.LIVE else DataStatus.EOD
+                dataStatus = fedStatus
             ),
             EconomicCalendarEvent(
                 id = "india_us_cpi",
                 title = "India & US CPI / Inflation Print",
                 country = NewsCountry.GLOBAL,
                 category = "CPI / Inflation",
-                dateTimeIst = cpiNews?.publishedTimeDisplay ?: "Monthly 12th–15th • 5:30 PM / 6:00 PM IST",
+                dateTimeIst = cpiTime,
                 previousValue = crude?.price?.let { "Brent $${fmt2(it)}" } ?: "MoSPI / BLS Official",
                 forecastValue = "Official Consensus Only",
-                actualValue = cpiNews?.let { "LIVE UPDATE" } ?: "Awaiting Official Release",
+                actualValue = cpiActual,
                 impactLevel = EconomicImpactLevel.HIGH,
                 aiInterpretation = "Cooler CPI supports RBI/Fed rate-cut expectations (bullish Banks, Auto, IT). Hotter CPI raises yields and pressures multiples.",
                 linkedHeadline = cpiNews?.title,
                 sourceName = cpiNews?.sourceName ?: "PIB / MoSPI / US BLS",
                 sourceUrl = cpiNews?.sourceUrl ?: "https://pib.gov.in/",
-                dataStatus = if (cpiNews != null) DataStatus.LIVE else DataStatus.EOD
+                dataStatus = cpiStatus
             ),
             EconomicCalendarEvent(
                 id = "india_gdp",
                 title = "India GDP Growth & Core Output Data",
                 country = NewsCountry.INDIA,
                 category = "GDP",
-                dateTimeIst = gdpNews?.publishedTimeDisplay ?: "Quarterly • 4:00 PM IST",
+                dateTimeIst = gdpTime,
                 previousValue = "MoSPI Official Archive",
                 forecastValue = "Awaiting Official Estimate",
-                actualValue = gdpNews?.let { "LIVE UPDATE" } ?: "Awaiting Next Release",
+                actualValue = gdpActual,
                 impactLevel = EconomicImpactLevel.HIGH,
                 aiInterpretation = "Stronger real GDP expansion lifts Capital Goods, Infrastructure, Banking credit growth, and domestic institutional confidence.",
                 linkedHeadline = gdpNews?.title,
                 sourceName = gdpNews?.sourceName ?: "PIB / MoSPI India",
                 sourceUrl = gdpNews?.sourceUrl ?: "https://pib.gov.in/",
-                dataStatus = if (gdpNews != null) DataStatus.LIVE else DataStatus.EOD
+                dataStatus = gdpStatus
             ),
             EconomicCalendarEvent(
                 id = "us_jobs",
                 title = "US Non-Farm Payrolls & Employment Report",
                 country = NewsCountry.USA,
                 category = "Employment",
-                dateTimeIst = jobsNews?.publishedTimeDisplay ?: "1st Friday Monthly • 6:00 PM IST",
+                dateTimeIst = jobsTime,
                 previousValue = usdinr?.price?.let { "USD/INR ₹${fmt2(it)}" } ?: "US BLS Official",
                 forecastValue = "Check BLS Release Schedule",
-                actualValue = jobsNews?.let { "LIVE UPDATE" } ?: "Awaiting Next Release",
+                actualValue = jobsActual,
                 impactLevel = EconomicImpactLevel.MEDIUM,
                 aiInterpretation = "Resilient US labor data with cooling wages supports soft-landing rallies in Nasdaq & Nifty IT exports.",
                 linkedHeadline = jobsNews?.title,
                 sourceName = jobsNews?.sourceName ?: "US Labor / Fed Feed",
                 sourceUrl = jobsNews?.sourceUrl ?: "https://www.bls.gov/",
-                dataStatus = if (jobsNews != null) DataStatus.LIVE else DataStatus.EOD
+                dataStatus = jobsStatus
             ),
             EconomicCalendarEvent(
                 id = "govt_policy",
                 title = "India & US Government Policy, Budget & Trade Announcements",
                 country = NewsCountry.GLOBAL,
                 category = "Government Policy",
-                dateTimeIst = govtNews?.publishedTimeDisplay ?: "Continuous Official Press Feed",
+                dateTimeIst = govtTime,
                 previousValue = "PIB & White House",
                 forecastValue = "Event-Driven",
-                actualValue = govtNews?.let { "LIVE RELEASE" } ?: "Monitoring Feeds",
+                actualValue = govtActual,
                 impactLevel = EconomicImpactLevel.MEDIUM,
                 aiInterpretation = "Capex, Defence, PLI, and US tariff updates move Defence, Infra, Metals, Pharma, and IT exporters sharply.",
                 linkedHeadline = govtNews?.title,
                 sourceName = govtNews?.sourceName ?: "PIB / White House",
                 sourceUrl = govtNews?.sourceUrl ?: "https://pib.gov.in/",
-                dataStatus = if (govtNews != null) DataStatus.LIVE else DataStatus.EOD
+                dataStatus = govtStatus
             ),
             EconomicCalendarEvent(
                 id = "corp_earnings",
                 title = "NSE / BSE Corporate Earnings & SEBI Regulatory Filings",
                 country = NewsCountry.INDIA,
                 category = "Corporate Earnings",
-                dateTimeIst = corpNews?.publishedTimeDisplay ?: "Quarterly Earnings Window (IST)",
+                dateTimeIst = corpTime,
                 previousValue = "Exchange Filings",
                 forecastValue = "Verify Official NSE/BSE Filing",
-                actualValue = corpNews?.let { "LIVE FILING" } ?: "Monitoring SEBI/Exchange",
+                actualValue = corpActual,
                 impactLevel = EconomicImpactLevel.MEDIUM,
                 aiInterpretation = "Index-heavyweight earnings (HDFC Bank, Reliance, TCS, Infosys, ICICI Bank) dictate Nifty 50 & Bank Nifty leadership.",
                 linkedHeadline = corpNews?.title,
                 sourceName = corpNews?.sourceName ?: "SEBI / NSE Corporate",
                 sourceUrl = corpNews?.sourceUrl ?: "https://www.sebi.gov.in/",
-                dataStatus = if (corpNews != null) DataStatus.LIVE else DataStatus.EOD
+                dataStatus = corpStatus
             )
         )
     }
@@ -1040,10 +1181,12 @@ object IntradaySuiteEngine {
                     } else null
 
                 SmartAlertRuleType.UNUSUAL_OI -> {
-                    val oiList = when {
-                        alert.instrument.contains("BANK", ignoreCase = true) -> bankNiftyDerivatives?.unusualOiAlerts.orEmpty()
-                        else -> niftyDerivatives?.unusualOiAlerts.orEmpty()
+                    val targetDeriv = if (alert.instrument.contains("BANK", ignoreCase = true)) {
+                        validatedLiveDerivatives(bankNiftyDerivatives, nowEpochMs)
+                    } else {
+                        validatedLiveDerivatives(niftyDerivatives, nowEpochMs)
                     }
+                    val oiList = targetDeriv?.unusualOiAlerts.orEmpty()
                     oiList.firstOrNull()?.let { oi ->
                         "Unusual ${oi.indexName} ${fmt0(oi.strikePrice)} ${oi.side} OI spike (${oi.buildup.labelEn}): ${oi.explanation}"
                     }
@@ -1149,8 +1292,9 @@ object IntradaySuiteEngine {
             fiiDiiFlow?.fiiNetCrore == null && fiiDiiFlow?.diiNetCrore == null -> "DATA NOT AVAILABLE (NSE EOD)"
             else -> "FII ₹${fmtSigned(fiiDiiFlow.fiiNetCrore ?: 0.0)} Cr | DII ₹${fmtSigned(fiiDiiFlow.diiNetCrore ?: 0.0)} Cr (${fiiDiiFlow.dataStatus.labelEn})"
         }
-        val pcrText = if (niftyDerivatives?.pcr != null) {
-            "Nifty PCR ${fmt2(niftyDerivatives.pcr)} | Max Pain ${niftyDerivatives.maxPainStrike?.let { fmt0(it) } ?: "—"}"
+        val validNiftyDeriv = validatedLiveDerivatives(niftyDerivatives, nowEpochMs)
+        val pcrText = if (validNiftyDeriv?.pcr != null) {
+            "Nifty PCR ${fmt2(validNiftyDeriv.pcr)} | Max Pain ${validNiftyDeriv.maxPainStrike?.let { fmt0(it) } ?: "—"}"
         } else {
             "Options OI/PCR: DATA NOT AVAILABLE"
         }
@@ -1182,6 +1326,20 @@ object IntradaySuiteEngine {
             upcomingEvents = economicEvents.take(4),
             generatedAtIst = sdf.format(Date(nowEpochMs))
         )
+    }
+
+    private fun validatedLiveDerivatives(
+        derivatives: DerivativesChainSnapshot?,
+        nowEpochMs: Long
+    ): DerivativesChainSnapshot? {
+        if (derivatives == null) return null
+        return if (
+            MarketSessionEngine.validateIntradayData(
+                dataStatus = derivatives.dataStatus,
+                dataTimestampEpochMs = derivatives.lastUpdatedEpochMs,
+                nowEpochMs = nowEpochMs
+            ).isValid
+        ) derivatives else null
     }
 
     private fun fmt0(v: Double) = String.format(Locale.US, "%,.0f", v)

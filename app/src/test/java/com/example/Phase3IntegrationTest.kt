@@ -136,7 +136,7 @@ class Phase3IntegrationTest {
         val res = state.optionsIntelligenceSummary!!
         assertEquals("NIFTY 50", res.symbol)
         assertEquals(OptionActionRecommendation.BUY_CE, res.recommendation)
-        assertTrue("PCR must be > 1.0 for bullish chain", res.pcr > 1.0)
+        assertTrue("PCR must be > 1.0 for bullish chain", res.pcr != null && res.pcr > 1.0)
         assertTrue("Confidence score must be >= 50", res.confidenceScore >= 50)
         assertTrue("Support zone must be populated", res.supportZone.isNotBlank())
         assertTrue("Resistance zone must be populated", res.resistanceZone.isNotBlank())

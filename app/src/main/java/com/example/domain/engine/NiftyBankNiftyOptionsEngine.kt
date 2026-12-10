@@ -135,9 +135,11 @@ object NiftyBankNiftyOptionsEngine {
         }
 
         val marketOpen = MarketSessionEngine.evaluateSession(nowEpochMs).isIndianExchangeOpen
-        val chainAgeMs = (nowEpochMs - chainResult.fetchedAtMs).coerceAtLeast(0L)
-        val isChainFresh = marketOpen && chainAgeMs <= MAX_CHAIN_FRESHNESS_MS
-        val isSpotLive = spotDataStatus == DataStatus.LIVE
+        val hasValidChainTs = chainResult.fetchedAtMs > 0L
+        val chainAgeMs = if (hasValidChainTs) (nowEpochMs - chainResult.fetchedAtMs).coerceAtLeast(0L) else Long.MAX_VALUE
+        val isChainFresh = marketOpen && hasValidChainTs && chainAgeMs <= MAX_CHAIN_FRESHNESS_MS
+        val hasValidSpotPrice = spotPrice != null && spotPrice > 0.0
+        val isSpotLive = spotDataStatus == DataStatus.LIVE && hasValidSpotPrice
         val effectiveDataStatus = when {
             !marketOpen -> DataStatus.EOD
             !isChainFresh -> DataStatus.DELAYED
@@ -211,7 +213,7 @@ object NiftyBankNiftyOptionsEngine {
         }
         val candleVolumePresent = primaryCand?.volume != null && (primaryCand.volume ?: 0L) > 0L
 
-        val isScoreDataLive = marketOpen && isSpotLive && isChainFresh && effectiveDataStatus == DataStatus.LIVE
+        val isScoreEligible = marketOpen && isSpotLive && isChainFresh && effectiveDataStatus == DataStatus.REST_SNAPSHOT
         val tradeScore = TradeQualityScoreEngine.calculateTradeQualityScore(
             isCeDirection = !isBearishDir,
             primaryTrend15m = trend15mEval.trend,
@@ -223,18 +225,23 @@ object NiftyBankNiftyOptionsEngine {
             isVolumeAboveAvg = false,
             isAtSupportOrResistance = maxPain != null && spotPrice != null,
             isConfirmedClose = has3mClosed,
-            isDataFresh = isScoreDataLive,
-            dataStatus = if (isScoreDataLive) DataStatus.LIVE else effectiveDataStatus
+            isDataFresh = isScoreEligible,
+            dataStatus = effectiveDataStatus,
+            allowFreshCompositeSnapshot = true
         )
 
         val blockingReasons = mutableListOf<String>()
         if (!marketOpen) {
             blockingReasons += "Exchange session is CLOSED — actionable live option buys are disabled."
         }
-        if (!isSpotLive) {
+        if (!hasValidSpotPrice) {
+            blockingReasons += "Underlying spot price is unavailable (requires valid positive spot LTP)."
+        } else if (!isSpotLive) {
             blockingReasons += "Spot WebSocket feed is $spotDataStatus (requires LIVE spot ticks for entry triggers)."
         }
-        if (!isChainFresh) {
+        if (!hasValidChainTs) {
+            blockingReasons += "Upstox option chain snapshot timestamp is missing."
+        } else if (!isChainFresh) {
             blockingReasons += "Upstox option chain snapshot is older than 120s (${chainAgeMs / 1000}s old)."
         }
         if (directionAssessment.direction == OptionMarketDirection.SIDEWAYS_RANGE_BOUND ||

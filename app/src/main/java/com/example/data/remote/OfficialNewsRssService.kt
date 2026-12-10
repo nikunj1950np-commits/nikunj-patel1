@@ -195,6 +195,7 @@ class OfficialNewsRssService(
                             val cleanTitle = stripHtml(title).trim()
                             val cleanLink = link.trim()
                             if (cleanTitle.isNotBlank() && cleanLink.startsWith("http")) {
+                                val rawNowMs = System.currentTimeMillis()
                                 val epochMs = parseDateEpoch(pubDate)
                                 val eventDate = formatDateOnly(epochMs)
                                 val displayTime = formatDisplayTime(epochMs)
@@ -209,6 +210,11 @@ class OfficialNewsRssService(
                                 }
                                 val quickSentiment = inferQuickSentiment(combined)
                                 val country = inferCountry(combined, spec.country)
+                                val itemStatus = com.example.domain.engine.IntradaySuiteEngine.classifyNewsStatus(
+                                    rawStatus = DataStatus.LIVE,
+                                    publishedEpochMs = epochMs,
+                                    nowEpochMs = rawNowMs
+                                )
                                 items.add(
                                     OfficialNewsItem(
                                         id = "${spec.name.hashCode()}_${cleanTitle.hashCode()}",
@@ -222,7 +228,7 @@ class OfficialNewsRssService(
                                         publishedTimeDisplay = displayTime,
                                         publishedEpochMs = epochMs,
                                         eventDate = eventDate,
-                                        dataStatus = DataStatus.LIVE,
+                                        dataStatus = itemStatus,
                                         quickSentiment = quickSentiment
                                     )
                                 )
@@ -259,13 +265,15 @@ class OfficialNewsRssService(
             .trim()
     }
 
-    private fun parseDateEpoch(raw: String): Long {
-        if (raw.isBlank()) return System.currentTimeMillis()
+    internal fun parseDateEpoch(raw: String): Long {
+        if (raw.isBlank()) return 0L
         val formats = listOf(
             "EEE, dd MMM yyyy HH:mm:ss Z",
             "EEE, dd MMM yyyy HH:mm:ss zzz",
             "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
             "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
             "dd MMM yyyy HH:mm:ss Z",
             "yyyy-MM-dd HH:mm:ss"
         )
@@ -274,19 +282,21 @@ class OfficialNewsRssService(
                 val sdf = SimpleDateFormat(fmt, Locale.US)
                 sdf.timeZone = TimeZone.getTimeZone("UTC")
                 val parsed = sdf.parse(raw.trim())
-                if (parsed != null) return parsed.time
+                if (parsed != null && parsed.time > 0L) return parsed.time
             } catch (_: Exception) {
             }
         }
-        return System.currentTimeMillis()
+        return 0L
     }
 
-    private fun formatDateOnly(epochMs: Long): String {
+    internal fun formatDateOnly(epochMs: Long): String {
+        if (epochMs <= 0L) return ""
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         return sdf.format(Date(epochMs))
     }
 
-    private fun formatDisplayTime(epochMs: Long): String {
+    internal fun formatDisplayTime(epochMs: Long): String {
+        if (epochMs <= 0L) return "Date unavailable"
         val sdf = SimpleDateFormat("dd MMM, hh:mm a", Locale.US)
         return sdf.format(Date(epochMs))
     }

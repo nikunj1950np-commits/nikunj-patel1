@@ -350,23 +350,40 @@ class UpstoxCandleAggregator(
         synchronized(lock) {
             val seriesKey = instrumentKey to timeframeMinutes
             val list = completedBySeries.getOrPut(seriesKey) { mutableListOf() }
-            val existingStarts = list.map { it.bucketStartEpochMs }.toHashSet()
             val formingStart = formingBySeries[seriesKey]?.bucketStartMs
 
+            val existingIndexMap = HashMap<Long, Int>()
+            list.forEachIndexed { idx, existing ->
+                existingIndexMap[existing.bucketStartEpochMs] = idx
+            }
+
             for (c in candles) {
-                if (c.instrumentKey == instrumentKey &&
-                    c.timeframeMinutes == timeframeMinutes &&
-                    c.isClosed &&
-                    c.origin == CandleOrigin.OFFICIAL_EXCHANGE_OHLC &&
-                    c.bucketStartEpochMs != formingStart &&
-                    existingStarts.add(c.bucketStartEpochMs)
+                if (c.instrumentKey != instrumentKey ||
+                    c.timeframeMinutes != timeframeMinutes ||
+                    !c.isClosed ||
+                    c.origin != CandleOrigin.OFFICIAL_EXCHANGE_OHLC ||
+                    c.bucketStartEpochMs == formingStart
                 ) {
+                    continue
+                }
+
+                val existingIdx = existingIndexMap[c.bucketStartEpochMs]
+                if (existingIdx != null) {
+                    val existing = list[existingIdx]
+                    if (existing.origin == CandleOrigin.LOCALLY_AGGREGATED_UPSTOX_TICKS && existing.isIncomplete) {
+                        list[existingIdx] = c
+                    }
+                } else {
                     list.add(c)
+                    existingIndexMap[c.bucketStartEpochMs] = list.lastIndex
                 }
             }
+
             list.sortBy { it.bucketStartEpochMs }
             while (list.size > maxCandlesRetained) {
                 list.removeAt(0)
+                existingIndexMap.clear()
+                list.forEachIndexed { idx, item -> existingIndexMap[item.bucketStartEpochMs] = idx }
             }
             publishSnapshotsLocked(nowEpochMs)
         }

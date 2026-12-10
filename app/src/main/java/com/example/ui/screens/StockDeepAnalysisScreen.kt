@@ -55,6 +55,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.engine.MarketSessionEngine
+import com.example.domain.engine.TradeQualityClassification
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.ChartIndicatorConfig
 import com.example.domain.model.ChartPriceLevel
@@ -777,7 +778,11 @@ private fun StockRecommendationCard(
                     Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text(
-                                text = "Trade Quality Score: ${tq.totalScore}/100 (Equity Cap 80)",
+                                text = if (tq.isEquity) {
+                                    "Trade Quality Score: ${tq.totalScore}/100 (Equity maximum: 80)"
+                                } else {
+                                    "Trade Quality Score: ${tq.totalScore}/100"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = TelemetryCyan,
                                 fontWeight = FontWeight.Bold
@@ -785,16 +790,21 @@ private fun StockRecommendationCard(
                             Text(
                                 text = tq.classification.labelEn,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = when {
-                                    tq.totalScore >= 80 -> BullishEmerald
-                                    tq.totalScore >= 65 -> SaffronAmber
-                                    else -> NeutralSlate
+                                color = when (tq.classification) {
+                                    TradeQualityClassification.STRONG_SETUP -> BullishEmerald
+                                    TradeQualityClassification.MODERATE_SETUP -> SaffronAmber
+                                    TradeQualityClassification.AVOID_WAIT -> NeutralSlate
                                 },
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                        val oiLabel = if (tq.isEquity) {
+                            "OI/PCR 0/20 (NOT AVAILABLE)"
+                        } else {
+                            "OI/PCR ${tq.oiPcrScore}/20"
+                        }
                         Text(
-                            text = "EMA ${tq.emaTrendScore}/20 • VWAP ${tq.vwapScore}/15 • Vol ${tq.volumeScore}/15 • S/R ${tq.supportResistanceScore}/15 • Candle ${tq.candleConfirmationScore}/15 • OI/PCR 0/20 (NOT AVAILABLE)",
+                            text = "EMA ${tq.emaTrendScore}/20 • VWAP ${tq.vwapScore}/15 • Vol ${tq.volumeScore}/15 • S/R ${tq.supportResistanceScore}/15 • Candle ${tq.candleConfirmationScore}/15 • $oiLabel",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

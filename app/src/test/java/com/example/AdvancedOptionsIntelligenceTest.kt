@@ -2,12 +2,17 @@ package com.example
 
 import com.example.domain.engine.AdvancedOptionsIntelligenceEngine
 import com.example.domain.engine.OptionActionRecommendation
+import com.example.domain.model.DataStatus
 import com.example.domain.model.OptionBuildupType
 import com.example.domain.model.OptionChainStrikeRow
 import com.example.domain.model.StockTechnicals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 
 class AdvancedOptionsIntelligenceTest {
 
@@ -43,14 +48,35 @@ class AdvancedOptionsIntelligenceTest {
 
         val pcr = AdvancedOptionsIntelligenceEngine.calculatePcr(rows)
         // Total Put OI = 25000 + 30000 = 55000. Total Call OI = 10000 + 15000 = 25000. PCR = 55000 / 25000 = 2.2
-        assertEquals(2.2, pcr, 0.01)
+        assertEquals(2.2, pcr ?: 0.0, 0.01)
 
         val maxPain = AdvancedOptionsIntelligenceEngine.calculateMaxPain(rows)
         assertTrue("Max pain strike should be within valid range", maxPain == 24000.0 || maxPain == 24100.0)
     }
 
     @Test
+    fun testZeroOrMissingOiReturnsNullPcrAndMaxPain() {
+        val emptyRows = emptyList<OptionChainStrikeRow>()
+        assertNull(AdvancedOptionsIntelligenceEngine.calculatePcr(emptyRows))
+        assertNull(AdvancedOptionsIntelligenceEngine.calculateMaxPain(emptyRows))
+
+        val zeroCallOiRows = listOf(
+            OptionChainStrikeRow(
+                strikePrice = 24000.0,
+                ceLtp = 100.0, ceChange = 0.0, ceOi = 0L, ceChangeInOi = 0L, ceVolume = 0L, ceIv = 15.0, ceBuildup = OptionBuildupType.NEUTRAL,
+                peLtp = 50.0, peChange = 0.0, peOi = 10000L, peChangeInOi = 0L, peVolume = 1000L, peIv = 16.0, peBuildup = OptionBuildupType.NEUTRAL
+            )
+        )
+        assertNull(AdvancedOptionsIntelligenceEngine.calculatePcr(zeroCallOiRows))
+        assertNull(AdvancedOptionsIntelligenceEngine.calculateMaxPain(zeroCallOiRows))
+    }
+
+    @Test
     fun testCePeWaitDecisionConditions() {
+        val openMarketMs = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+        }.parse("2026-12-04 11:30:00")!!.time
+
         val rows = listOf(
             OptionChainStrikeRow(
                 strikePrice = 24000.0,
@@ -74,7 +100,10 @@ class AdvancedOptionsIntelligenceTest {
             spotPrice = 24050.0,
             rows = rows,
             technicals = bullTechnicals,
-            expiryDateStr = "2026-12-31"
+            expiryDateStr = "2026-12-31",
+            dataStatus = DataStatus.LIVE,
+            dataTimestampEpochMs = openMarketMs - 10_000L,
+            nowEpochMs = openMarketMs
         )
 
         assertEquals(OptionActionRecommendation.BUY_CE, summary.recommendation)

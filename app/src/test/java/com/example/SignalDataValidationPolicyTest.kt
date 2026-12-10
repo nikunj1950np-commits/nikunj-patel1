@@ -307,7 +307,7 @@ class SignalDataValidationPolicyTest {
     @Test
     fun `4_stock deep analysis enforces intraday LIVE policy and swing EOD-or-LIVE policy with explicit EOD SWING label`() {
         val now = liveSessionEpochIst()
-        val bars = buildBreakoutBars(now, 1000.0, direction = 1)
+        val bars = buildBreakoutBars(now - 300_000L, 1000.0, direction = 1)
         val last = bars.last()
         val prev = bars[bars.size - 2]
 

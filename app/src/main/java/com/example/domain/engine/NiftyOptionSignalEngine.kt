@@ -5,6 +5,7 @@ import com.example.data.remote.upstox.CandleOrigin
 import com.example.data.remote.upstox.CandleSeriesStatus
 import com.example.data.remote.upstox.UpstoxConnectionState
 import com.example.domain.model.DataStatus
+import com.example.domain.model.DerivativesChainSnapshot
 import com.example.domain.model.NiftyIndicatorBreakdown
 import com.example.domain.model.NiftySignalAction
 import com.example.domain.model.NiftySignalResult
@@ -47,9 +48,13 @@ object NiftyOptionSignalEngine {
         snapshot3m: AggregatedTimeframeSnapshot,
         lastTickTimestampMs: Long,
         nowEpochMs: Long = System.currentTimeMillis(),
-        previousSignal: NiftySignalResult? = null
+        previousSignal: NiftySignalResult? = null,
+        pcr: Double? = null,
+        isOiBullishOrBearish: Boolean? = null,
+        derivatives: DerivativesChainSnapshot? = null,
+        explicitCmpStatus: DataStatus? = null
     ): NiftySignalResult {
-        val cmpStatus = when (connectionState) {
+        val baseCmpStatus = when (connectionState) {
             UpstoxConnectionState.LIVE -> DataStatus.LIVE
             UpstoxConnectionState.STALE -> DataStatus.DELAYED
             UpstoxConnectionState.MARKET_CLOSED -> DataStatus.EOD
@@ -60,6 +65,7 @@ object NiftyOptionSignalEngine {
             UpstoxConnectionState.UNAUTHORIZED,
             UpstoxConnectionState.ERROR -> DataStatus.UNAVAILABLE
         }
+        val cmpStatus = explicitCmpStatus ?: baseCmpStatus
 
         val status15m = mapCandleSeriesToDataStatus(snapshot15m.status, connectionState)
         val status3m = mapCandleSeriesToDataStatus(snapshot3m.status, connectionState)
@@ -94,7 +100,10 @@ object NiftyOptionSignalEngine {
             hasIncomplete15mCandles = hasIncomplete15m,
             hasIncomplete3mCandles = hasIncomplete3m,
             isVolumeAvailable = volumeAvailable,
-            candleOriginLabel = CandleOrigin.LOCALLY_AGGREGATED_UPSTOX_TICKS.labelEn
+            candleOriginLabel = CandleOrigin.LOCALLY_AGGREGATED_UPSTOX_TICKS.labelEn,
+            pcr = pcr,
+            isOiBullishOrBearish = isOiBullishOrBearish,
+            derivatives = derivatives
         )
     }
 
@@ -136,7 +145,10 @@ object NiftyOptionSignalEngine {
         hasIncomplete15mCandles: Boolean = false,
         hasIncomplete3mCandles: Boolean = false,
         isVolumeAvailable: Boolean = true,
-        candleOriginLabel: String? = null
+        candleOriginLabel: String? = null,
+        pcr: Double? = null,
+        isOiBullishOrBearish: Boolean? = null,
+        derivatives: DerivativesChainSnapshot? = null
     ): NiftySignalResult {
         val confirmations = mutableListOf<String>()
         val invalidationReasons = mutableListOf<String>()
@@ -648,19 +660,28 @@ object NiftyOptionSignalEngine {
             isVolumeAvailable = isVolumeAvailable
         )
 
+        val (effectivePcr, effectiveOiAligned) = resolveOiPcrInputs(
+            explicitPcr = pcr,
+            explicitOiAligned = isOiBullishOrBearish,
+            derivatives = derivatives,
+            isCeDirection = targetDirectionIsCe,
+            nowEpochMs = nowEpochMs,
+            expectedIndexName = "NIFTY 50"
+        )
         val tradeQuality = TradeQualityScoreEngine.calculateTradeQualityScore(
             isCeDirection = targetDirectionIsCe,
             primaryTrend15m = primaryTrend15m,
             isEmaAligned = if (targetDirectionIsCe) is3mCeEma else is3mPeEma,
             isVwapAligned = if (targetDirectionIsCe) is3mCeVwap else is3mPeVwap,
-            pcr = null,
-            isOiBullishOrBearish = true,
+            pcr = effectivePcr,
+            isOiBullishOrBearish = effectiveOiAligned,
             isVolumeAvailable = isVolumeAvailable,
             isVolumeAboveAvg = isVolAboveAvg,
             isAtSupportOrResistance = marketStructureScore >= 5,
             isConfirmedClose = isConfirmedClose,
             isDataFresh = isLiveFreshData,
-            dataStatus = if (isLiveFreshData) DataStatus.LIVE else minNonLiveStatus(dataStatus, bars15mDataStatus, bars3mDataStatus)
+            dataStatus = if (isLiveFreshData) DataStatus.LIVE else minNonLiveStatus(dataStatus, bars15mDataStatus, bars3mDataStatus),
+            isEquity = false
         )
 
         return NiftySignalResult(
@@ -693,6 +714,77 @@ object NiftyOptionSignalEngine {
             candleOriginLabel = candleOriginLabel,
             tradeQualityScore = tradeQuality
         )
+    }
+
+    internal fun resolveOiPcrInputs(
+        explicitPcr: Double?,
+        explicitOiAligned: Boolean?,
+        derivatives: DerivativesChainSnapshot?,
+        isCeDirection: Boolean,
+        nowEpochMs: Long,
+        expectedIndexName: String? = "NIFTY 50",
+        explicitDataStatus: DataStatus? = null,
+        explicitTimestampEpochMs: Long? = null
+    ): Pair<Double?, Boolean> {
+        if (derivatives != null) {
+            if (!expectedIndexName.isNullOrBlank()) {
+                val normExpected = normalizeIndexTokenForDeriv(expectedIndexName)
+                val normActual = normalizeIndexTokenForDeriv(derivatives.indexName)
+                if (normActual.isEmpty() || normActual != normExpected) {
+                    return null to false
+                }
+            }
+            if (!MarketSessionEngine.validateIntradayData(
+                    dataStatus = derivatives.dataStatus,
+                    dataTimestampEpochMs = derivatives.lastUpdatedEpochMs,
+                    nowEpochMs = nowEpochMs
+                ).isValid
+            ) {
+                return null to false
+            }
+            val chainPcr = derivatives.pcr?.takeIf { it.isFinite() && it > 0.0 }
+                ?: explicitPcr?.takeIf { it.isFinite() && it > 0.0 }
+                ?: return null to false
+            val aligned = explicitOiAligned ?: if (isCeDirection) {
+                chainPcr >= 1.05 ||
+                    ((derivatives.putWritingChange ?: 0L) > (derivatives.callWritingChange ?: 0L) && chainPcr >= 0.90)
+            } else {
+                chainPcr <= 0.95 ||
+                    ((derivatives.callWritingChange ?: 0L) > (derivatives.putWritingChange ?: 0L) && chainPcr <= 1.10)
+            }
+            return chainPcr to aligned
+        }
+
+        // Fail closed when derivatives snapshot is absent: explicitPcr never bypasses LIVE freshness validation.
+        val validExplicitPcr = explicitPcr?.takeIf { it.isFinite() && it > 0.0 } ?: return null to false
+        if (explicitDataStatus == null || explicitTimestampEpochMs == null) {
+            return null to false
+        }
+        if (!MarketSessionEngine.validateIntradayData(
+                dataStatus = explicitDataStatus,
+                dataTimestampEpochMs = explicitTimestampEpochMs,
+                nowEpochMs = nowEpochMs
+            ).isValid
+        ) {
+            return null to false
+        }
+        val aligned = explicitOiAligned ?: if (isCeDirection) {
+            validExplicitPcr >= 1.05
+        } else {
+            validExplicitPcr <= 0.95
+        }
+        return validExplicitPcr to aligned
+    }
+
+    private fun normalizeIndexTokenForDeriv(raw: String): String {
+        return when (raw.trim().uppercase(Locale.US).replace(" ", "").replace("_", "")) {
+            "NIFTY50", "NIFTY", "^NSEI", "NSEINDEX|NIFTY50" -> "NIFTY50"
+            "BANKNIFTY", "NIFTYBANK", "^NSEBANK", "NSEINDEX|NIFTYBANK" -> "BANKNIFTY"
+            "SENSEX", "BSESENSEX", "SENSEX30", "^BSESN", "BSEINDEX|SENSEX" -> "SENSEX"
+            "FINNIFTY", "NIFTYFINSERVICE", "^CNXFIN" -> "FINNIFTY"
+            "MIDCPNIFTY", "NIFTYMIDSELECT", "^NSEMDCP50" -> "MIDCPNIFTY"
+            else -> raw.trim().uppercase(Locale.US)
+        }
     }
 
     private fun minNonLiveStatus(

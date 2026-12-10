@@ -925,16 +925,15 @@ fun UpstoxOptionChainResult.toDerivativesChainSnapshot(
         )
     }
 
-    val pcr = apiReportedPcr ?: if (totalCallOi > 0L && totalPutOi > 0L) {
-        totalPutOi.toDouble() / totalCallOi.toDouble()
-    } else null
+    val pcr = apiReportedPcr?.takeIf { it.isFinite() && it > 0.0 }
+        ?: AdvancedOptionsIntelligenceEngine.calculatePcr(rows)
     val maxPain = if (rows.isNotEmpty()) AdvancedOptionsIntelligenceEngine.calculateMaxPain(rows) else null
 
     val isMarketOpen = MarketSessionEngine.evaluateSession(nowMs).isIndianExchangeOpen
-    val ageMs = (nowMs - fetchedAtMs).coerceAtLeast(0L)
     val status = when {
+        fetchedAtMs <= 0L || fetchedAtMs > nowMs -> DataStatus.UNAVAILABLE
         !isMarketOpen -> DataStatus.EOD
-        ageMs <= 120_000L -> DataStatus.REST_SNAPSHOT
+        (nowMs - fetchedAtMs) <= 120_000L -> DataStatus.REST_SNAPSHOT
         else -> DataStatus.DELAYED
     }
 

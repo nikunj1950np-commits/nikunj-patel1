@@ -734,8 +734,8 @@ private fun AdvancedOptionsIntelligenceCard(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    MiniLevel("PCR", String.format(Locale.US, "%.2f", summary.pcr), TelemetryCyan)
-                    MiniLevel("Max Pain", fmt0(summary.maxPainStrike), SaffronAmber)
+                    MiniLevel("PCR", summary.pcr?.let { String.format(Locale.US, "%.2f", it) } ?: "N/A", TelemetryCyan)
+                    MiniLevel("Max Pain", summary.maxPainStrike?.let { fmt0(it) } ?: "N/A", SaffronAmber)
                     MiniLevel("Support (PE)", summary.supportZone, BullishEmerald)
                     MiniLevel("Resistance (CE)", summary.resistanceZone, BearishCrimson)
                 }

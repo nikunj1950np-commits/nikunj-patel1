@@ -257,7 +257,8 @@ data class FiiDiiFlowData(
     val diiNetCrore: Double?,
     val dataStatus: DataStatus,
     val source: String,
-    val statusNote: String
+    val statusNote: String,
+    val lastUpdatedEpochMs: Long = 0L
 )
 
 data class HistoricalBreadthPoint(

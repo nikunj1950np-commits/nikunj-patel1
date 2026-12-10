@@ -791,4 +791,66 @@ class UpstoxCandleAggregatorTest {
         assertEquals(38, candles.size)
         assertTrue(candles.all { it.isClosed && it.origin == CandleOrigin.OFFICIAL_EXCHANGE_OHLC })
     }
+
+    @Test
+    fun testOfficialOhlcHealingReplacesIncompleteLocalCandleAndPreservesCleanAndForming() {
+        val aggregator = UpstoxCandleAggregator()
+        val t0 = istTimeMs(hour = 9, minute = 15, second = 0)
+        val t1 = istTimeMs(hour = 9, minute = 18, second = 0)
+
+        // Force an incomplete local candle at t0
+        aggregator.onTick(tick(niftyKey, ltp = 24000.0, tsMs = t0 + 30_000L), t0 + 30_000L)
+        aggregator.onDisconnected(t0 + 60_000L)
+        aggregator.onConnected(t1)
+        aggregator.onTick(tick(niftyKey, ltp = 24050.0, tsMs = t1), t1)
+
+        val snapBefore = aggregator.getSnapshot(niftyKey, 3, t1)
+        assertEquals(1, snapBefore.completedCandles.size)
+        assertTrue(snapBefore.completedCandles.first().isIncomplete)
+
+        val officialCandle = com.example.data.remote.upstox.AggregatedUpstoxCandle(
+            instrumentKey = niftyKey,
+            timeframeMinutes = 3,
+            bucketStartEpochMs = t0,
+            bucketEndEpochMs = t1,
+            open = 24000.0,
+            high = 24100.0,
+            low = 23950.0,
+            close = 24080.0,
+            lastTickTimestampEpochMs = t1 - 1000L,
+            tickCount = 15,
+            isClosed = true,
+            isIncomplete = false,
+            origin = CandleOrigin.OFFICIAL_EXCHANGE_OHLC
+        )
+
+        aggregator.seedHistoricalCandles(niftyKey, 3, listOf(officialCandle))
+
+        val snapAfter = aggregator.getSnapshot(niftyKey, 3, t1)
+        assertEquals(1, snapAfter.completedCandles.size)
+        val healed = snapAfter.completedCandles.first()
+        assertFalse(healed.isIncomplete)
+        assertEquals(CandleOrigin.OFFICIAL_EXCHANGE_OHLC, healed.origin)
+        assertEquals(24080.0, healed.close, 0.0001)
+    }
+
+    @Test
+    fun testHistoricalWarmupPlusLiveTicksReachesLiveCompleteWithout35LiveCandles() {
+        val aggregator = UpstoxCandleAggregator()
+        val client = UpstoxHistoricalClient(InMemoryUpstoxTokenStorage("mock_token"))
+        val mockJson = buildMockHistoricalCandleJson(count = 35, timeframeMinutes = 3)
+        val histCandles = client.parseHistoricalResponse(mockJson, niftyKey, 3)
+
+        aggregator.seedHistoricalCandles(niftyKey, 3, histCandles)
+        val snapHist = aggregator.getSnapshot(niftyKey, 3, istTimeMs(hour = 11, minute = 0, second = 0))
+        assertEquals(35, snapHist.completedCandles.size)
+
+        val liveTs = histCandles.last().bucketEndEpochMs + 10_000L
+        aggregator.onConnected(liveTs)
+        aggregator.onTick(tick(niftyKey, ltp = 26000.0, tsMs = liveTs), liveTs)
+
+        val snapLive = aggregator.getSnapshot(niftyKey, 3, liveTs)
+        assertEquals(35, snapLive.completedCandles.size)
+        assertEquals(CandleSeriesStatus.LIVE_COMPLETE, snapLive.status)
+    }
 }

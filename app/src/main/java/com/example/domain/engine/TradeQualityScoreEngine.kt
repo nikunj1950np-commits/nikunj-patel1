@@ -59,12 +59,15 @@ object TradeQualityScoreEngine {
         isConfirmedClose: Boolean,
         isDataFresh: Boolean,
         dataStatus: DataStatus,
-        isEquity: Boolean = false
+        isEquity: Boolean = false,
+        allowFreshCompositeSnapshot: Boolean = false
     ): TradeQualityScoreBreakdown {
         val reasons = mutableListOf<String>()
         val warnings = mutableListOf<String>()
 
-        if (!isDataFresh || dataStatus != DataStatus.LIVE) {
+        val isStatusEligible = dataStatus == DataStatus.LIVE ||
+            (allowFreshCompositeSnapshot && dataStatus == DataStatus.REST_SNAPSHOT)
+        if (!isDataFresh || !isStatusEligible) {
             warnings += "Data is not LIVE or fresh ($dataStatus) — All Trade Quality score pillars defaulted to 0 for capital protection."
             return TradeQualityScoreBreakdown(
                 emaTrendScore = 0,

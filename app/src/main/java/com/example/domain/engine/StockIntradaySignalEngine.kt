@@ -151,7 +151,8 @@ object StockIntradaySignalEngine {
             isAtSupportOrResistance = isAtSrBoundary,
             isConfirmedClose = isLastCandleClosed && hasEnoughBars,
             isDataFresh = dataValidation.isValid,
-            dataStatus = dataStatus
+            dataStatus = dataStatus,
+            isEquity = true
         )
 
         val reasons = mutableListOf<String>()

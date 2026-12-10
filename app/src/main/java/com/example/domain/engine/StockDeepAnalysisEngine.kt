@@ -54,7 +54,9 @@ object StockDeepAnalysisEngine {
         candleAggregationStatus: String = "UNAVAILABLE",
         missingCandleCount: Int = 0,
         trend15mDirection: TimeframeTrend? = null,
-        isLastCandleConfirmedClosed: Boolean? = null
+        isLastCandleConfirmedClosed: Boolean? = null,
+        pcr: Double? = null,
+        isOiBullishOrBearish: Boolean = false
     ): StockDeepAnalysis {
         val meta = NseUniverseRegistry.bySymbol[symbol]
         val shortSym = meta?.shortSymbol ?: fallbackQuote?.shortSymbol ?: symbol.removeSuffix(".NS").removeSuffix(".BO")
@@ -146,11 +148,13 @@ object StockDeepAnalysisEngine {
         val tfMinutes = timeframeIntervalMinutes(timeframe)
         val confirmedClose = isLastCandleConfirmedClosed ?: run {
             val lastBar = bars.lastOrNull() ?: return@run false
+            val barStartMs = lastBar.timestampSec * 1000L
+            if (barStartMs <= 0L) return@run false
             if (isSwingTimeframe) {
-                (lastBar.timestampSec * 1000L) <= nowEpochMs
+                barStartMs <= nowEpochMs
             } else {
-                val closeMs = (lastBar.timestampSec * 1000L) + (tfMinutes * 60_000L)
-                closeMs <= nowEpochMs || bars.size >= 2
+                val closeMs = barStartMs + (tfMinutes * 60_000L)
+                closeMs > 0L && closeMs <= nowEpochMs
             }
         }
 
@@ -177,19 +181,21 @@ object StockDeepAnalysisEngine {
             supports.any { it > 0.0 && abs(currentPrice - it) / currentPrice <= 0.006 } ||
             resistances.any { it > 0.0 && abs(currentPrice - it) / currentPrice <= 0.006 }
 
+        val isEquity = isEquitySymbol(symbol)
         val tradeQualityScore = TradeQualityScoreEngine.calculateTradeQualityScore(
             isCeDirection = isBullishConfirmed || (!isBearishConfirmed && !emaBear),
             primaryTrend15m = effective15mTrend,
             isEmaAligned = emaBull || emaBear,
             isVwapAligned = (emaBull && vwapBull) || (emaBear && vwapBear),
-            pcr = null,
-            isOiBullishOrBearish = false, // Equities: OI/PCR unavailable (never invented or redistributed)
+            pcr = if (isEquity) null else pcr,
+            isOiBullishOrBearish = if (isEquity) false else isOiBullishOrBearish, // Equities: OI/PCR unavailable (never invented or redistributed)
             isVolumeAvailable = effectiveVol > 0L && rvol != null,
             isVolumeAboveAvg = isVolBreakout,
             isAtSupportOrResistance = atSrLocation,
             isConfirmedClose = confirmedClose && bars.size >= 21,
             isDataFresh = dataValidation.isValid,
-            dataStatus = dataStatus
+            dataStatus = dataStatus,
+            isEquity = isEquity
         )
 
         val recommendation: StockRecommendation
@@ -413,6 +419,22 @@ object StockDeepAnalysisEngine {
             chartDiagnostics = diagnostics
         )
     }
+
+    internal fun isEquitySymbol(symbol: String): Boolean {
+        val u = symbol.trim().uppercase(Locale.US)
+        if (u.isEmpty()) return true
+        if (u.startsWith("^") || u.startsWith("NSE_INDEX|") || u.startsWith("BSE_INDEX|")) return false
+        if (u.endsWith("=F") || u.endsWith("=X")) return false
+        if (u in INDEX_SYMBOLS) return false
+        return true
+    }
+
+    private val INDEX_SYMBOLS = setOf(
+        "NIFTY", "NIFTY 50", "NIFTY50",
+        "BANKNIFTY", "BANK NIFTY", "NIFTY BANK",
+        "SENSEX", "BSE SENSEX", "FINNIFTY", "MIDCPNIFTY",
+        "INDIAVIX", "INDIA VIX"
+    )
 
     private fun timeframeIntervalMinutes(timeframe: ChartTimeframe): Int = when (timeframe) {
         ChartTimeframe.M1 -> 1
