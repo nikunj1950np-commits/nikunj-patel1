@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -125,6 +126,7 @@ import com.example.ui.theme.BullishEmerald
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.IndiaUsWatchTheme
+import com.example.ui.theme.NeutralSlate
 import com.example.ui.theme.ObsidianCanvas
 import com.example.ui.theme.SaffronAmber
 import com.example.ui.theme.TelemetryCyan
@@ -300,12 +302,12 @@ private data class TerminalTab(
 )
 
 private val terminalTabs = listOf(
-    TerminalTab(0, "Terminal", "टर्मिनल", Icons.Default.Dashboard, "nav_terminal"),
-    TerminalTab(1, "Breadth", "ब्रेड्थ", Icons.Default.Analytics, "nav_breadth"),
-    TerminalTab(2, "Scanner", "स्कैनर", Icons.Default.CandlestickChart, "nav_scanner"),
-    TerminalTab(3, "Intel", "ग्लोबल", Icons.Default.Public, "nav_intel"),
-    TerminalTab(4, "Watch", "वॉचलिस्ट", Icons.Default.Bookmark, "nav_watchlist"),
-    TerminalTab(5, "Tips", "टिप्स", Icons.Default.TrendingUp, "nav_tips")
+    TerminalTab(0, "Dashboard", "डैशबोर्ड", Icons.Default.Dashboard, "nav_terminal"),
+    TerminalTab(1, "Markets", "मार्केट्स", Icons.Default.Analytics, "nav_breadth"),
+    TerminalTab(2, "Options", "ऑप्शंस", Icons.Default.CandlestickChart, "nav_options"),
+    TerminalTab(3, "AI Intel", "AI इंटेल", Icons.Default.Public, "nav_intel"),
+    TerminalTab(4, "Portfolio", "पोर्टफोलियो", Icons.Default.Bookmark, "nav_watchlist"),
+    TerminalTab(5, "Live Tips", "लाइव टिप्स", Icons.Default.TrendingUp, "nav_tips")
 )
 
 private sealed interface TerminalOverlay {
@@ -320,6 +322,8 @@ private sealed interface TerminalOverlay {
     data object GlobalSearch : TerminalOverlay
     data class IntradayTipsMonitor(val initialTab: Int = 0) : TerminalOverlay
     data object LiveDiagnostics : TerminalOverlay
+    data object GlobalIntel : TerminalOverlay
+    data object StockScanner : TerminalOverlay
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -578,35 +582,47 @@ private fun IndiaUsWatchTerminalHost(
             },
             bottomBar = {
                 if (!useNavRail) {
-                    NavigationBar(
-                        containerColor = CarbonSurface,
-                        windowInsets = WindowInsets.navigationBars
+                    Surface(
+                        color = CarbonSurface,
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        terminalTabs.forEach { tab ->
-                            NavigationBarItem(
-                                selected = activeOverlay == null && selectedTab == tab.index,
-                                onClick = {
-                                    if (overlayStack.any { it is TerminalOverlay.StockAnalysis }) {
-                                        viewModel.setActiveChartTip(null)
-                                        viewModel.clearActiveStockChart()
-                                    }
-                                    overlayStack = emptyList()
-                                    selectedTab = tab.index
-                                },
-                                icon = { Icon(tab.icon, contentDescription = tab.labelEn) },
-                                label = {
-                                    Text(
-                                        text = if (isHindi) tab.labelHi else tab.labelEn,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = TelemetryCyan,
-                                    selectedTextColor = TelemetryCyan,
-                                    indicatorColor = TelemetryCyanBg
-                                ),
-                                modifier = Modifier.testTag(tab.tag)
-                            )
+                        NavigationBar(
+                            containerColor = CarbonSurface,
+                            windowInsets = WindowInsets.navigationBars
+                        ) {
+                            terminalTabs.forEach { tab ->
+                                val isSelected = activeOverlay == null && selectedTab == tab.index
+                                NavigationBarItem(
+                                    selected = isSelected,
+                                    onClick = {
+                                        if (overlayStack.any { it is TerminalOverlay.StockAnalysis }) {
+                                            viewModel.setActiveChartTip(null)
+                                            viewModel.clearActiveStockChart()
+                                        }
+                                        overlayStack = emptyList()
+                                        selectedTab = tab.index
+                                    },
+                                    icon = { Icon(tab.icon, contentDescription = tab.labelEn) },
+                                    label = {
+                                        Text(
+                                            text = if (isHindi) tab.labelHi else tab.labelEn,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = TelemetryCyan,
+                                        selectedTextColor = TelemetryCyan,
+                                        indicatorColor = TelemetryCyanBg,
+                                        unselectedIconColor = NeutralSlate,
+                                        unselectedTextColor = NeutralSlate
+                                    ),
+                                    modifier = Modifier.testTag(tab.tag)
+                                )
+                            }
                         }
                     }
                 }
@@ -824,6 +840,49 @@ private fun IndiaUsWatchTerminalHost(
                                     onReconnectUpstox = viewModel::reconnectUpstoxFeed,
                                     onExportReport = viewModel::generateDiagnosticReport
                                 )
+
+                                TerminalOverlay.GlobalIntel -> GlobalIntelScreen(
+                                    state = uiState,
+                                    historicalNewsImpact = historicalNews,
+                                    onRefreshNews = { viewModel.refreshOfficialNews(context) },
+                                    onSelectCountry = viewModel::selectNewsCountry,
+                                    onSelectDimension = viewModel::selectDimensionFilter,
+                                    onSelectSectorFilter = viewModel::selectSectorNewsFilter,
+                                    onSearchChange = viewModel::updateNewsSearchQuery,
+                                    onDateFilterChange = viewModel::updateNewsDateFilter,
+                                    onAnalyzeNews = viewModel::analyzeNewsWithGemini,
+                                    onClearNewsAnalysis = viewModel::clearNewsAnalysis,
+                                    onSaveNewsAnalysis = viewModel::saveCurrentNewsAnalysisToCloud,
+                                    onGenerateDailyReport = viewModel::generateDailyAiReport,
+                                    onSaveDailyReport = viewModel::saveDailyReportToCloud,
+                                    onOpenUrl = ::openExternalUrl,
+                                    dailyReportHistory = dailyReportHistory,
+                                    onSelectReportType = viewModel::selectReportType,
+                                    onOpenSavedLocalReport = viewModel::openSavedLocalReport,
+                                    onOpenFiiDiiDashboard = { pushOverlay(TerminalOverlay.FiiDiiIntel) }
+                                )
+
+                                TerminalOverlay.StockScanner -> StockScannerScreen(
+                                    state = uiState,
+                                    onSelectFilter = viewModel::selectStockFilter,
+                                    onSearchQueryChange = viewModel::updateStockSearch,
+                                    onAddToWatchlist = { stock ->
+                                        viewModel.addStockToWatchlist(
+                                            symbol = stock.symbol,
+                                            displayName = stock.name,
+                                            sector = stock.primarySector.titleEn
+                                        )
+                                    },
+                                    onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
+                                    onTriggerGlobalSearch = viewModel::searchGlobalStocks,
+                                    onOpenGlobalSearchOverlay = {
+                                        viewModel.searchGlobalStocks(uiState.stockSearchQuery)
+                                        pushOverlay(TerminalOverlay.GlobalSearch)
+                                    },
+                                    onScanIntradayOpportunities = { tf ->
+                                        viewModel.scanIntradayStockOpportunities(tf, forceRefresh = true)
+                                    }
+                                )
                             }
                         } else when (selectedTab) {
                             0 -> DashboardScreen(
@@ -838,9 +897,8 @@ private fun IndiaUsWatchTerminalHost(
                                     selectedTab = tab
                                 },
                                 onAnalyzeNews = { news ->
-                                    overlayStack = emptyList()
-                                    selectedTab = 3
                                     viewModel.analyzeNewsWithGemini(news)
+                                    pushOverlay(TerminalOverlay.GlobalIntel)
                                 },
                                 onOpenUrl = ::openExternalUrl,
                                 onAddToWatchlist = { stock ->
@@ -885,47 +943,25 @@ private fun IndiaUsWatchTerminalHost(
                                 onEnsureBreadthLoaded = { viewModel.refreshCoreBreadthIfNeeded(context) }
                             )
 
-                            2 -> StockScannerScreen(
+                            2 -> TradeConfirmationAndOptionsScreen(
                                 state = uiState,
-                                onSelectFilter = viewModel::selectStockFilter,
-                                onSearchQueryChange = viewModel::updateStockSearch,
-                                onAddToWatchlist = { stock ->
-                                    viewModel.addStockToWatchlist(
-                                        symbol = stock.symbol,
-                                        displayName = stock.name,
-                                        sector = stock.primarySector.titleEn
-                                    )
+                                initialTab = 1,
+                                onBack = { selectedTab = 0 },
+                                onRefresh = {
+                                    viewModel.refreshMarketData(context)
+                                    viewModel.refreshUpstoxOptionsIntelligence(forceRefresh = true)
                                 },
-                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
-                                onTriggerGlobalSearch = viewModel::searchGlobalStocks,
-                                onOpenGlobalSearchOverlay = {
-                                    viewModel.searchGlobalStocks(uiState.stockSearchQuery)
-                                    pushOverlay(TerminalOverlay.GlobalSearch)
-                                },
-                                onScanIntradayOpportunities = { tf ->
-                                    viewModel.scanIntradayStockOpportunities(tf, forceRefresh = true)
+                                onOpenUrl = ::openExternalUrl,
+                                onSelectExpiry = { isBankNifty, exp ->
+                                    viewModel.selectOptionsExpiry(isBankNifty, exp)
                                 }
                             )
 
-                            3 -> GlobalIntelScreen(
+                            3 -> MarketDecisionMakerScreen(
                                 state = uiState,
-                                historicalNewsImpact = historicalNews,
-                                onRefreshNews = { viewModel.refreshOfficialNews(context) },
-                                onSelectCountry = viewModel::selectNewsCountry,
-                                onSelectDimension = viewModel::selectDimensionFilter,
-                                onSelectSectorFilter = viewModel::selectSectorNewsFilter,
-                                onSearchChange = viewModel::updateNewsSearchQuery,
-                                onDateFilterChange = viewModel::updateNewsDateFilter,
-                                onAnalyzeNews = viewModel::analyzeNewsWithGemini,
-                                onClearNewsAnalysis = viewModel::clearNewsAnalysis,
-                                onSaveNewsAnalysis = viewModel::saveCurrentNewsAnalysisToCloud,
-                                onGenerateDailyReport = viewModel::generateDailyAiReport,
-                                onSaveDailyReport = viewModel::saveDailyReportToCloud,
-                                onOpenUrl = ::openExternalUrl,
-                                dailyReportHistory = dailyReportHistory,
-                                onSelectReportType = viewModel::selectReportType,
-                                onOpenSavedLocalReport = viewModel::openSavedLocalReport,
-                                onOpenFiiDiiDashboard = { pushOverlay(TerminalOverlay.FiiDiiIntel) }
+                                initialSubTab = 0,
+                                onBack = { selectedTab = 0 },
+                                onRefresh = { viewModel.refreshAllData(context) }
                             )
 
                             4 -> WatchlistAndSettingsScreen(

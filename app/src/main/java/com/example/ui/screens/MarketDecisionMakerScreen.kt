@@ -267,36 +267,125 @@ fun MarketDecisionMakerScreen(
 
 @Composable
 private fun ProbabilityDashboardCard(decision: MarketDecisionSnapshot, isHindi: Boolean) {
+    val activeCount = decision.factors.count { it.isAvailable }
+    val missingCount = decision.factors.count { !it.isAvailable }
+    val hasValidData = !decision.isInsufficientData
+
+    val (directionLabel, directionColor) = when {
+        decision.isInsufficientData -> (if (isHindi) "अपर्याप्त डेटा (WAIT)" else "INSUFFICIENT DATA (WAIT)") to SaffronAmber
+        decision.bullishProbability >= 55 -> (if (isHindi) "तेजी का रुझान (BULLISH)" else "BULLISH BIAS") to BullishEmerald
+        decision.bearishProbability >= 55 -> (if (isHindi) "मंदी का रुझान (BEARISH)" else "BEARISH BIAS") to BearishCrimson
+        else -> (if (isHindi) "साइडवेज़ / दायरे में (SIDEWAYS)" else "SIDEWAYS / RANGEBOUND") to SaffronAmber
+    }
+
+    val confidenceText = if (hasValidData) {
+        val maxProb = maxOf(decision.bullishProbability, decision.bearishProbability, decision.sidewaysProbability)
+        "$maxProb% Confidence"
+    } else {
+        if (isHindi) "कॉन्फिडेंस: लाइव डेटा आवश्यक" else "Confidence: Awaiting LIVE Data"
+    }
+
     Card(
         colors = CardDefaults.cardColors(containerColor = SlateCard),
-        border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.55f)),
+        border = BorderStroke(1.2.dp, TelemetryCyan.copy(alpha = 0.55f)),
         shape = RoundedCornerShape(16.dp),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("market_probability_card")
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // Header Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Box(modifier = Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(TelemetryCyan))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isHindi) decision.overallSentimentHi else decision.overallSentimentEn,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = directionColor,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 Text(
-                    text = if (isHindi) decision.overallSentimentHi else decision.overallSentimentEn,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = when {
-                        decision.isInsufficientData -> SaffronAmber
-                        decision.bullishProbability >= 55 -> BullishEmerald
-                        decision.bearishProbability >= 55 -> BearishCrimson
-                        else -> TelemetryCyan
-                    },
-                    fontWeight = FontWeight.Bold
-                )
-                Text(
-                    text = "${decision.availableGroupCount}/${decision.totalGroupCount} groups",
+                    text = "${decision.availableGroupCount}/${decision.totalGroupCount} De-Correlated Groups",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+
+            // Direction & Confidence Institutional Banner
+            Surface(
+                color = CarbonSurface,
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, directionColor.copy(alpha = 0.45f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = directionLabel,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = directionColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = decision.intradayMarketDirection,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        color = if (hasValidData) BullishEmeraldBg else SaffronAmberBg,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (hasValidData) BullishEmerald.copy(alpha = 0.6f) else SaffronAmber.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = confidenceText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (hasValidData) BullishEmerald else SaffronAmber,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            // Factor Availability Counter Strip
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(modifier = Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(BullishEmerald))
+                    Text(
+                        text = "$activeCount / 15 Factors Active",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Box(modifier = Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(if (missingCount > 0) SaffronAmber else NeutralSlate))
+                    Text(
+                        text = "$missingCount Missing or EOD",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (missingCount > 0) SaffronAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             if (decision.isInsufficientData) {
@@ -313,7 +402,7 @@ private fun ProbabilityDashboardCard(decision: MarketDecisionSnapshot, isHindi: 
                     ) {
                         Icon(Icons.Default.Warning, contentDescription = null, tint = SaffronAmber, modifier = Modifier.size(18.dp))
                         Text(
-                            text = "INSUFFICIENT DATA: Fewer than 4 independent factor groups are currently available. Probabilities are withheld instead of fabricating estimates.",
+                            text = "INSUFFICIENT DATA: Fewer than 4 independent factor groups are currently available. Directional probabilities withheld to prevent hallucination.",
                             style = MaterialTheme.typography.bodySmall,
                             color = SaffronAmber
                         )
@@ -623,7 +712,7 @@ private fun MarketFactorRowCard(factor: MarketFactorItem, isHindi: Boolean) {
     }
 
     Card(
-        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        colors = CardDefaults.cardColors(containerColor = SlateCard),
         border = BorderStroke(1.dp, HairlineBorder),
         shape = RoundedCornerShape(12.dp),
         modifier = Modifier
@@ -631,23 +720,32 @@ private fun MarketFactorRowCard(factor: MarketFactorItem, isHindi: Boolean) {
             .clickable { expanded = !expanded }
             .testTag("factor_card_${factor.number}")
     ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            // Header Row: Factor Number, Title & Status Badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "#${factor.number} ",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TelemetryCyan,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Surface(
+                        color = TelemetryCyanBg,
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.4f))
+                    ) {
+                        Text(
+                            text = " #${factor.number} ",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TelemetryCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
                     Text(
                         text = if (isHindi) factor.titleHi else factor.titleEn,
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -655,6 +753,7 @@ private fun MarketFactorRowCard(factor: MarketFactorItem, isHindi: Boolean) {
                 DataStatusBadge(factor.dataStatus, isHindi)
             }
 
+            // Metric Value & Contribution Impact Row
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -663,27 +762,30 @@ private fun MarketFactorRowCard(factor: MarketFactorItem, isHindi: Boolean) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Text(
                         text = "${factor.direction.symbol} ",
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.titleMedium,
                         color = dirColor,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
                         text = factor.currentValue,
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onBackground,
+                        fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Surface(
                         color = impactColor.copy(alpha = 0.16f),
-                        shape = RoundedCornerShape(6.dp)
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(1.dp, impactColor.copy(alpha = 0.4f))
                     ) {
                         Text(
                             text = if (isHindi) factor.impact.labelHi else factor.impact.labelEn,
                             style = MaterialTheme.typography.labelSmall,
                             color = impactColor,
+                            fontWeight = FontWeight.Bold,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
@@ -696,12 +798,50 @@ private fun MarketFactorRowCard(factor: MarketFactorItem, isHindi: Boolean) {
                 }
             }
 
+            // Freshness & Availability Telemetry Strip
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(if (factor.isAvailable) BullishEmerald else SaffronAmber)
+                    )
+                    Text(
+                        text = if (factor.isAvailable) "Active Evidence" else "Withheld / EOD",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (factor.isAvailable) BullishEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = if (factor.lastUpdatedEpochMs > 0L) {
+                        "Updated: ${formatIstTimestamp(factor.lastUpdatedEpochMs).substringAfterLast(", ")}"
+                    } else "Timestamp unavailable",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             if (expanded) {
                 HorizontalDivider(color = HairlineBorder)
-                Text("Previous / Ref: ${factor.previousValue}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("Source: ${factor.dataSource}", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
-                Text("Updated: ${formatIstTimestamp(factor.lastUpdatedEpochMs)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text("Weight Bucket: ${factor.groupId} — ${factor.detailNote}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Previous / Reference: ${factor.previousValue}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Data Source: ${factor.dataSource}", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
+                    Text("Exact IST Timestamp: ${formatIstTimestamp(factor.lastUpdatedEpochMs)}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Group & Methodology: ${factor.groupId} • ${factor.detailNote}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (factor.normalizedScore != 0.0) {
+                        Text(
+                            text = "Normalized Contribution: ${String.format(Locale.US, "%+.2f", factor.normalizedScore)} (-1.0 to +1.0)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = impactColor,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
             }
         }
     }

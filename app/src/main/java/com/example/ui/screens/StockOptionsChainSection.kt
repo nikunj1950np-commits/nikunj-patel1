@@ -300,7 +300,7 @@ fun StockOptionsChainSection(
                     // Option Chain Table Header
                     item {
                         Surface(
-                            color = CarbonSurface,
+                            color = SlateCard,
                             shape = RoundedCornerShape(10.dp),
                             border = BorderStroke(1.dp, HairlineBorder),
                             modifier = Modifier.fillMaxWidth()
@@ -311,11 +311,26 @@ fun StockOptionsChainSection(
                                     .padding(horizontal = 8.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("CE OI / ΔOI", style = MaterialTheme.typography.labelSmall, color = BearishCrimson, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.1f))
-                                Text("CE LTP / IV", style = MaterialTheme.typography.labelSmall, color = BearishCrimson, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.0f), textAlign = TextAlign.End)
-                                Text("STRIKE", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(0.95f), textAlign = TextAlign.Center)
-                                Text("PE LTP / IV", style = MaterialTheme.typography.labelSmall, color = BullishEmerald, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.0f), textAlign = TextAlign.Start)
-                                Text("PE OI / ΔOI", style = MaterialTheme.typography.labelSmall, color = BullishEmerald, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1.1f), textAlign = TextAlign.End)
+                                Column(modifier = Modifier.weight(1.15f)) {
+                                    Text("CALLS (CE)", style = MaterialTheme.typography.labelSmall, color = BearishCrimson, fontWeight = FontWeight.Bold)
+                                    Text("OI • VOL", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Column(modifier = Modifier.weight(1.05f), horizontalAlignment = Alignment.End) {
+                                    Text("CE LTP", style = MaterialTheme.typography.labelSmall, color = BearishCrimson, fontWeight = FontWeight.Bold)
+                                    Text("CHG • IV", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Column(modifier = Modifier.weight(0.95f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text("STRIKE", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan, fontWeight = FontWeight.ExtraBold)
+                                    Text("ATM/OTM", style = MaterialTheme.typography.labelSmall, color = SaffronAmber)
+                                }
+                                Column(modifier = Modifier.weight(1.05f), horizontalAlignment = Alignment.Start) {
+                                    Text("PE LTP", style = MaterialTheme.typography.labelSmall, color = BullishEmerald, fontWeight = FontWeight.Bold)
+                                    Text("CHG • IV", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                Column(modifier = Modifier.weight(1.15f), horizontalAlignment = Alignment.End) {
+                                    Text("PUTS (PE)", style = MaterialTheme.typography.labelSmall, color = BullishEmerald, fontWeight = FontWeight.Bold)
+                                    Text("VOL • OI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
                             }
                         }
                     }
@@ -339,10 +354,10 @@ fun StockOptionsChainSection(
                                     .padding(horizontal = 8.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                // CE OI & Chg OI
-                                Column(modifier = Modifier.weight(1.1f)) {
+                                // CE OI, ΔOI & Vol
+                                Column(modifier = Modifier.weight(1.15f)) {
                                     Text(
-                                        text = row.ceOi?.let { formatCompactVolume(it) } ?: "—",
+                                        text = "OI: ${row.ceOi?.let { formatCompactVolume(it) } ?: "—"}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         fontWeight = FontWeight.SemiBold
@@ -352,20 +367,33 @@ fun StockOptionsChainSection(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if ((row.ceChangeInOi ?: 0L) >= 0) BearishCrimson else BullishEmerald
                                     )
+                                    Text(
+                                        text = "V: ${row.ceVolume?.let { formatCompactVolume(it) } ?: "—"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                                // CE LTP & IV
-                                Column(modifier = Modifier.weight(1.0f), horizontalAlignment = Alignment.End) {
+                                // CE LTP, Chg & IV
+                                Column(modifier = Modifier.weight(1.05f), horizontalAlignment = Alignment.End) {
                                     Text(
                                         text = row.ceLtp?.let { String.format(Locale.US, "₹%.1f", it) } ?: "—",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onBackground,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.ExtraBold
                                     )
+                                    val ceChg = row.ceChange
                                     Text(
-                                        text = row.ceIv?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—",
+                                        text = ceChg?.let { String.format(Locale.US, "%+.1f", it) } ?: (row.ceIv?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—"),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = NeutralSlate
+                                        color = if ((ceChg ?: 0.0) >= 0) BullishEmerald else BearishCrimson
                                     )
+                                    if (row.ceIv != null && ceChg != null) {
+                                        Text(
+                                            text = String.format(Locale.US, "IV %.1f%%", row.ceIv),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = NeutralSlate
+                                        )
+                                    }
                                 }
                                 // Strike + ATM/ITM badge
                                 Column(
@@ -373,7 +401,7 @@ fun StockOptionsChainSection(
                                         .weight(0.95f)
                                         .padding(horizontal = 3.dp)
                                         .background(SlateCard, RoundedCornerShape(6.dp))
-                                        .padding(vertical = 3.dp),
+                                        .padding(vertical = 4.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally
                                 ) {
                                     Text(
@@ -391,27 +419,36 @@ fun StockOptionsChainSection(
                                     Text(
                                         text = moneynessTag,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (row.isAtm) SaffronAmber else NeutralSlate
+                                        color = if (row.isAtm) SaffronAmber else NeutralSlate,
+                                        fontWeight = if (row.isAtm) FontWeight.Bold else FontWeight.Normal
                                     )
                                 }
-                                // PE LTP & IV
-                                Column(modifier = Modifier.weight(1.0f), horizontalAlignment = Alignment.Start) {
+                                // PE LTP, Chg & IV
+                                Column(modifier = Modifier.weight(1.05f), horizontalAlignment = Alignment.Start) {
                                     Text(
                                         text = row.peLtp?.let { String.format(Locale.US, "₹%.1f", it) } ?: "—",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onBackground,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.ExtraBold
                                     )
+                                    val peChg = row.peChange
                                     Text(
-                                        text = row.peIv?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—",
+                                        text = peChg?.let { String.format(Locale.US, "%+.1f", it) } ?: (row.peIv?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—"),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = NeutralSlate
+                                        color = if ((peChg ?: 0.0) >= 0) BullishEmerald else BearishCrimson
                                     )
+                                    if (row.peIv != null && peChg != null) {
+                                        Text(
+                                            text = String.format(Locale.US, "IV %.1f%%", row.peIv),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = NeutralSlate
+                                        )
+                                    }
                                 }
-                                // PE OI & Chg OI
-                                Column(modifier = Modifier.weight(1.1f), horizontalAlignment = Alignment.End) {
+                                // PE OI, ΔOI & Vol
+                                Column(modifier = Modifier.weight(1.15f), horizontalAlignment = Alignment.End) {
                                     Text(
-                                        text = row.peOi?.let { formatCompactVolume(it) } ?: "—",
+                                        text = "OI: ${row.peOi?.let { formatCompactVolume(it) } ?: "—"}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurface,
                                         fontWeight = FontWeight.SemiBold
@@ -420,6 +457,11 @@ fun StockOptionsChainSection(
                                         text = row.peChangeInOi?.let { formatSignedOi(it) } ?: "—",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if ((row.peChangeInOi ?: 0L) >= 0) BullishEmerald else BearishCrimson
+                                    )
+                                    Text(
+                                        text = "V: ${row.peVolume?.let { formatCompactVolume(it) } ?: "—"}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }

@@ -70,6 +70,7 @@ import com.example.ui.theme.BullishEmerald
 import com.example.ui.theme.BullishEmeraldBg
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.NeutralSlate
 import com.example.ui.theme.ObsidianCanvas
 import com.example.ui.theme.SaffronAmber
 import com.example.ui.theme.SaffronAmberBg
@@ -360,13 +361,38 @@ fun TradeConfirmationAndOptionsScreen(
                 }
             } else {
                 item {
-                    Surface(color = SlateCard, shape = RoundedCornerShape(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
-                            Text("CE OI/Δ", style = MaterialTheme.typography.labelSmall, color = BearishCrimson, modifier = Modifier.weight(1.1f))
-                            Text("CE LTP/IV", style = MaterialTheme.typography.labelSmall, color = BearishCrimson, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
-                            Text("STRIKE", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan, fontWeight = FontWeight.Bold, modifier = Modifier.weight(0.95f), textAlign = TextAlign.Center)
-                            Text("PE LTP/IV", style = MaterialTheme.typography.labelSmall, color = BullishEmerald, modifier = Modifier.weight(1f))
-                            Text("PE OI/Δ", style = MaterialTheme.typography.labelSmall, color = BullishEmerald, modifier = Modifier.weight(1.1f), textAlign = TextAlign.End)
+                    Surface(
+                        color = SlateCard,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1.15f)) {
+                                Text("CALLS (CE)", style = MaterialTheme.typography.labelSmall, color = BearishCrimson, fontWeight = FontWeight.Bold)
+                                Text("OI • VOL", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Column(modifier = Modifier.weight(1.05f), horizontalAlignment = Alignment.End) {
+                                Text("CE LTP", style = MaterialTheme.typography.labelSmall, color = BearishCrimson, fontWeight = FontWeight.Bold)
+                                Text("CHG • IV", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Column(modifier = Modifier.weight(0.95f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("STRIKE", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan, fontWeight = FontWeight.ExtraBold)
+                                Text("ATM/OTM", style = MaterialTheme.typography.labelSmall, color = SaffronAmber)
+                            }
+                            Column(modifier = Modifier.weight(1.05f), horizontalAlignment = Alignment.Start) {
+                                Text("PE LTP", style = MaterialTheme.typography.labelSmall, color = BullishEmerald, fontWeight = FontWeight.Bold)
+                                Text("CHG • IV", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Column(modifier = Modifier.weight(1.15f), horizontalAlignment = Alignment.End) {
+                                Text("PUTS (PE)", style = MaterialTheme.typography.labelSmall, color = BullishEmerald, fontWeight = FontWeight.Bold)
+                                Text("VOL • OI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         }
                     }
                 }
@@ -566,66 +592,161 @@ private fun OptionsChainSummaryCard(
 
 @Composable
 private fun OptionStrikeRowCard(row: OptionChainStrikeRow) {
+    val rowBg = if (row.isAtm) TelemetryCyanBg else CarbonSurface
+    val rowBorder = if (row.isAtm) TelemetryCyan else HairlineBorder
     Surface(
-        color = if (row.isAtm) TelemetryCyanBg else CarbonSurface,
+        color = rowBg,
         shape = RoundedCornerShape(8.dp),
-        border = BorderStroke(1.dp, if (row.isAtm) TelemetryCyan else HairlineBorder),
-        modifier = Modifier.fillMaxWidth()
+        border = BorderStroke(if (row.isAtm) 1.2.dp else 0.8.dp, rowBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("option_strike_row_${row.strikePrice.toInt()}")
     ) {
-        Column(modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
             Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(modifier = Modifier.weight(1.1f)) {
-                    Text(formatCompactVolume(row.ceOi ?: 0L), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+                // CE OI, ΔOI & Volume
+                Column(modifier = Modifier.weight(1.15f)) {
                     Text(
-                        text = row.ceChangeInOi?.let { String.format(Locale.US, "%+,d", it) } ?: "—",
+                        text = "OI: ${formatCompactVolume(row.ceOi ?: 0L)}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if ((row.ceChangeInOi ?: 0L) >= 0) BearishCrimson else BullishEmerald
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    val ceOiChg = row.ceChangeInOi
+                    Text(
+                        text = ceOiChg?.let { String.format(Locale.US, "%+,d", it) } ?: "—",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if ((ceOiChg ?: 0L) >= 0) BearishCrimson else BullishEmerald
+                    )
+                    Text(
+                        text = "V: ${formatCompactVolume(row.ceVolume ?: 0L)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                    Text(row.ceLtp?.let { "₹${formatInrPrice(it)}" } ?: "—", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                    Text("IV ${row.ceIv?.let { String.format(Locale.US, "%.1f", it) } ?: "—"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Text(
-                    text = fmt0(row.strikePrice) + if (row.isAtm) "\nATM" else "",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (row.isAtm) TelemetryCyan else SaffronAmber,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(0.95f)
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(row.peLtp?.let { "₹${formatInrPrice(it)}" } ?: "—", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
-                    Text("IV ${row.peIv?.let { String.format(Locale.US, "%.1f", it) } ?: "—"}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                Column(modifier = Modifier.weight(1.1f), horizontalAlignment = Alignment.End) {
-                    Text(formatCompactVolume(row.peOi ?: 0L), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+
+                // CE LTP, Price Change & IV
+                Column(modifier = Modifier.weight(1.05f), horizontalAlignment = Alignment.End) {
                     Text(
-                        text = row.peChangeInOi?.let { String.format(Locale.US, "%+,d", it) } ?: "—",
+                        text = row.ceLtp?.let { "₹${formatInrPrice(it)}" } ?: "—",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if ((row.peChangeInOi ?: 0L) >= 0) BullishEmerald else BearishCrimson
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    val ceChg = row.ceChange
+                    Text(
+                        text = ceChg?.let { String.format(Locale.US, "%+.1f", it) } ?: (row.ceIv?.let { String.format(Locale.US, "IV %.1f", it) } ?: "—"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if ((ceChg ?: 0.0) >= 0) BullishEmerald else BearishCrimson
+                    )
+                    if (row.ceIv != null && ceChg != null) {
+                        Text(
+                            text = String.format(Locale.US, "IV %.1f%%", row.ceIv),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // Strike Price + ATM Badge in Center
+                Column(
+                    modifier = Modifier
+                        .weight(0.95f)
+                        .padding(horizontal = 3.dp)
+                        .background(SlateCard, RoundedCornerShape(6.dp))
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = fmt0(row.strikePrice),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (row.isAtm) TelemetryCyan else MaterialTheme.colorScheme.onBackground,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                    val tag = when {
+                        row.isAtm -> "ATM"
+                        row.ceMoneyness == "ITM" -> "CE ITM"
+                        row.peMoneyness == "ITM" -> "PE ITM"
+                        else -> "OTM"
+                    }
+                    Text(
+                        text = tag,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (row.isAtm) SaffronAmber else NeutralSlate,
+                        fontWeight = if (row.isAtm) FontWeight.Bold else FontWeight.Normal
+                    )
+                }
+
+                // PE LTP, Price Change & IV
+                Column(modifier = Modifier.weight(1.05f), horizontalAlignment = Alignment.Start) {
+                    Text(
+                        text = row.peLtp?.let { "₹${formatInrPrice(it)}" } ?: "—",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    val peChg = row.peChange
+                    Text(
+                        text = peChg?.let { String.format(Locale.US, "%+.1f", it) } ?: (row.peIv?.let { String.format(Locale.US, "IV %.1f", it) } ?: "—"),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if ((peChg ?: 0.0) >= 0) BullishEmerald else BearishCrimson
+                    )
+                    if (row.peIv != null && peChg != null) {
+                        Text(
+                            text = String.format(Locale.US, "IV %.1f%%", row.peIv),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                // PE OI, ΔOI & Volume
+                Column(modifier = Modifier.weight(1.15f), horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "OI: ${formatCompactVolume(row.peOi ?: 0L)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    val peOiChg = row.peChangeInOi
+                    Text(
+                        text = peOiChg?.let { String.format(Locale.US, "%+,d", it) } ?: "—",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if ((peOiChg ?: 0L) >= 0) BullishEmerald else BearishCrimson
+                    )
+                    Text(
+                        text = "V: ${formatCompactVolume(row.peVolume ?: 0L)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
+
+            // Buildups
             if (row.ceBuildup != OptionBuildupType.NEUTRAL || row.peBuildup != OptionBuildupType.NEUTRAL) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("CE: ${row.ceBuildup.labelEn}", style = MaterialTheme.typography.labelSmall, color = BearishCrimson)
                     Text("PE: ${row.peBuildup.labelEn}", style = MaterialTheme.typography.labelSmall, color = BullishEmerald)
                 }
             }
+
+            // Greeks if present
             if (row.ceGreeks != null || row.peGreeks != null) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(
                         text = row.ceGreeks?.let { g ->
-                            "CE Calc Δ ${String.format(Locale.US, "%+.2f", g.delta)} Θ ${String.format(Locale.US, "%+.1f", g.thetaPerDay)} ρ ${String.format(Locale.US, "%+.2f", g.rhoPer1PctRate)}"
-                        } ?: "CE Greeks: —",
+                            "CE Δ ${String.format(Locale.US, "%+.2f", g.delta)} Θ ${String.format(Locale.US, "%+.1f", g.thetaPerDay)}"
+                        } ?: "CE: —",
                         style = MaterialTheme.typography.labelSmall,
                         color = SaffronAmber
                     )
                     Text(
                         text = row.peGreeks?.let { g ->
-                            "PE Calc Δ ${String.format(Locale.US, "%+.2f", g.delta)} Θ ${String.format(Locale.US, "%+.1f", g.thetaPerDay)} ρ ${String.format(Locale.US, "%+.2f", g.rhoPer1PctRate)}"
-                        } ?: "PE Greeks: —",
+                            "PE Δ ${String.format(Locale.US, "%+.2f", g.delta)} Θ ${String.format(Locale.US, "%+.1f", g.thetaPerDay)}"
+                        } ?: "PE: —",
                         style = MaterialTheme.typography.labelSmall,
                         color = SaffronAmber
                     )
