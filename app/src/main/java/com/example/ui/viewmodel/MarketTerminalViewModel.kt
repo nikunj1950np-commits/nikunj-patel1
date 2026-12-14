@@ -4523,12 +4523,26 @@ class MarketTerminalViewModel(
         timeframe: ChartTimeframe,
         nowMs: Long = System.currentTimeMillis()
     ): Map<String, List<OhlcvBar>> {
-        return intradayBarsCache
-            .filter { (key, entry) ->
-                key.second == timeframe && (nowMs - entry.fetchedAtMs) <= TIPS_CHART_STALE_CACHE_MS
+        val tfMinutes = when (timeframe) {
+            ChartTimeframe.M1 -> 1
+            ChartTimeframe.M3 -> 3
+            ChartTimeframe.M5 -> 5
+            ChartTimeframe.M15 -> 15
+            ChartTimeframe.H1 -> 60
+            ChartTimeframe.H4 -> 240
+            ChartTimeframe.D1 -> 1440
+            else -> 15
+        }
+        val result = mutableMapOf<String, List<OhlcvBar>>()
+        for ((key, entry) in intradayBarsCache) {
+            if (key.second == timeframe && (nowMs - entry.fetchedAtMs) <= TIPS_CHART_STALE_CACHE_MS) {
+                val validation = TechnicalIndicatorEngine.validateIntradayBarSeries(entry.bars, tfMinutes, nowMs)
+                if (validation.isValid) {
+                    result[key.first] = validation.confirmedBars
+                }
             }
-            .mapKeys { (key, _) -> key.first }
-            .mapValues { (_, entry) -> entry.bars }
+        }
+        return result
     }
 
     private fun selectTipsChartCandidates(state: TerminalUiState): List<String> {

@@ -10,6 +10,8 @@ import com.example.data.remote.upstox.UpstoxOptionChainClient
 import com.example.data.remote.upstox.UpstoxOptionChainResult
 import com.example.data.remote.upstox.UpstoxOptionLegData
 import com.example.data.remote.upstox.UpstoxOptionStrikeEntry
+import com.example.data.remote.upstox.toDerivativesChainSnapshot
+import com.example.domain.engine.AdvancedOptionsIntelligenceEngine
 import com.example.domain.engine.NiftyBankNiftyOptionsEngine
 import com.example.domain.engine.TradeQualityClassification
 import com.example.domain.engine.TradeQualityScoreEngine
@@ -563,5 +565,205 @@ class Phase60OptionsIntelligenceTest {
         )
         assertEquals(0, blockedRestScore.totalScore)
         assertEquals(TradeQualityClassification.AVOID_WAIT, blockedRestScore.classification)
+    }
+
+    @Test
+    fun `BUG11A lowest strike per-strike pcr 290_04 never overrides complete chain-wide PCR`() = runBlocking {
+        val tokenStorage = InMemoryUpstoxTokenStorage("test-token-pcr-1")
+        val client = UpstoxOptionChainClient(
+            tokenStorage = tokenStorage,
+            okHttpClient = buildMockClient { url ->
+                if (url.contains("/v2/option/contract")) {
+                    200 to """
+                        {
+                          "status": "success",
+                          "data": [
+                            {
+                              "instrument_key": "NSE_FO|43101",
+                              "exchange": "NSE",
+                              "trading_symbol": "NIFTY26DEC24500CE",
+                              "underlying_key": "NSE_INDEX|Nifty 50",
+                              "expiry": "2026-12-10",
+                              "strike_price": 24500.0,
+                              "instrument_type": "CE",
+                              "lot_size": 75,
+                              "tick_size": 0.05
+                            }
+                          ]
+                        }
+                    """.trimIndent()
+                } else {
+                    // Strike 24000 has extreme per-strike pcr=290.04, while strikes 24500 and 25000 make
+                    // total valid Put OI = 2,900,400 + 4,000,000 + 2,500,000 = 9,400,400
+                    // total valid Call OI = 10,000 + 3,000,000 + 3,600,000 = 6,610,000
+                    // true chain-wide PCR = 9,400,400 / 6,610,000 ~= 1.422148
+                    200 to """
+                        {
+                          "status": "success",
+                          "data": [
+                            {
+                              "expiry": "2026-12-10",
+                              "pcr": 290.04,
+                              "strike_price": 24000.0,
+                              "underlying_key": "NSE_INDEX|Nifty 50",
+                              "underlying_spot_price": 24510.0,
+                              "call_options": {
+                                "instrument_key": "NSE_FO|CE_24000",
+                                "market_data": { "ltp": 540.0, "volume": 12000, "oi": 10000, "close_price": 500.0, "bid_price": 539.0, "bid_qty": 75, "ask_price": 541.0, "ask_qty": 75 }
+                              },
+                              "put_options": {
+                                "instrument_key": "NSE_FO|PE_24000",
+                                "market_data": { "ltp": 12.0, "volume": 190000, "oi": 2900400, "close_price": 18.0, "bid_price": 11.8, "bid_qty": 150, "ask_price": 12.2, "ask_qty": 150 }
+                              }
+                            },
+                            {
+                              "expiry": "2026-12-10",
+                              "pcr": 1.33,
+                              "strike_price": 24500.0,
+                              "underlying_key": "NSE_INDEX|Nifty 50",
+                              "underlying_spot_price": 24510.0,
+                              "call_options": {
+                                "instrument_key": "NSE_FO|CE_24500",
+                                "market_data": { "ltp": 155.0, "volume": 250000, "oi": 3000000, "close_price": 130.0, "bid_price": 154.5, "bid_qty": 300, "ask_price": 155.5, "ask_qty": 300, "prev_oi": 3300000 }
+                              },
+                              "put_options": {
+                                "instrument_key": "NSE_FO|PE_24500",
+                                "market_data": { "ltp": 118.0, "volume": 310000, "oi": 4000000, "close_price": 140.0, "bid_price": 117.6, "bid_qty": 300, "ask_price": 118.4, "ask_qty": 300, "prev_oi": 3500000 }
+                              }
+                            },
+                            {
+                              "expiry": "2026-12-10",
+                              "pcr": 0.69,
+                              "strike_price": 25000.0,
+                              "underlying_key": "NSE_INDEX|Nifty 50",
+                              "underlying_spot_price": 24510.0,
+                              "call_options": {
+                                "instrument_key": "NSE_FO|CE_25000",
+                                "market_data": { "ltp": 25.0, "volume": 280000, "oi": 3600000, "close_price": 32.0, "bid_price": 24.8, "bid_qty": 300, "ask_price": 25.2, "ask_qty": 300 }
+                              },
+                              "put_options": {
+                                "instrument_key": "NSE_FO|PE_25000",
+                                "market_data": { "ltp": 495.0, "volume": 90000, "oi": 2500000, "close_price": 520.0, "bid_price": 494.0, "bid_qty": 150, "ask_price": 496.0, "ask_qty": 150 }
+                              }
+                            }
+                          ]
+                        }
+                    """.trimIndent()
+                }
+            },
+            nowProviderMs = { openMarketMs - 5_000L },
+            backoffDelayFn = {}
+        )
+
+        val chain = client.fetchOptionChain("NSE_INDEX|Nifty 50")
+        assertNull(chain.apiReportedPcr)
+
+        val expectedPcr = (2_900_400.0 + 4_000_000.0 + 2_500_000.0) / (10_000.0 + 3_000_000.0 + 3_600_000.0)
+        val snapshot = chain.toDerivativesChainSnapshot("NIFTY 50", openMarketMs)
+        val snapPcr = requireNotNull(snapshot.pcr)
+        assertEquals(expectedPcr, snapPcr, 1e-6)
+        assertFalse(snapPcr > 10.0)
+
+        // Verify engine propagation uses chain-wide PCR, never lowest-strike 290.04
+        val bull15m = makeTrendingSpotSnapshot("NSE_INDEX|Nifty 50", 15, 24350.0, 5.0)
+        val bull3m = makeTrendingSpotSnapshot("NSE_INDEX|Nifty 50", 3, 24420.0, 3.0)
+        val analysis = NiftyBankNiftyOptionsEngine.evaluateOptionsIntelligence(
+            indexName = "NIFTY 50",
+            instrumentKey = "NSE_INDEX|Nifty 50",
+            chainResult = chain,
+            spotPriceOverride = 24510.0,
+            spotDataStatus = DataStatus.LIVE,
+            snapshot15m = bull15m,
+            snapshot3m = bull3m,
+            nowEpochMs = openMarketMs
+        )
+        assertNotNull(analysis.pcr)
+        assertEquals(expectedPcr, analysis.pcr!!, 1e-6)
+        assertEquals(OptionSetupAction.BUY_CE_CANDIDATE, analysis.setupAction)
+    }
+
+    @Test
+    fun `BUG11A zero total Call OI or invalid OI returns null PCR even if per-strike or apiReportedPcr present`() {
+        val zeroCeLeg = UpstoxOptionLegData("K1", 100.0, 95.0, 5.0, 1000L, 0L, null, null, null, null, null, null, null, null, null, null, null, null)
+        val peLeg = UpstoxOptionLegData("K2", 100.0, 95.0, 5.0, 1000L, 500_000L, null, null, null, null, null, null, null, null, null, null, null, null)
+        val zeroCallChain = UpstoxOptionChainResult(
+            instrumentKey = "NSE_INDEX|Nifty 50",
+            expiryDate = "2026-12-10",
+            availableExpiries = listOf("2026-12-10"),
+            lotSize = 75,
+            apiStatus = UpstoxOptionApiStatus.SUCCESS,
+            strikes = listOf(
+                UpstoxOptionStrikeEntry(24400.0, "2026-12-10", "NSE_INDEX|Nifty 50", 24510.0, 290.04, zeroCeLeg, peLeg),
+                UpstoxOptionStrikeEntry(24500.0, "2026-12-10", "NSE_INDEX|Nifty 50", 24510.0, 1.50, zeroCeLeg, peLeg)
+            ),
+            underlyingSpotPrice = 24510.0,
+            apiReportedPcr = 290.04,
+            fetchedAtMs = openMarketMs - 5_000L
+        )
+        val zeroCallSnap = zeroCallChain.toDerivativesChainSnapshot("NIFTY 50", openMarketMs)
+        assertNull(zeroCallSnap.pcr)
+
+        val missingCallChain = zeroCallChain.copy(
+            strikes = listOf(
+                UpstoxOptionStrikeEntry(24500.0, "2026-12-10", "NSE_INDEX|Nifty 50", 24510.0, 290.04, null, peLeg)
+            )
+        )
+        assertNull(missingCallChain.toDerivativesChainSnapshot("NIFTY 50", openMarketMs).pcr)
+
+        val negCeLeg = zeroCeLeg.copy(oi = -25L)
+        val negChain = zeroCallChain.copy(
+            strikes = listOf(
+                UpstoxOptionStrikeEntry(24400.0, "2026-12-10", "NSE_INDEX|Nifty 50", 24510.0, 290.04, peLeg, peLeg),
+                UpstoxOptionStrikeEntry(24500.0, "2026-12-10", "NSE_INDEX|Nifty 50", 24510.0, 1.50, negCeLeg, peLeg)
+            )
+        )
+        assertNull(negChain.toDerivativesChainSnapshot("NIFTY 50", openMarketMs).pcr)
+    }
+
+    @Test
+    fun `BUG11A genuine extreme chain-wide PCR from complete chain totals is preserved without artificial cap`() = runBlocking {
+        val tokenStorage = InMemoryUpstoxTokenStorage("test-token-pcr-extreme")
+        val client = UpstoxOptionChainClient(
+            tokenStorage = tokenStorage,
+            okHttpClient = buildMockClient { url ->
+                if (url.contains("/v2/option/contract")) {
+                    200 to """{"status":"success","data":[{"instrument_key":"NSE_FO|43101","expiry":"2026-12-10","strike_price":24500.0,"lot_size":75}]}"""
+                } else {
+                    // Complete chain total Put OI = 2,900,400 + 2,900,400 = 5,800,800
+                    // Complete chain total Call OI = 10,000 + 10,000 = 20,000
+                    // True chain-wide PCR = 290.04
+                    200 to """
+                        {
+                          "status": "success",
+                          "data": [
+                            {
+                              "expiry": "2026-12-10",
+                              "strike_price": 24400.0,
+                              "underlying_key": "NSE_INDEX|Nifty 50",
+                              "underlying_spot_price": 24510.0,
+                              "call_options": { "instrument_key": "NSE_FO|CE_24400", "market_data": { "ltp": 210.0, "oi": 10000 } },
+                              "put_options": { "instrument_key": "NSE_FO|PE_24400", "market_data": { "ltp": 60.0, "oi": 2900400 } }
+                            },
+                            {
+                              "expiry": "2026-12-10",
+                              "strike_price": 24500.0,
+                              "underlying_key": "NSE_INDEX|Nifty 50",
+                              "underlying_spot_price": 24510.0,
+                              "call_options": { "instrument_key": "NSE_FO|CE_24500", "market_data": { "ltp": 140.0, "oi": 10000 } },
+                              "put_options": { "instrument_key": "NSE_FO|PE_24500", "market_data": { "ltp": 120.0, "oi": 2900400 } }
+                            }
+                          ]
+                        }
+                    """.trimIndent()
+                }
+            },
+            nowProviderMs = { openMarketMs - 5_000L },
+            backoffDelayFn = {}
+        )
+        val chain = client.fetchOptionChain("NSE_INDEX|Nifty 50")
+        val snap = chain.toDerivativesChainSnapshot("NIFTY 50", openMarketMs)
+        assertNotNull(snap.pcr)
+        assertEquals(290.04, snap.pcr!!, 1e-6)
+        assertEquals(290.04, AdvancedOptionsIntelligenceEngine.calculatePcr(snap.strikeRows)!!, 1e-6)
     }
 }

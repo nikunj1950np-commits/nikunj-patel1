@@ -13,6 +13,7 @@ import com.example.domain.engine.NiftyOptionSignalEngine
 import com.example.domain.engine.OhlcvBar
 import com.example.domain.engine.OptionActionRecommendation
 import com.example.domain.model.BreakoutScannerItem
+import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.DataStatus
 import com.example.domain.model.DerivativesChainSnapshot
 import com.example.domain.model.FiiDiiFlowData
@@ -28,6 +29,7 @@ import com.example.domain.model.SmartAlertItem
 import com.example.domain.model.SmartAlertRuleType
 import com.example.domain.model.StockTechnicals
 import com.example.domain.model.UnusualOiAlert
+import com.example.ui.screens.resolveDashboardOptionsTileDisplay
 import com.example.ui.viewmodel.MarketTerminalViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -135,29 +137,57 @@ class Bug09DerivativesSafetyTest {
     }
 
     private fun makeBullIntradayBars(count: Int = 45, intervalSec: Long = 300L, startPrice: Double = 24250.0): List<OhlcvBar> {
+        val istTz = TimeZone.getTimeZone("Asia/Kolkata")
+        val priorFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply { timeZone = istTz }
+        val priorCloseSec = priorFmt.parse("2026-12-03 15:25:00")!!.time / 1000L
+        val sessionOpenSec = priorFmt.parse("2026-12-04 09:15:00")!!.time / 1000L
+
+        val sessionBarCount = 27.coerceAtMost(count)
+        val priorBarCount = (count - sessionBarCount).coerceAtLeast(0)
         var price = startPrice
-        val endSec = (openMarketMs / 1000L) - intervalSec
-        return (0 until count).map { i ->
-            val pctMove = when {
-                i < count - 16 -> if (i % 2 == 0) 0.004 else -0.0038
-                i == count - 14 || i == count - 11 || i == count - 8 || i == count - 5 || i == count - 3 -> -0.0045
-                i == count - 1 -> 0.011
-                else -> 0.0065
-            }
+        val bars = mutableListOf<OhlcvBar>()
+
+        for (i in 0 until priorBarCount) {
+            val pctMove = if (i % 5 == 3) -0.0014 else 0.0014
             val open = price
-            val close = price * (1.0 + pctMove)
-            val high = maxOf(open, close) * 1.003
-            val low = minOf(open, close) * 0.997
+            val close = open * (1.0 + pctMove)
+            val high = maxOf(open, close) + 6.0
+            val low = minOf(open, close) - 6.0
             price = close
-            OhlcvBar(
-                timestampSec = endSec - (count - 1 - i) * intervalSec,
+            bars += OhlcvBar(
+                timestampSec = priorCloseSec - (priorBarCount - 1 - i) * intervalSec,
                 open = open,
                 high = high,
                 low = low,
                 close = close,
-                volume = 250_000L
+                volume = 200_000L
             )
         }
+
+        val sessionMoves = listOf(
+            0.0015, 0.0015, 0.0015, -0.0012, -0.0010, // SH1, SL1
+            0.0016, 0.0016, 0.0014, -0.0012, -0.0010, // SH2, SL2
+            0.0015, 0.0015, -0.0011, // SH3, SL3
+            0.0014, 0.0014, 0.0014, -0.0010, // SH4, SL4
+            0.0014, 0.0014, 0.0015, 0.0015, 0.0016, 0.0016, 0.0017, 0.0018, 0.0019, 0.0020
+        )
+        for (i in 0 until sessionBarCount) {
+            val pctMove = sessionMoves[i % sessionMoves.size]
+            val open = price
+            val close = open * (1.0 + pctMove)
+            val high = maxOf(open, close) + if (i == 2 || i == 7 || i == 11 || i == 15) 14.0 else 5.0
+            val low = minOf(open, close) - if (i == 4 || i == 9 || i == 12 || i == 16) 14.0 else 5.0
+            price = close
+            bars += OhlcvBar(
+                timestampSec = sessionOpenSec + i * intervalSec,
+                open = open,
+                high = high,
+                low = low,
+                close = close,
+                volume = if (i >= sessionBarCount - 5) 450_000L else 250_000L
+            )
+        }
+        return bars
     }
 
     private val bullTechnicals = StockTechnicals(
@@ -492,6 +522,7 @@ class Bug09DerivativesSafetyTest {
             niftyDerivatives = makeDerivativesSnapshot("NIFTY 50", DataStatus.LIVE, openMarketMs - 15_000L, pcr = 1.40),
             bankNiftyDerivatives = null,
             nowEpochMs = openMarketMs,
+            timeframe = ChartTimeframe.M5,
             intradayBarsBySymbol = mapOf("^NSEI" to intradayBars)
         )
         val liveNiftyTip = liveTips.first { it.symbol == "^NSEI" }
@@ -519,6 +550,7 @@ class Bug09DerivativesSafetyTest {
                 niftyDerivatives = makeDerivativesSnapshot("NIFTY 50", status, ts, pcr = 1.40),
                 bankNiftyDerivatives = null,
                 nowEpochMs = openMarketMs,
+                timeframe = ChartTimeframe.M5,
                 intradayBarsBySymbol = mapOf("^NSEI" to intradayBars)
             )
             val tip = badTips.first { it.symbol == "^NSEI" }
@@ -718,5 +750,157 @@ class Bug09DerivativesSafetyTest {
         val zeroTsSnap = badOiChain.copy(fetchedAtMs = 0L)
             .toDerivativesChainSnapshot("NIFTY 50", openMarketMs)
         assertEquals(DataStatus.UNAVAILABLE, zeroTsSnap.dataStatus)
+    }
+
+    // =========================================================================
+    // 7. BUG-11A DASHBOARD PCR/STATUS SYNCHRONIZATION & ENGINE PROPAGATION
+    // =========================================================================
+
+    @Test
+    fun `BUG11A Dashboard options tile never displays stale or unsanitized PCR alongside non-LIVE status`() {
+        // 1. Null derivatives -> UNAVAILABLE + null PCR (no silent fallback to niftyOptionsIntelligence)
+        val nullDisplay = resolveDashboardOptionsTileDisplay(niftyDerivatives = null)
+        assertEquals(DataStatus.UNAVAILABLE, nullDisplay.status)
+        assertNull(nullDisplay.pcr)
+        assertNull(nullDisplay.maxPainStrike)
+
+        // 2. Non-LIVE / unsanitized snapshots carrying stale PCR values must clear displayed PCR and MaxPain
+        for (badStatus in listOf(
+            DataStatus.UNAVAILABLE,
+            DataStatus.STALE,
+            DataStatus.EOD,
+            DataStatus.DELAYED,
+            DataStatus.REST_SNAPSHOT,
+            DataStatus.HISTORICAL,
+            DataStatus.DEMO
+        )) {
+            val unsanitized = makeDerivativesSnapshot(
+                indexName = "NIFTY 50",
+                status = badStatus,
+                timestampMs = openMarketMs - 30_000L,
+                pcr = 290.04
+            )
+            val display = resolveDashboardOptionsTileDisplay(unsanitized)
+            assertEquals(badStatus, display.status)
+            assertNull("PCR must be hidden for $badStatus even if snapshot carries old PCR", display.pcr)
+            assertNull("MaxPain must be hidden for $badStatus", display.maxPainStrike)
+        }
+
+        // 3. LIVE snapshot with invalid timestamp (<= 0L) downgrades to UNAVAILABLE with null PCR
+        val invalidTsLive = makeDerivativesSnapshot(
+            indexName = "NIFTY 50",
+            status = DataStatus.LIVE,
+            timestampMs = 0L,
+            pcr = 1.42
+        )
+        val invalidTsDisplay = resolveDashboardOptionsTileDisplay(invalidTsLive)
+        assertEquals(DataStatus.UNAVAILABLE, invalidTsDisplay.status)
+        assertNull(invalidTsDisplay.pcr)
+        assertNull(invalidTsDisplay.maxPainStrike)
+
+        // 4. Legitimate LIVE snapshot preserves both standard and extreme valid chain-wide PCR
+        val liveNormal = makeDerivativesSnapshot(
+            indexName = "NIFTY 50",
+            status = DataStatus.LIVE,
+            timestampMs = openMarketMs - 10_000L,
+            pcr = 1.42
+        )
+        val normalDisplay = resolveDashboardOptionsTileDisplay(liveNormal)
+        assertEquals(DataStatus.LIVE, normalDisplay.status)
+        assertEquals(1.42, normalDisplay.pcr!!, 1e-6)
+        assertEquals(24500.0, normalDisplay.maxPainStrike!!, 1e-6)
+
+        val liveExtreme = makeDerivativesSnapshot(
+            indexName = "NIFTY 50",
+            status = DataStatus.LIVE,
+            timestampMs = openMarketMs - 10_000L,
+            pcr = 290.04
+        )
+        val extremeDisplay = resolveDashboardOptionsTileDisplay(liveExtreme)
+        assertEquals(DataStatus.LIVE, extremeDisplay.status)
+        assertEquals(290.04, extremeDisplay.pcr!!, 1e-6)
+    }
+
+    @Test
+    fun `BUG11A chain-wide PCR overrides lowest-strike apiReportedPcr and propagates cleanly to decision and trading engines`() {
+        val lowCe = UpstoxOptionLegData("CE_24000", 540.0, 500.0, 40.0, 12_000L, 10_000L, 12_000L, -2_000L, 539.0, 75L, 541.0, 75L, 0.85, 0.001, -8.0, 7.0, 14.0, 80.0)
+        val lowPe = UpstoxOptionLegData("PE_24000", 12.0, 18.0, -6.0, 190_000L, 2_900_400L, 2_500_000L, 400_400L, 11.8, 150L, 12.2, 150L, -0.15, 0.001, -5.0, 6.0, 14.0, 20.0)
+        val atmCe = UpstoxOptionLegData("CE_24500", 155.0, 130.0, 25.0, 250_000L, 3_000_000L, 3_300_000L, -300_000L, 154.5, 300L, 155.5, 300L, 0.54, 0.0012, -13.0, 11.0, 13.5, 52.0)
+        val atmPe = UpstoxOptionLegData("PE_24500", 118.0, 140.0, -22.0, 310_000L, 4_000_000L, 3_400_000L, 600_000L, 117.6, 300L, 118.4, 300L, -0.46, 0.0012, -12.5, 10.8, 13.9, 48.0)
+
+        val chainResult = UpstoxOptionChainResult(
+            instrumentKey = "NSE_INDEX|Nifty 50",
+            expiryDate = "2026-12-10",
+            availableExpiries = listOf("2026-12-10"),
+            lotSize = 75,
+            apiStatus = UpstoxOptionApiStatus.SUCCESS,
+            strikes = listOf(
+                UpstoxOptionStrikeEntry(24000.0, "2026-12-10", "NSE_INDEX|Nifty 50", 24520.0, 290.04, lowCe, lowPe),
+                UpstoxOptionStrikeEntry(24500.0, "2026-12-10", "NSE_INDEX|Nifty 50", 24520.0, 1.33, atmCe, atmPe)
+            ),
+            underlyingSpotPrice = 24520.0,
+            apiReportedPcr = 290.04,
+            fetchedAtMs = openMarketMs - 10_000L
+        )
+
+        val expectedChainPcr = (2_900_400.0 + 4_000_000.0) / (10_000.0 + 3_000_000.0) // 2.29249...
+        val rawSnap = chainResult.toDerivativesChainSnapshot("NIFTY 50", openMarketMs)
+        assertEquals(expectedChainPcr, rawSnap.pcr!!, 1e-6)
+
+        // When promoted to LIVE (fresh broker feed), verify downstream engines receive 2.29 (not 290.04)
+        val liveDeriv = rawSnap.copy(dataStatus = DataStatus.LIVE)
+        val bars = makeBullDailyBars()
+        val intradayBars = makeBullIntradayBars()
+        val livePrice = intradayBars.last().close * 1.005
+        val indices = mapOf(
+            "^NSEI" to IndexQuote(
+                "^NSEI", "Nifty 50", "निफ्टी 50",
+                livePrice, 150.0, 0.62,
+                intradayBars.first().open, livePrice * 1.002, intradayBars.minOf { it.low },
+                DataStatus.LIVE, "UPSTOX WS", openMarketMs - 5_000L
+            )
+        )
+
+        val decisionSnap = MarketDecisionEngine.computeDecisionSnapshot(
+            indices = indices,
+            indexDailyBars = mapOf("^NSEI" to bars),
+            macroQuotes = listOf(MacroQuote("INDIAVIX", "^INDIAVIX", "India VIX", "इंडिया VIX", "", 13.5, -2.1, DataStatus.LIVE, "UPSTOX WS", openMarketMs - 5_000L)),
+            fiiDiiFlow = FiiDiiFlowData("04-Dec-2026", null, null, null, null, null, null, DataStatus.UNAVAILABLE, "NSE", "Unavailable"),
+            niftyDerivatives = liveDeriv,
+            bankNiftyDerivatives = null,
+            breadthByUniverse = emptyMap(),
+            sectorMetrics = emptyList(),
+            officialNews = emptyList(),
+            nowEpochMs = openMarketMs
+        )
+        val pcrFactor = decisionSnap.factors.first { it.id == "OPTION_CHAIN_PCR" }
+        assertTrue(pcrFactor.isAvailable)
+        assertTrue(pcrFactor.currentValue.contains("2.29"))
+        assertFalse(pcrFactor.currentValue.contains("290.04"))
+
+        val tips = AdvancedTradingEngine.generateIntradayTips(
+            indices = indices,
+            indexDailyBars = mapOf("^NSEI" to bars),
+            stockQuotes = emptyMap(),
+            breadthByUniverse = emptyMap(),
+            niftyDerivatives = liveDeriv,
+            bankNiftyDerivatives = null,
+            nowEpochMs = openMarketMs,
+            timeframe = ChartTimeframe.M5,
+            intradayBarsBySymbol = mapOf("^NSEI" to intradayBars)
+        )
+        val tip = tips.first { it.symbol == "^NSEI" }
+        assertTrue(tip.oiPcrSummary.contains("2.29"))
+        assertFalse(tip.oiPcrSummary.contains("290.04"))
+
+        val resolved = NiftyOptionSignalEngine.resolveOiPcrInputs(
+            explicitPcr = null,
+            explicitOiAligned = null,
+            derivatives = liveDeriv,
+            isCeDirection = true,
+            nowEpochMs = openMarketMs
+        )
+        assertEquals(expectedChainPcr, resolved.first!!, 1e-6)
+        assertTrue(resolved.second)
     }
 }

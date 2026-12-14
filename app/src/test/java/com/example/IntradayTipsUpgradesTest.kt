@@ -20,22 +20,77 @@ import org.junit.Test
 
 class IntradayTipsUpgradesTest {
 
-    private fun liveMarketEpochIst(): Long {
+    private fun liveMarketEpochIst(hour: Int = 11, minute: Int = 0, day: Int = 10): Long {
         return java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Kolkata")).apply {
             clear()
             set(java.util.Calendar.YEAR, 2026)
             set(java.util.Calendar.MONTH, java.util.Calendar.JUNE)
-            set(java.util.Calendar.DAY_OF_MONTH, 10)
-            set(java.util.Calendar.HOUR_OF_DAY, 11)
-            set(java.util.Calendar.MINUTE, 0)
+            set(java.util.Calendar.DAY_OF_MONTH, day)
+            set(java.util.Calendar.HOUR_OF_DAY, hour)
+            set(java.util.Calendar.MINUTE, minute)
             set(java.util.Calendar.SECOND, 0)
             set(java.util.Calendar.MILLISECOND, 0)
         }.timeInMillis
     }
 
+    private fun buildBull15mTwoSessionBars(
+        startPrice: Double,
+        targetFinalClose: Double
+    ): List<OhlcvBar> {
+        // 25 prior-session 15m bars on 2026-06-09 (09:15..15:15 IST) + 15 current-session 15m bars on 2026-06-10 (09:15..12:45 IST, closed by 13:00 IST)
+        val totalSpan = (targetFinalClose - startPrice).coerceAtLeast(1.0)
+        val stepUnit = totalSpan / 58.0
+        val priorUnits = List(25) { i -> if (i % 5 == 3) -0.8 else 1.5 } // net +26.0 units
+        val sessionUnits = listOf(
+            1.6, 1.8, -1.2, -1.0, // SH1 at 1, SL1 at 3
+            2.2, 2.2, 1.8, -1.2, // SH2 at 6, SL2 at 7
+            2.2, 2.2, -1.0, // SH3 at 9, SL3 at 10
+            2.5, 2.8, 3.0, 3.2 // Clean breakout rally 11..14 (net +23.1)
+        )
+        val allUnits = priorUnits + sessionUnits
+        val totalRawUnits = allUnits.sum()
+        val unitScale = totalSpan / totalRawUnits
+
+        val priorStartSec = liveMarketEpochIst(9, 15, day = 9) / 1000L
+        val sessionStartSec = liveMarketEpochIst(9, 15, day = 10) / 1000L
+        val bars = mutableListOf<OhlcvBar>()
+        var cur = startPrice
+
+        for (i in 0 until 25) {
+            val open = cur
+            val close = open + priorUnits[i] * unitScale
+            val spread = targetFinalClose * 0.0005
+            cur = close
+            bars += OhlcvBar(
+                timestampSec = priorStartSec + i * 900L,
+                open = open,
+                high = maxOf(open, close) + spread,
+                low = minOf(open, close) - spread,
+                close = close,
+                volume = 400_000L + i * 5_000L
+            )
+        }
+        for (i in sessionUnits.indices) {
+            val open = cur
+            val close = open + sessionUnits[i] * unitScale
+            val highWick = targetFinalClose * if (i == 1 || i == 6 || i == 9) 0.0010 else 0.0003
+            val lowWick = targetFinalClose * if (i == 3 || i == 7 || i == 10) 0.0010 else 0.0003
+            cur = close
+            bars += OhlcvBar(
+                timestampSec = sessionStartSec + i * 900L,
+                open = open,
+                high = maxOf(open, close) + highWick,
+                low = minOf(open, close) - lowWick,
+                close = close,
+                volume = if (i >= 11) 900_000L else 450_000L
+            )
+        }
+        return bars
+    }
+
     @Test
     fun testIndexTip_generatesOptionContractDetailsWhenDerivativesAvailable() {
-        val now = liveMarketEpochIst()
+        val now = liveMarketEpochIst(13, 0)
         val niftyQuote = IndexQuote(
             symbol = "^NSEI",
             nameEn = "NIFTY 50",
@@ -51,10 +106,10 @@ class IntradayTipsUpgradesTest {
             lastUpdatedEpochMs = now
         )
 
-        val bullishBars = (1..25).map { i ->
-            val p = 24000.0 + i * 20.0
-            OhlcvBar(now - (25 - i) * 60000L, p - 10, p + 15, p - 15, p, 500000L)
-        }
+        val bullish15mBars = buildBull15mTwoSessionBars(
+            startPrice = 24050.0,
+            targetFinalClose = 24470.0
+        )
 
         val strikeRows = listOf(
             OptionChainStrikeRow(
@@ -117,12 +172,13 @@ class IntradayTipsUpgradesTest {
 
         val tips = AdvancedTradingEngine.generateIntradayTips(
             indices = mapOf("^NSEI" to niftyQuote),
-            indexDailyBars = mapOf("^NSEI" to bullishBars),
+            indexDailyBars = emptyMap(),
             stockQuotes = emptyMap(),
             breadthByUniverse = mapOf(MarketUniverse.NIFTY_50 to breadth),
             niftyDerivatives = derivatives,
             bankNiftyDerivatives = null,
-            nowEpochMs = now
+            nowEpochMs = now,
+            intradayBarsBySymbol = mapOf("^NSEI" to bullish15mBars)
         )
 
         val niftyTip = tips.firstOrNull { it.symbol == "^NSEI" }
@@ -132,13 +188,13 @@ class IntradayTipsUpgradesTest {
         assertEquals("CE", niftyTip.optionType)
         assertEquals(145.50, niftyTip.optionPremium ?: 0.0, 0.01)
         assertEquals("28-NOV-2026", niftyTip.optionExpiry)
-        assertEquals("15m (Daily Context)", niftyTip.timeframe)
+        assertEquals("15m", niftyTip.timeframe)
         assertTrue(niftyTip.setupType.contains("Bullish Index Options"))
     }
 
     @Test
     fun testStockTips_scansAndRanksBullishAndBearishOpportunities() {
-        val now = liveMarketEpochIst()
+        val now = liveMarketEpochIst(13, 0)
 
         // Stock 1: Strong bullish setup
         val bullStock = StockQuote(
@@ -169,6 +225,10 @@ class IntradayTipsUpgradesTest {
             dataStatus = DataStatus.LIVE,
             lastUpdatedEpochMs = now
         )
+        val bullReliance15mBars = buildBull15mTwoSessionBars(
+            startPrice = 2875.0,
+            targetFinalClose = 2942.0
+        )
 
         // Stock 2: Flat / sideways stock (must stay WAIT or NO_TRADE)
         val flatStock = StockQuote(
@@ -198,6 +258,15 @@ class IntradayTipsUpgradesTest {
             dataStatus = DataStatus.LIVE,
             lastUpdatedEpochMs = now
         )
+        val priorFlatSec = liveMarketEpochIst(9, 15, day = 9) / 1000L
+        val sessionFlatSec = liveMarketEpochIst(9, 15, day = 10) / 1000L
+        val flatTcs15mBars = (0 until 25).map { i ->
+            val p = 3800.0 + if (i % 2 == 0) 1.5 else -1.5
+            OhlcvBar(priorFlatSec + i * 900L, p - 0.5, p + 2.0, p - 2.0, p, 200_000L)
+        } + (0 until 15).map { i ->
+            val p = 3800.0 + if (i % 2 == 0) 1.5 else -1.5
+            OhlcvBar(sessionFlatSec + i * 900L, p - 0.5, p + 2.0, p - 2.0, p, 200_000L)
+        }
 
         val tips = AdvancedTradingEngine.generateIntradayTips(
             indices = emptyMap(),
@@ -206,7 +275,11 @@ class IntradayTipsUpgradesTest {
             breadthByUniverse = emptyMap(),
             niftyDerivatives = null,
             bankNiftyDerivatives = null,
-            nowEpochMs = now
+            nowEpochMs = now,
+            intradayBarsBySymbol = mapOf(
+                "RELIANCE.NS" to bullReliance15mBars,
+                "TCS.NS" to flatTcs15mBars
+            )
         )
 
         val relTip = tips.firstOrNull { it.symbol == "RELIANCE.NS" }
@@ -226,23 +299,59 @@ class IntradayTipsUpgradesTest {
 
     @Test
     fun testChartBasedOhlcvAnalysis_computesAllIndicatorsAcrossTimeframesAndRejectsTraps() {
-        val now = liveMarketEpochIst()
-        // Build 90 1m bars with clear uptrend + volume expansion for 3m resampling (30 bars)
-        val oneMinBars = (0 until 90).map { i ->
-            val base = 1000.0 + i * 2.5
-            OhlcvBar(
-                timestampSec = (now / 1000L) - (90 - i) * 60L,
-                open = base - 0.8,
-                high = base + 2.0,
-                low = base - 1.2,
-                close = base + 1.5,
-                volume = if (i >= 84) 450_000L else 120_000L
+        val now = liveMarketEpochIst(11, 0)
+        // Build 45 prior-session 1m bars (2026-06-09 14:45..15:29) + 105 current-session 1m bars (2026-06-10 09:15..10:59) -> 50 3m bars (15 prior + 35 current-session)
+        val prior1mStartSec = liveMarketEpochIst(14, 45, day = 9) / 1000L
+        val session1mStartSec = liveMarketEpochIst(9, 15, day = 10) / 1000L
+        val oneMinBars = mutableListOf<OhlcvBar>()
+        var price = 1000.0
+        for (i in 0 until 45) {
+            val pct = if (i % 9 in 6..7) -0.0008 else 0.0010
+            val open = price
+            val close = open * (1.0 + pct)
+            price = close
+            oneMinBars += OhlcvBar(
+                timestampSec = prior1mStartSec + i * 60L,
+                open = open,
+                high = maxOf(open, close) + 0.4,
+                low = minOf(open, close) - 0.4,
+                close = close,
+                volume = 120_000L
             )
         }
+        // Construct 35 3m waves (3 1m bars per 3m bar) so resampled 3m bars have clear HH/HL swing pivots + strong breakout close
+        val threeMinSessionMoves = List(35) { j ->
+            when {
+                j in 4..6 || j in 13..15 || j in 22..24 -> -0.0022 // 3 clean higher-low pullbacks -> 3 swing highs & 3 swing lows
+                j >= 29 -> 0.0028 // Strong breakout tail
+                else -> 0.0018
+            }
+        }
+        for (j in 0 until 35) {
+            val barMove = threeMinSessionMoves[j]
+            val per1mMove = barMove / 3.0
+            val isPeak3m = (j == 3 || j == 12 || j == 21)
+            val isTrough3m = (j == 6 || j == 15 || j == 24)
+            for (k in 0 until 3) {
+                val open = price
+                val close = open * (1.0 + per1mMove)
+                val highExtra = if (isPeak3m && k == 1) 0.9 else 0.35
+                val lowExtra = if (isTrough3m && k == 1) 0.9 else 0.35
+                price = close
+                oneMinBars += OhlcvBar(
+                    timestampSec = session1mStartSec + (j * 3 + k) * 60L,
+                    open = open,
+                    high = maxOf(open, close) + highExtra,
+                    low = minOf(open, close) - lowExtra,
+                    close = close,
+                    volume = if (j >= 30) 450_000L else 120_000L
+                )
+            }
+        }
         val bars3m = com.example.domain.engine.TechnicalIndicatorEngine.resampleBars(oneMinBars, 3)
-        assertEquals(30, bars3m.size)
+        assertEquals(50, bars3m.size)
 
-        val bullPrice = bars3m.last().close
+        val bullPrice = bars3m.last().close + 1.5
         val bullStock = StockQuote(
             symbol = "SBIN.NS",
             shortSymbol = "SBIN",
@@ -272,12 +381,16 @@ class IntradayTipsUpgradesTest {
             lastUpdatedEpochMs = now
         )
 
-        // Trap stock: False Breakout (Bull Trap) where prior bar spiked above resistance and latest bar closed weak below it
-        val trapBars = (0 until 30).map { i ->
+        // Trap stock: 15 prior-session 3m bars + 35 current-session 3m bars with False Breakout (Bull Trap) on final 2 bars
+        val prior3mStartSec = prior1mStartSec
+        val session3mStartSec = session1mStartSec
+        val trapBars = (0 until 15).map { i ->
+            OhlcvBar(prior3mStartSec + i * 180L, 498.0, 504.0, 495.0, 500.0, 150_000L)
+        } + (0 until 35).map { i ->
             when (i) {
-                28 -> OhlcvBar((now / 1000L) - 600L, 500.0, 520.0, 498.0, 504.0, 400_000L)
-                29 -> OhlcvBar((now / 1000L) - 300L, 504.0, 505.0, 495.0, 496.0, 350_000L)
-                else -> OhlcvBar((now / 1000L) - (30 - i) * 300L, 498.0, 504.0, 495.0, 500.0, 150_000L)
+                33 -> OhlcvBar(session3mStartSec + i * 180L, 500.0, 520.0, 498.0, 504.0, 400_000L)
+                34 -> OhlcvBar(session3mStartSec + i * 180L, 504.0, 505.0, 495.0, 496.0, 350_000L)
+                else -> OhlcvBar(session3mStartSec + i * 180L, 498.0, 504.0, 495.0, 500.0, 150_000L)
             }
         }
         val trapStock = StockQuote(

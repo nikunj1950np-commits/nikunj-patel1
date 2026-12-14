@@ -111,18 +111,54 @@ class AdvancedTerminalUpgradeTest {
     @Test
     fun advancedTradingEngine_enforcesMultiConfirmationAndBlocksConflictedSignals() {
         val now = istEpoch(2026, 6, 10, 11, 0)
-        val bullishBars = (0 until 45).map { i ->
-            val p = 24000.0 + i * 35.0
-            OhlcvBar(
-                timestampSec = 1_700_000_000L + i * 86_400L,
-                open = p - 15.0,
-                high = p + 40.0,
-                low = p - 20.0,
-                close = p + 30.0,
-                volume = 2_000_000L + i * 60_000L
+        // Build 20 prior-session 5m bars (2026-06-09 13:50..15:25 IST) + 21 current-session 5m bars (2026-06-10 09:15..10:55 IST)
+        val prior5mStartSec = istEpoch(2026, 6, 9, 13, 50) / 1000L
+        val session5mStartSec = istEpoch(2026, 6, 10, 9, 15) / 1000L
+        val sessionMoves = listOf(
+            0.0025, 0.0025, 0.0025, -0.0020, -0.0020, // Wave 1: SH1 at 2, pullback to SL1 at 4
+            0.0028, 0.0028, 0.0028, 0.0020, -0.0022, -0.0018, // Wave 2: SH2 at 8, pullback to SL2 at 10
+            0.0026, 0.0026, 0.0026, 0.0024, -0.0015, // Wave 3: SH3 at 14, pullback to SL3 at 15
+            0.0025, 0.0028, 0.0030, 0.0032, 0.0035 // Breakout rally through bar 20
+        )
+        var runningPrice = 24000.0
+        val bullish5mBars = mutableListOf<OhlcvBar>()
+        for (i in 0 until 20) {
+            val pct = if (i % 5 == 3) -0.0015 else 0.0016
+            val open = runningPrice
+            val close = open * (1.0 + pct)
+            val high = maxOf(open, close) + 8.0
+            val low = minOf(open, close) - 8.0
+            runningPrice = close
+            bullish5mBars += OhlcvBar(
+                timestampSec = prior5mStartSec + i * 300L,
+                open = open,
+                high = high,
+                low = low,
+                close = close,
+                volume = 1_500_000L + i * 25_000L
             )
         }
-        val spot = bullishBars.last().close + 60.0
+        val sessionBarsOnly = mutableListOf<OhlcvBar>()
+        for (i in sessionMoves.indices) {
+            val pct = sessionMoves[i]
+            val open = runningPrice
+            val close = open * (1.0 + pct)
+            val high = maxOf(open, close) + if (i == 2 || i == 8 || i == 14) 16.0 else 7.0
+            val low = minOf(open, close) - if (i == 4 || i == 10 || i == 15) 16.0 else 7.0
+            runningPrice = close
+            val bar = OhlcvBar(
+                timestampSec = session5mStartSec + i * 300L,
+                open = open,
+                high = high,
+                low = low,
+                close = close,
+                volume = if (i >= 16) 2_800_000L else 1_600_000L
+            )
+            bullish5mBars += bar
+            sessionBarsOnly += bar
+        }
+
+        val spot = bullish5mBars.last().close + 30.0
         val niftyQuote = IndexQuote(
             symbol = "^NSEI",
             nameEn = "NIFTY 50",
@@ -130,9 +166,9 @@ class AdvancedTerminalUpgradeTest {
             price = spot,
             change = 240.0,
             changePercent = 0.95,
-            previousClose = bullishBars.last().close - 180.0,
+            previousClose = sessionBarsOnly.first().open - 120.0,
             dayHigh = spot + 10.0,
-            dayLow = spot - 220.0,
+            dayLow = sessionBarsOnly.minOf { it.low },
             dataStatus = DataStatus.LIVE,
             source = "Upstox V3 Feed",
             lastUpdatedEpochMs = now
@@ -202,12 +238,14 @@ class AdvancedTerminalUpgradeTest {
 
         val tips = AdvancedTradingEngine.generateIntradayTips(
             indices = mapOf("^NSEI" to niftyQuote),
-            indexDailyBars = mapOf("^NSEI" to bullishBars),
+            indexDailyBars = emptyMap(),
             stockQuotes = mapOf("RELIANCE.NS" to flatStock),
             breadthByUniverse = mapOf(MarketUniverse.NIFTY_50 to bullishBreadth),
             niftyDerivatives = bullishDeriv,
             bankNiftyDerivatives = null,
-            nowEpochMs = now
+            nowEpochMs = now,
+            timeframe = ChartTimeframe.M5,
+            intradayBarsBySymbol = mapOf("^NSEI" to bullish5mBars)
         )
 
         val niftyTip = tips.first { it.symbol == "^NSEI" }

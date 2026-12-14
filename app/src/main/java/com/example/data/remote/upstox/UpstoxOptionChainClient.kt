@@ -349,7 +349,6 @@ class UpstoxOptionChainClient(
             } else {
                 val parsedStrikes = parseChainPayload(exec.bodyBytes).sortedBy { it.strikePrice }
                 val spot = parsedStrikes.firstNotNullOfOrNull { it.underlyingSpotPrice }
-                val apiPcr = parsedStrikes.firstNotNullOfOrNull { it.pcr }
                 val status = if (parsedStrikes.isEmpty()) UpstoxOptionApiStatus.EMPTY else UpstoxOptionApiStatus.SUCCESS
 
                 UpstoxOptionChainResult(
@@ -361,7 +360,9 @@ class UpstoxOptionChainClient(
                     contractApiStatus = contractsRes.apiStatus,
                     strikes = parsedStrikes,
                     underlyingSpotPrice = spot,
-                    apiReportedPcr = apiPcr,
+                    // Upstox option chain JSON reports "pcr" per strike entry, not chain-wide;
+                    // chain-wide PCR must always be calculated from total valid Put OI / total valid Call OI.
+                    apiReportedPcr = null,
                     fetchedAtMs = completedAt,
                     errorMessage = if (parsedStrikes.isEmpty()) "Upstox option chain returned 0 strikes for $instrumentKey ($resolvedExpiry)." else null
                 )
@@ -925,8 +926,7 @@ fun UpstoxOptionChainResult.toDerivativesChainSnapshot(
         )
     }
 
-    val pcr = apiReportedPcr?.takeIf { it.isFinite() && it > 0.0 }
-        ?: AdvancedOptionsIntelligenceEngine.calculatePcr(rows)
+    val pcr = AdvancedOptionsIntelligenceEngine.calculatePcr(rows)
     val maxPain = if (rows.isNotEmpty()) AdvancedOptionsIntelligenceEngine.calculateMaxPain(rows) else null
 
     val isMarketOpen = MarketSessionEngine.evaluateSession(nowMs).isIndianExchangeOpen

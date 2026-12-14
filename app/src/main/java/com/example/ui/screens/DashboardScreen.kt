@@ -78,6 +78,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.DataStatus
+import com.example.domain.model.DerivativesChainSnapshot
 import com.example.domain.model.HistoricalBreadthPoint
 import com.example.domain.model.IndexListCategory
 import com.example.domain.model.IndexQuote
@@ -1629,6 +1630,7 @@ private fun QuickMarketInfoGrid(
             }
 
             // Tile 4: Option Chain Status
+            val optionsTile = resolveDashboardOptionsTileDisplay(state.niftyDerivatives)
             Surface(
                 color = CarbonSurface,
                 shape = RoundedCornerShape(8.dp),
@@ -1648,17 +1650,21 @@ private fun QuickMarketInfoGrid(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        DataStatusBadge(state.niftyDerivatives?.dataStatus ?: DataStatus.UNAVAILABLE, isHindi)
+                        DataStatusBadge(optionsTile.status, isHindi)
                     }
                     Spacer(Modifier.height(4.dp))
-                    val pcr = state.niftyDerivatives?.pcr ?: state.niftyOptionsIntelligence?.pcr
-                    val maxPain = state.niftyDerivatives?.maxPainStrike ?: state.niftyOptionsIntelligence?.maxPainStrike
+                    val pcr = optionsTile.pcr
+                    val maxPain = optionsTile.maxPainStrike
                     Text(
                         text = if (pcr != null) "PCR ${String.format(Locale.US, "%.2f", pcr)}" else "PCR: —",
                         style = MaterialTheme.typography.titleSmall,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
-                        color = if ((pcr ?: 1.0) >= 1.0) BullishEmerald else BearishCrimson
+                        color = when {
+                            pcr == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                            pcr >= 1.0 -> BullishEmerald
+                            else -> BearishCrimson
+                        }
                     )
                     Text(
                         text = if (maxPain != null) "Max Pain: ${String.format(Locale.US, "%,.0f", maxPain)}" else "Live Upstox F&O",
@@ -2807,3 +2813,43 @@ fun NiftyOptionSignalCard(
         }
     }
 }
+
+internal data class DashboardOptionsTileDisplay(
+    val status: DataStatus,
+    val pcr: Double?,
+    val maxPainStrike: Double?
+)
+
+internal fun resolveDashboardOptionsTileDisplay(
+    niftyDerivatives: DerivativesChainSnapshot?
+): DashboardOptionsTileDisplay {
+    if (niftyDerivatives == null) {
+        return DashboardOptionsTileDisplay(
+            status = DataStatus.UNAVAILABLE,
+            pcr = null,
+            maxPainStrike = null
+        )
+    }
+    val hasValidTimestamp = niftyDerivatives.lastUpdatedEpochMs > 0L
+    val effectiveStatus = when {
+        niftyDerivatives.dataStatus == DataStatus.LIVE && !hasValidTimestamp -> DataStatus.UNAVAILABLE
+        else -> niftyDerivatives.dataStatus
+    }
+    val isLiveValid = effectiveStatus == DataStatus.LIVE
+    val pcr = if (isLiveValid) {
+        niftyDerivatives.pcr?.takeIf { it.isFinite() && it > 0.0 }
+    } else {
+        null
+    }
+    val maxPainStrike = if (isLiveValid) {
+        niftyDerivatives.maxPainStrike?.takeIf { it.isFinite() && it > 0.0 }
+    } else {
+        null
+    }
+    return DashboardOptionsTileDisplay(
+        status = effectiveStatus,
+        pcr = pcr,
+        maxPainStrike = maxPainStrike
+    )
+}
+

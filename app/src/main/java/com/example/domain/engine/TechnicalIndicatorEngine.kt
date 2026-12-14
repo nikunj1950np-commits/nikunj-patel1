@@ -1,5 +1,6 @@
 package com.example.domain.engine
 
+import com.example.domain.model.MarketSessionPhase
 import com.example.domain.model.StockTechnicals
 import kotlin.math.abs
 
@@ -19,14 +20,18 @@ data class OhlcvBar(
 object TechnicalIndicatorEngine {
 
     fun calculateEmaSeries(closes: List<Double>, period: Int): List<Double> {
-        if (closes.size < period || period <= 0) return emptyList()
+        if (closes.size < period || period <= 0 || closes.any { !it.isFinite() }) return emptyList()
         val multiplier = 2.0 / (period + 1.0)
         val result = ArrayList<Double>(closes.size)
         var ema = closes.take(period).average()
+        if (!ema.isFinite()) return emptyList()
         repeat(period - 1) { result.add(Double.NaN) }
         result.add(ema)
         for (i in period until closes.size) {
-            ema = (closes[i] - ema) * multiplier + ema
+            val v = closes[i]
+            if (!v.isFinite()) return emptyList()
+            ema = (v - ema) * multiplier + ema
+            if (!ema.isFinite()) return emptyList()
             result.add(ema)
         }
         return result
@@ -34,29 +39,34 @@ object TechnicalIndicatorEngine {
 
     fun calculateEma(closes: List<Double>, period: Int): Double? {
         val series = calculateEmaSeries(closes, period)
-        return series.lastOrNull()?.takeIf { !it.isNaN() }
+        return series.lastOrNull()?.takeIf { it.isFinite() && !it.isNaN() }
     }
 
     fun calculateRsi(closes: List<Double>, period: Int = 14): Double? {
-        if (closes.size <= period) return null
+        if (closes.size <= period || closes.any { !it.isFinite() }) return null
         var gainSum = 0.0
         var lossSum = 0.0
         for (i in 1..period) {
             val delta = closes[i] - closes[i - 1]
+            if (!delta.isFinite()) return null
             if (delta >= 0) gainSum += delta else lossSum += abs(delta)
         }
         var avgGain = gainSum / period
         var avgLoss = lossSum / period
         for (i in (period + 1) until closes.size) {
             val delta = closes[i] - closes[i - 1]
+            if (!delta.isFinite()) return null
             val gain = if (delta > 0) delta else 0.0
             val loss = if (delta < 0) abs(delta) else 0.0
             avgGain = (avgGain * (period - 1) + gain) / period
             avgLoss = (avgLoss * (period - 1) + loss) / period
         }
+        if (!avgGain.isFinite() || !avgLoss.isFinite()) return null
         if (avgLoss == 0.0) return 100.0
         val rs = avgGain / avgLoss
-        return 100.0 - (100.0 / (1.0 + rs))
+        if (!rs.isFinite()) return null
+        val rsiVal = 100.0 - (100.0 / (1.0 + rs))
+        return if (rsiVal.isFinite()) rsiVal else null
     }
 
     data class MacdResult(val macd: Double, val signal: Double, val histogram: Double)
@@ -67,26 +77,137 @@ object TechnicalIndicatorEngine {
         slowPeriod: Int = 26,
         signalPeriod: Int = 9
     ): MacdResult? {
-        if (closes.size < slowPeriod + signalPeriod) return null
+        if (fastPeriod <= 0 ||
+            slowPeriod <= fastPeriod ||
+            signalPeriod <= 0 ||
+            closes.size.toLong() < slowPeriod.toLong() + signalPeriod.toLong() ||
+            closes.any { !it.isFinite() }
+        ) {
+            return null
+        }
         val emaFast = calculateEmaSeries(closes, fastPeriod)
         val emaSlow = calculateEmaSeries(closes, slowPeriod)
+        if (emaFast.isEmpty() || emaSlow.isEmpty()) return null
         val macdSeries = mutableListOf<Double>()
         for (i in closes.indices) {
             val f = emaFast.getOrNull(i) ?: Double.NaN
             val s = emaSlow.getOrNull(i) ?: Double.NaN
-            if (!f.isNaN() && !s.isNaN()) {
+            if (f.isFinite() && s.isFinite() && !f.isNaN() && !s.isNaN()) {
                 macdSeries.add(f - s)
             }
         }
-        if (macdSeries.size < signalPeriod) return null
+        if (macdSeries.size < signalPeriod || macdSeries.any { !it.isFinite() }) return null
         val signalSeries = calculateEmaSeries(macdSeries, signalPeriod)
-        val lastMacd = macdSeries.lastOrNull() ?: return null
-        val lastSignal = signalSeries.lastOrNull()?.takeIf { !it.isNaN() } ?: return null
+        val lastMacd = macdSeries.lastOrNull()?.takeIf { it.isFinite() } ?: return null
+        val lastSignal = signalSeries.lastOrNull()?.takeIf { it.isFinite() && !it.isNaN() } ?: return null
+        val hist = lastMacd - lastSignal
+        if (!lastMacd.isFinite() || !lastSignal.isFinite() || !hist.isFinite()) return null
         return MacdResult(
             macd = lastMacd,
             signal = lastSignal,
-            histogram = lastMacd - lastSignal
+            histogram = hist
         )
+    }
+
+    enum class BarValidationFailure(val code: String, val messageEn: String) {
+        INTRADAY_BARS_MISSING("INTRADAY_BARS_MISSING", "Intraday bars are missing or empty."),
+        INVALID_OHLC_DATA("INVALID_OHLC_DATA", "Invalid OHLCV values (non-finite, negative, or HL price violation)."),
+        WRONG_TIMEFRAME("WRONG_TIMEFRAME", "Candle timestamp spacing does not match expected timeframe interval."),
+        FORMING_CANDLE_EXCLUDED("FORMING_CANDLE_EXCLUDED", "Forming candle excluded from confirmed series."),
+        INSUFFICIENT_CONFIRMED_BARS("INSUFFICIENT_CONFIRMED_BARS", "Insufficient confirmed closed bars (< 35 required)."),
+        STALE_LAST_CLOSED_CANDLE("STALE_LAST_CLOSED_CANDLE", "Last closed candle is stale (> 15 min during live session).")
+    }
+
+    data class BarValidationResult(
+        val isValid: Boolean,
+        val confirmedBars: List<OhlcvBar>,
+        val failureCode: String? = null,
+        val failureReason: String? = null
+    )
+
+    fun validateIntradayBarSeries(
+        bars: List<OhlcvBar>,
+        timeframeMinutes: Int,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): BarValidationResult = validateIntradayBarSeriesInternal(
+        bars = bars,
+        timeframeMinutes = timeframeMinutes,
+        nowEpochMs = nowEpochMs,
+        minConfirmedBars = 35
+    )
+
+    private fun validateIntradayBarSeriesInternal(
+        bars: List<OhlcvBar>,
+        timeframeMinutes: Int,
+        nowEpochMs: Long,
+        minConfirmedBars: Int
+    ): BarValidationResult {
+        if (bars.isEmpty()) {
+            return BarValidationResult(false, emptyList(), BarValidationFailure.INTRADAY_BARS_MISSING.code, BarValidationFailure.INTRADAY_BARS_MISSING.messageEn)
+        }
+        if (timeframeMinutes <= 0 || timeframeMinutes.toLong() > Long.MAX_VALUE / 60_000L) {
+            return BarValidationResult(false, emptyList(), BarValidationFailure.WRONG_TIMEFRAME.code, "Invalid timeframeMinutes ($timeframeMinutes)")
+        }
+
+        val timeframeMs = timeframeMinutes.toLong() * 60_000L
+        val maxSafeTimestampSec = (Long.MAX_VALUE - timeframeMs) / 1000L
+
+        for ((idx, bar) in bars.withIndex()) {
+            if (bar.timestampSec <= 0L ||
+                bar.timestampSec > maxSafeTimestampSec ||
+                !bar.open.isFinite() || !bar.high.isFinite() || !bar.low.isFinite() || !bar.close.isFinite() ||
+                bar.open <= 0.0 || bar.high <= 0.0 || bar.low <= 0.0 || bar.close <= 0.0 ||
+                bar.volume < 0L ||
+                bar.high < maxOf(bar.open, bar.close) ||
+                bar.low > minOf(bar.open, bar.close) ||
+                bar.high < bar.low
+            ) {
+                return BarValidationResult(false, emptyList(), BarValidationFailure.INVALID_OHLC_DATA.code, "${BarValidationFailure.INVALID_OHLC_DATA.messageEn} at index $idx")
+            }
+        }
+
+        val expectedIntervalSec = timeframeMinutes * 60L
+        for (i in 0 until bars.size - 1) {
+            val curr = bars[i]
+            val next = bars[i + 1]
+            if (curr.timestampSec >= next.timestampSec) {
+                return BarValidationResult(false, emptyList(), BarValidationFailure.WRONG_TIMEFRAME.code, "Candles are not in strict chronological order at index $i")
+            }
+            val diffSec = next.timestampSec - curr.timestampSec
+            if (diffSec <= 0L || diffSec < expectedIntervalSec) {
+                return BarValidationResult(false, emptyList(), BarValidationFailure.WRONG_TIMEFRAME.code, "Timeframe spacing mismatch between bar $i and ${i + 1} (diff $diffSec sec, expected >= $expectedIntervalSec sec)")
+            }
+        }
+
+        val confirmedClosedBars = if (nowEpochMs <= 0L) {
+            emptyList()
+        } else {
+            bars.filter { bar ->
+                val barEndMs = (bar.timestampSec * 1000L) + timeframeMs
+                barEndMs <= nowEpochMs
+            }
+        }
+
+        if (confirmedClosedBars.isEmpty()) {
+            return BarValidationResult(false, emptyList(), BarValidationFailure.FORMING_CANDLE_EXCLUDED.code, BarValidationFailure.FORMING_CANDLE_EXCLUDED.messageEn)
+        }
+
+        val lastClosed = confirmedClosedBars.last()
+        val lastClosedAgeMs = nowEpochMs - ((lastClosed.timestampSec * 1000L) + timeframeMs)
+        if (lastClosedAgeMs > 15L * 60L * 1000L && MarketSessionEngine.evaluateSession(nowEpochMs).isIndianExchangeOpen) {
+            return BarValidationResult(false, emptyList(), BarValidationFailure.STALE_LAST_CLOSED_CANDLE.code, BarValidationFailure.STALE_LAST_CLOSED_CANDLE.messageEn)
+        }
+
+        if (confirmedClosedBars.size < minConfirmedBars) {
+            return BarValidationResult(
+                false,
+                emptyList(),
+                BarValidationFailure.INSUFFICIENT_CONFIRMED_BARS.code,
+                "Insufficient confirmed closed bars (found ${confirmedClosedBars.size}, need $minConfirmedBars)"
+            )
+        }
+
+        return BarValidationResult(true, confirmedClosedBars)
     }
 
     fun calculateVwap(intradayBars: List<OhlcvBar>): Double? {
@@ -373,7 +494,12 @@ object TechnicalIndicatorEngine {
         slowPeriod: Int = 26,
         signalPeriod: Int = 9
     ): MacdSeries {
-        if (closes.size < slowPeriod + signalPeriod) {
+        if (fastPeriod <= 0 ||
+            slowPeriod <= fastPeriod ||
+            signalPeriod <= 0 ||
+            closes.size.toLong() < slowPeriod.toLong() + signalPeriod.toLong() ||
+            closes.any { !it.isFinite() }
+        ) {
             return MacdSeries(emptyList(), emptyList(), emptyList())
         }
         val emaFast = calculateEmaSeries(closes, fastPeriod)
@@ -583,6 +709,263 @@ object TechnicalIndicatorEngine {
             isFalseBreakdown = isFalseBreakdown,
             summary = summary
         )
+    }
+
+    enum class MarketStructureState {
+        HIGHER_HIGH_HIGHER_LOW,
+        LOWER_HIGH_LOWER_LOW,
+        MIXED_OR_UNCONFIRMED
+    }
+
+    data class MarketStructureResult(
+        val state: MarketStructureState,
+        val reason: String,
+        val sessionBarCount: Int,
+        val swingHighCount: Int,
+        val swingLowCount: Int
+    )
+
+    fun minStructureBarsForTimeframe(timeframeMinutes: Int): Int? = when (timeframeMinutes) {
+        1 -> 35
+        3 -> 35
+        5 -> 20
+        10 -> 15
+        15 -> 12
+        else -> null
+    }
+
+    fun classifyMarketStructure(
+        bars: List<OhlcvBar>,
+        timeframeMinutes: Int,
+        nowEpochMs: Long
+    ): MarketStructureState = classifyMarketStructureWithResult(bars, timeframeMinutes, nowEpochMs).state
+
+    fun classifyMarketStructureWithResult(
+        bars: List<OhlcvBar>,
+        timeframeMinutes: Int,
+        nowEpochMs: Long
+    ): MarketStructureResult {
+        val minSessionBars = minStructureBarsForTimeframe(timeframeMinutes)
+            ?: return MarketStructureResult(
+                state = MarketStructureState.MIXED_OR_UNCONFIRMED,
+                reason = "UNSUPPORTED_STRUCTURE_TIMEFRAME: ${timeframeMinutes}m (supported: 1m, 3m, 5m, 10m, 15m)",
+                sessionBarCount = 0,
+                swingHighCount = 0,
+                swingLowCount = 0
+            )
+
+        if (nowEpochMs <= 0L) {
+            return MarketStructureResult(
+                state = MarketStructureState.MIXED_OR_UNCONFIRMED,
+                reason = "INVALID_SESSION_TIMESTAMP: nowEpochMs must be > 0",
+                sessionBarCount = 0,
+                swingHighCount = 0,
+                swingLowCount = 0
+            )
+        }
+
+        val sessionStatus = MarketSessionEngine.evaluateSession(nowEpochMs)
+        if (sessionStatus.phase == MarketSessionPhase.WEEKEND) {
+            return MarketStructureResult(
+                state = MarketStructureState.MIXED_OR_UNCONFIRMED,
+                reason = "NON_TRADING_SESSION_WEEKEND",
+                sessionBarCount = 0,
+                swingHighCount = 0,
+                swingLowCount = 0
+            )
+        }
+        if (sessionStatus.phase == MarketSessionPhase.EXCHANGE_HOLIDAY) {
+            return MarketStructureResult(
+                state = MarketStructureState.MIXED_OR_UNCONFIRMED,
+                reason = "NON_TRADING_SESSION_HOLIDAY: ${sessionStatus.holidayName ?: "NSE Holiday"}",
+                sessionBarCount = 0,
+                swingHighCount = 0,
+                swingLowCount = 0
+            )
+        }
+
+        val istTz = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        val targetCal = java.util.Calendar.getInstance(istTz).apply { timeInMillis = nowEpochMs }
+        val sessionOpenMs = (targetCal.clone() as java.util.Calendar).apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 9)
+            set(java.util.Calendar.MINUTE, 15)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val sessionCloseMs = (targetCal.clone() as java.util.Calendar).apply {
+            set(java.util.Calendar.HOUR_OF_DAY, 15)
+            set(java.util.Calendar.MINUTE, 30)
+            set(java.util.Calendar.SECOND, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+
+        val timeframeMs = timeframeMinutes.toLong() * 60_000L
+        val maxSafeTimestampSec = (Long.MAX_VALUE - timeframeMs) / 1000L
+        val sessionBars = bars.filter { bar ->
+            if (bar.timestampSec <= 0L || bar.timestampSec > maxSafeTimestampSec) return@filter false
+            val barStartMs = bar.timestampSec * 1000L
+            val barEndMs = barStartMs + timeframeMs
+            barStartMs >= sessionOpenMs && barEndMs <= sessionCloseMs
+        }
+
+        if (sessionBars.isEmpty()) {
+            return MarketStructureResult(
+                state = MarketStructureState.MIXED_OR_UNCONFIRMED,
+                reason = "CURRENT_SESSION_BARS_MISSING",
+                sessionBarCount = 0,
+                swingHighCount = 0,
+                swingLowCount = 0
+            )
+        }
+
+        val validation = validateIntradayBarSeriesInternal(
+            bars = sessionBars,
+            timeframeMinutes = timeframeMinutes,
+            nowEpochMs = nowEpochMs,
+            minConfirmedBars = minSessionBars
+        )
+        if (!validation.isValid) {
+            return MarketStructureResult(
+                state = MarketStructureState.MIXED_OR_UNCONFIRMED,
+                reason = validation.failureCode ?: "INVALID_SESSION_BARS",
+                sessionBarCount = validation.confirmedBars.size,
+                swingHighCount = 0,
+                swingLowCount = 0
+            )
+        }
+
+        val confirmed = validation.confirmedBars
+        val swingHighs = mutableListOf<Pair<Int, Double>>()
+        var i = 0
+        while (i < confirmed.size) {
+            val startIndex = i
+            val plateauHigh = confirmed[startIndex].high
+            var endIndex = startIndex
+            while (endIndex + 1 < confirmed.size && confirmed[endIndex + 1].high == plateauHigh) {
+                endIndex++
+            }
+            if (startIndex > 0 && endIndex < confirmed.size - 1) {
+                val leftOutside = confirmed[startIndex - 1].high
+                val rightOutside = confirmed[endIndex + 1].high
+                if (plateauHigh > leftOutside && plateauHigh > rightOutside) {
+                    swingHighs.add(endIndex to plateauHigh)
+                }
+            }
+            i = endIndex + 1
+        }
+
+        val swingLows = mutableListOf<Pair<Int, Double>>()
+        var j = 0
+        while (j < confirmed.size) {
+            val startIndex = j
+            val plateauLow = confirmed[startIndex].low
+            var endIndex = startIndex
+            while (endIndex + 1 < confirmed.size && confirmed[endIndex + 1].low == plateauLow) {
+                endIndex++
+            }
+            if (startIndex > 0 && endIndex < confirmed.size - 1) {
+                val leftOutside = confirmed[startIndex - 1].low
+                val rightOutside = confirmed[endIndex + 1].low
+                if (plateauLow < leftOutside && plateauLow < rightOutside) {
+                    swingLows.add(endIndex to plateauLow)
+                }
+            }
+            j = endIndex + 1
+        }
+
+        if (swingHighs.size < 2 || swingLows.size < 2) {
+            return MarketStructureResult(
+                state = MarketStructureState.MIXED_OR_UNCONFIRMED,
+                reason = "INSUFFICIENT_CONFIRMED_PIVOTS",
+                sessionBarCount = confirmed.size,
+                swingHighCount = swingHighs.size,
+                swingLowCount = swingLows.size
+            )
+        }
+
+        val sh1 = swingHighs[swingHighs.size - 2].second
+        val sh2 = swingHighs[swingHighs.size - 1].second
+        val sl1 = swingLows[swingLows.size - 2].second
+        val sl2 = swingLows[swingLows.size - 1].second
+
+        return when {
+            sh2 > sh1 && sl2 > sl1 -> MarketStructureResult(
+                state = MarketStructureState.HIGHER_HIGH_HIGHER_LOW,
+                reason = "CONFIRMED_HH_HL",
+                sessionBarCount = confirmed.size,
+                swingHighCount = swingHighs.size,
+                swingLowCount = swingLows.size
+            )
+            sh2 < sh1 && sl2 < sl1 -> MarketStructureResult(
+                state = MarketStructureState.LOWER_HIGH_LOWER_LOW,
+                reason = "CONFIRMED_LH_LL",
+                sessionBarCount = confirmed.size,
+                swingHighCount = swingHighs.size,
+                swingLowCount = swingLows.size
+            )
+            else -> MarketStructureResult(
+                state = MarketStructureState.MIXED_OR_UNCONFIRMED,
+                reason = "MIXED_OR_EQUAL_SWING_PIVOTS",
+                sessionBarCount = confirmed.size,
+                swingHighCount = swingHighs.size,
+                swingLowCount = swingLows.size
+            )
+        }
+    }
+
+    fun validateMacdSeriesIntegrity(
+        closes: List<Double>,
+        macdSeries: MacdSeries?,
+        fastPeriod: Int = 12,
+        slowPeriod: Int = 26,
+        signalPeriod: Int = 9
+    ): Boolean {
+        if (fastPeriod <= 0 || slowPeriod <= fastPeriod || signalPeriod <= 0) return false
+        if (macdSeries == null) return false
+
+        val minRequired = slowPeriod.toLong() + signalPeriod.toLong()
+        val cSize = closes.size
+        if (cSize.toLong() < minRequired) return false
+        if (closes.any { !it.isFinite() }) return false
+
+        if (macdSeries.macdLine.size != cSize ||
+            macdSeries.signalLine.size != cSize ||
+            macdSeries.histogram.size != cSize
+        ) {
+            return false
+        }
+
+        val firstMacdIdx = slowPeriod - 1
+        val firstConvergedIdx = slowPeriod + signalPeriod - 2
+
+        for (i in 0 until firstMacdIdx) {
+            if (!macdSeries.macdLine[i].isNaN() ||
+                !macdSeries.signalLine[i].isNaN() ||
+                !macdSeries.histogram[i].isNaN()
+            ) {
+                return false
+            }
+        }
+
+        for (i in firstMacdIdx until firstConvergedIdx) {
+            val m = macdSeries.macdLine[i]
+            if (!m.isFinite() || !macdSeries.signalLine[i].isNaN() || !macdSeries.histogram[i].isNaN()) {
+                return false
+            }
+        }
+
+        for (i in firstConvergedIdx until cSize) {
+            val m = macdSeries.macdLine[i]
+            val s = macdSeries.signalLine[i]
+            val h = macdSeries.histogram[i]
+            if (!m.isFinite() || !s.isFinite() || !h.isFinite()) {
+                return false
+            }
+            if (abs((m - s) - h) > 1e-4) {
+                return false
+            }
+        }
+        return true
     }
 }
 
