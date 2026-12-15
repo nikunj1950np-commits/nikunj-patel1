@@ -858,10 +858,15 @@ class MarketTerminalViewModel(
             }
         }
         viewModelScope.launch {
-            upstoxClient.lastTickTimestampMs.collect { ts ->
+            upstoxClient.perInstrumentLastTickMs.collect { perInstMap ->
+                val niftyTs = perInstMap[UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50] ?: 0L
                 val nowMs = System.currentTimeMillis()
-                val ageSec = if (ts > 0L) ((nowMs - ts) / 1000L).coerceAtLeast(0L) else null
-                _uiState.update { it.copy(upstoxLastTickMs = ts, upstoxTickAgeSeconds = ageSec) }
+                val ageSec = if (niftyTs > 0L && niftyTs <= nowMs) {
+                    ((nowMs - niftyTs) / 1000L).coerceAtLeast(0L)
+                } else {
+                    null
+                }
+                _uiState.update { it.copy(upstoxLastTickMs = niftyTs, upstoxTickAgeSeconds = ageSec) }
             }
         }
         viewModelScope.launch {
@@ -1188,12 +1193,18 @@ class MarketTerminalViewModel(
                 val nowMs = System.currentTimeMillis()
                 upstoxClient.refreshFreshnessState(nowMs)
                 val conn = upstoxClient.connectionState.value
-                val ageSec = upstoxClient.getTickAgeSeconds(nowMs)
+                val niftyTickTs = upstoxClient.getInstrumentLastTickMs(UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50)
+                val ageSec = if (niftyTickTs > 0L && niftyTickTs <= nowMs) {
+                    ((nowMs - niftyTickTs) / 1000L).coerceAtLeast(0L)
+                } else {
+                    null
+                }
                 _uiState.update { st ->
                     val syncedIndices = syncUpstoxIndicesStatus(st.indices, conn, nowMs)
                     val syncedStocks = syncUpstoxStocksStatus(st.allStockQuotes, conn, nowMs)
                     val syncedAnalysis = syncActiveStockAnalysisStatus(st.stockAnalysisState, conn, nowMs)
-                    if (ageSec == st.upstoxTickAgeSeconds &&
+                    if (niftyTickTs == st.upstoxLastTickMs &&
+                        ageSec == st.upstoxTickAgeSeconds &&
                         syncedIndices === st.indices &&
                         syncedStocks === st.allStockQuotes &&
                         syncedAnalysis === st.stockAnalysisState
@@ -1201,6 +1212,7 @@ class MarketTerminalViewModel(
                         st
                     } else {
                         st.copy(
+                            upstoxLastTickMs = niftyTickTs,
                             upstoxTickAgeSeconds = ageSec,
                             indices = syncedIndices,
                             allStockQuotes = syncedStocks,
@@ -1814,27 +1826,31 @@ class MarketTerminalViewModel(
             it.symbol == UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_50 || it.symbol == UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50
         }
 
-        val cmp = upstoxNiftyTick?.ltp?.takeIf { it > 0.0 && upstoxNiftyTick.instrumentKey == UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50 }
-            ?: verifiedNiftyQuote?.price?.takeIf { it > 0.0 }
+        val cmp = upstoxNiftyTick?.ltp?.takeIf { it.isFinite() && it > 0.0 && upstoxNiftyTick.instrumentKey == UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50 }
+            ?: verifiedNiftyQuote?.price?.takeIf { it.isFinite() && it > 0.0 }
             ?: 0.0
 
         // Strict per-instrument NIFTY 50 timestamp: NO global upstoxClient.lastTickTimestampMs.value fallback
-        val niftyTickTs = upstoxNiftyTick?.timestampEpochMs?.takeIf { it > 0L }
-            ?: upstoxClient.getInstrumentLastTickMs(UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50)
+        val niftyWsTickTs = upstoxNiftyTick?.timestampEpochMs?.takeIf { it > 0L }
+            ?: upstoxClient.getInstrumentLastTickMs(UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50).takeIf { it > 0L }
+            ?: 0L
+        val niftySignalTickTs = niftyWsTickTs.takeIf { it > 0L }
             ?: verifiedNiftyQuote?.lastUpdatedEpochMs?.takeIf { it > 0L }
             ?: 0L
 
-        val niftyDataStatus = if (upstoxNiftyTick != null && upstoxNiftyTick.ltp > 0.0 && upstoxNiftyTick.instrumentKey == UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50) {
+        val niftyDataStatus = if (!cmp.isFinite() || cmp <= 0.0) {
+            DataStatus.UNAVAILABLE
+        } else if (upstoxNiftyTick != null && upstoxNiftyTick.ltp.isFinite() && upstoxNiftyTick.ltp > 0.0 && upstoxNiftyTick.instrumentKey == UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50) {
             computePerInstrumentDataStatus(
                 appSymbol = UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_50,
-                tickTimestampMs = niftyTickTs,
+                tickTimestampMs = niftyWsTickTs,
                 connState = connState,
                 nowMs = nowMs
             )
         } else if (verifiedNiftyQuote != null && verifiedNiftyQuote.source.equals("UPSTOX V3", ignoreCase = true)) {
             computePerInstrumentDataStatus(
                 appSymbol = UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_50,
-                tickTimestampMs = niftyTickTs,
+                tickTimestampMs = niftySignalTickTs,
                 connState = connState,
                 nowMs = nowMs
             )
@@ -1848,50 +1864,38 @@ class MarketTerminalViewModel(
             DataStatus.UNAVAILABLE
         }
 
-        val prevClose = upstoxNiftyTick?.closePrice?.takeIf { it > 0.0 } ?: verifiedNiftyQuote?.previousClose
-        val change = if (cmp > 0.0 && prevClose != null) cmp - prevClose else (verifiedNiftyQuote?.change ?: 0.0)
-        val pct = if (cmp > 0.0 && prevClose != null && prevClose > 0.0) (change / prevClose) * 100.0 else (verifiedNiftyQuote?.changePercent ?: 0.0)
+        val prevClose = upstoxNiftyTick?.closePrice?.takeIf { it.isFinite() && it > 0.0 } ?: verifiedNiftyQuote?.previousClose
+        val change = if (cmp.isFinite() && cmp > 0.0 && prevClose != null) cmp - prevClose else (verifiedNiftyQuote?.change ?: 0.0)
+        val pct = if (cmp.isFinite() && cmp > 0.0 && prevClose != null && prevClose > 0.0) (change / prevClose) * 100.0 else (verifiedNiftyQuote?.changePercent ?: 0.0)
 
-        val signalResult = if (cmp > 0.0) {
-            NiftyOptionSignalEngine.evaluateFromUpstoxCandles(
-                cmp = cmp,
-                change = change,
-                changePercent = pct,
-                connectionState = connState,
-                snapshot15m = snap15m,
-                snapshot3m = snap3m,
-                lastTickTimestampMs = niftyTickTs,
-                nowEpochMs = nowMs,
-                previousSignal = st.niftySignalResult,
-                derivatives = st.niftyDerivatives,
-                explicitCmpStatus = niftyDataStatus
-            )
+        val signalResult = NiftyOptionSignalEngine.evaluateFromUpstoxCandles(
+            cmp = cmp,
+            change = change,
+            changePercent = pct,
+            connectionState = connState,
+            snapshot15m = snap15m,
+            snapshot3m = snap3m,
+            lastTickTimestampMs = niftySignalTickTs,
+            nowEpochMs = nowMs,
+            previousSignal = st.niftySignalResult,
+            derivatives = st.niftyDerivatives,
+            explicitCmpStatus = niftyDataStatus
+        )
+
+        val niftyTickAgeSec = if (niftyWsTickTs > 0L && niftyWsTickTs <= nowMs) {
+            ((nowMs - niftyWsTickTs) / 1000L).coerceAtLeast(0L)
         } else {
-            NiftyOptionSignalEngine.evaluateNiftySignal(
-                cmp = 24000.0,
-                change = change,
-                changePercent = pct,
-                bars15m = snap15m.completedCandles.map { it.toOhlcvBar() },
-                bars3m = snap3m.completedCandles.map { it.toOhlcvBar() },
-                dataStatus = niftyDataStatus,
-                lastUpdatedEpochMs = niftyTickTs,
-                dataSource = "UPSTOX V3 (${niftyDataStatus.name})",
-                nowEpochMs = nowMs,
-                bars15mDataStatus = niftyDataStatus,
-                bars3mDataStatus = niftyDataStatus,
-                previousSignal = st.niftySignalResult,
-                derivatives = st.niftyDerivatives
-            )
+            null
         }
 
         _uiState.update { current ->
             current.copy(
                 upstoxConnectionState = connState,
-                upstoxLastTickMs = niftyTickTs,
-                upstoxTickAgeSeconds = if (niftyTickTs > 0L) ((nowMs - niftyTickTs) / 1000L).coerceAtLeast(0L) else null,
+                upstoxLastTickMs = niftyWsTickTs,
+                upstoxTickAgeSeconds = niftyTickAgeSec,
                 upstoxDecodedTickCount = upstoxClient.decodedTickCount.value,
-                upstoxNiftyLtp = upstoxNiftyTick?.ltp?.takeIf { it > 0.0 } ?: current.upstoxNiftyLtp,
-                upstoxBankNiftyLtp = upstoxBankNiftyTick?.ltp?.takeIf { it > 0.0 } ?: current.upstoxBankNiftyLtp,
+                upstoxNiftyLtp = upstoxNiftyTick?.ltp?.takeIf { it.isFinite() && it > 0.0 } ?: current.upstoxNiftyLtp,
+                upstoxBankNiftyLtp = upstoxBankNiftyTick?.ltp?.takeIf { it.isFinite() && it > 0.0 } ?: current.upstoxBankNiftyLtp,
                 upstoxNifty3mStatus = snap3m.status,
                 upstoxNifty15mStatus = snap15m.status,
                 upstoxNifty3mClosedCount = snap3m.completedCandles.size,
@@ -5291,7 +5295,7 @@ class MarketTerminalViewModel(
             if (baseConnStatus != DataStatus.LIVE) {
                 return baseConnStatus
             }
-            if (tickTimestampMs == null || tickTimestampMs <= 0L) {
+            if (tickTimestampMs == null || tickTimestampMs <= 0L || tickTimestampMs > nowMs) {
                 return DataStatus.UNAVAILABLE
             }
             val ageMs = (nowMs - tickTimestampMs).coerceAtLeast(0L)

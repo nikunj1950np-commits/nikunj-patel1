@@ -25,7 +25,7 @@ import org.junit.Test
  */
 class NiftyOptionSignalEngineTest {
 
-    private val nowMs = 1_700_000_000_000L
+    private val nowMs = 1_700_022_600_000L
     private val nowSec = nowMs / 1000L
 
     private fun generateTrendingBarsEndingAt(

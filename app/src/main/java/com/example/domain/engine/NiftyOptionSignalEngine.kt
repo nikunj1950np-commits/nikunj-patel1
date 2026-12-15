@@ -154,69 +154,180 @@ object NiftyOptionSignalEngine {
         val invalidationReasons = mutableListOf<String>()
 
         // -------------------------------------------------------------
-        // 1. DATA FRESHNESS, LIVE STATUS & CANDLE SYNCHRONIZATION CHECK
+        // 0. STRICT CMP GUARD (BEFORE ANY INDICATORS, SCORING OR EXITS)
         // -------------------------------------------------------------
-        val isCmpLive = dataStatus == DataStatus.LIVE
-        val is15mLive = bars15mDataStatus == DataStatus.LIVE
-        val is3mLive = bars3mDataStatus == DataStatus.LIVE
-        val isLiveStatus = isCmpLive && is15mLive && is3mLive && !isFromCache &&
-            !hasIncomplete15mCandles && !hasIncomplete3mCandles
+        if (!cmp.isFinite() || cmp <= 0.0) {
+            return buildBlockedResult(
+                cmp = 0.0,
+                change = 0.0,
+                changePercent = 0.0,
+                action = NiftySignalAction.NO_TRADE,
+                tier = NiftySignalTier.NO_TRADE,
+                dataStatus = DataStatus.UNAVAILABLE,
+                entryStatus3m = "NIFTY 50 spot price unavailable",
+                invalidationReasons = listOf("Invalid or unavailable NIFTY 50 spot CMP ($cmp) — live signals blocked."),
+                dataSource = dataSource,
+                lastUpdatedEpochMs = lastUpdatedEpochMs,
+                isVolumeAvailable = isVolumeAvailable,
+                candleOriginLabel = candleOriginLabel
+            )
+        }
+
+        // -------------------------------------------------------------
+        // 1. DATA FRESHNESS, TIMESTAMP, SESSION & LIVE STATUS CHECKS
+        // -------------------------------------------------------------
+        val isMissingClockOrTickTs = nowEpochMs <= 0L || lastUpdatedEpochMs <= 0L
+        val isFutureTickTs = !isMissingClockOrTickTs && lastUpdatedEpochMs > nowEpochMs
+        if (isMissingClockOrTickTs || isFutureTickTs) {
+            val reason = if (isFutureTickTs) {
+                "Future LIVE feed timestamp ($lastUpdatedEpochMs > $nowEpochMs) rejected — signals blocked."
+            } else {
+                "Invalid or missing LIVE feed timestamp — signals blocked."
+            }
+            return buildBlockedResult(
+                cmp = cmp,
+                change = change,
+                changePercent = changePercent,
+                action = NiftySignalAction.NO_TRADE,
+                tier = NiftySignalTier.NO_TRADE,
+                dataStatus = DataStatus.UNAVAILABLE,
+                entryStatus3m = if (isFutureTickTs) {
+                    "Future NIFTY 50 timestamp rejected"
+                } else {
+                    "Invalid or missing NIFTY 50 timestamp"
+                },
+                invalidationReasons = listOf(reason),
+                dataSource = dataSource,
+                lastUpdatedEpochMs = lastUpdatedEpochMs,
+                isVolumeAvailable = isVolumeAvailable,
+                candleOriginLabel = candleOriginLabel
+            )
+        }
+
+        val sessionStatus = MarketSessionEngine.evaluateSession(nowEpochMs)
+        val safeCmpStatus = MarketSessionEngine.sanitizeStatusForSymbol("^NSEI", dataStatus, nowEpochMs)
+        val safe15mStatus = MarketSessionEngine.sanitizeStatusForSymbol("^NSEI", bars15mDataStatus, nowEpochMs)
+        val safe3mStatus = MarketSessionEngine.sanitizeStatusForSymbol("^NSEI", bars3mDataStatus, nowEpochMs)
+        val cmpValidation = MarketSessionEngine.validateIntradayData(
+            dataStatus = safeCmpStatus,
+            dataTimestampEpochMs = lastUpdatedEpochMs,
+            nowEpochMs = nowEpochMs
+        )
+
+        if (safeCmpStatus == DataStatus.UNAVAILABLE ||
+            safe15mStatus == DataStatus.UNAVAILABLE ||
+            safe3mStatus == DataStatus.UNAVAILABLE
+        ) {
+            if (safeCmpStatus == DataStatus.UNAVAILABLE) {
+                invalidationReasons += "CMP feed status is UNAVAILABLE — Live signals strictly blocked for capital protection."
+            }
+            if (safe15mStatus == DataStatus.UNAVAILABLE || safe3mStatus == DataStatus.UNAVAILABLE) {
+                invalidationReasons += "Multi-timeframe candle feed status (15m: $safe15mStatus, 3m: $safe3mStatus) is UNAVAILABLE — Live signals blocked."
+            }
+            return buildBlockedResult(
+                cmp = cmp,
+                change = change,
+                changePercent = changePercent,
+                action = NiftySignalAction.NO_TRADE,
+                tier = NiftySignalTier.NO_TRADE,
+                dataStatus = DataStatus.UNAVAILABLE,
+                entryStatus3m = "NIFTY 50 feed unavailable",
+                invalidationReasons = invalidationReasons.distinct(),
+                dataSource = dataSource,
+                lastUpdatedEpochMs = lastUpdatedEpochMs,
+                isVolumeAvailable = isVolumeAvailable,
+                candleOriginLabel = candleOriginLabel
+            )
+        }
 
         val dataAgeMs = (nowEpochMs - lastUpdatedEpochMs).coerceAtLeast(0L)
-        val hasValidTickTimestamp = lastUpdatedEpochMs > 0L && lastUpdatedEpochMs <= nowEpochMs + 60_000L
-        val isFresh = hasValidTickTimestamp && dataAgeMs <= MarketSessionEngine.SIGNAL_MAX_STALENESS_MS
+        val isStaleAge = dataAgeMs > MarketSessionEngine.SIGNAL_MAX_STALENESS_MS
+        val isCmpLive = safeCmpStatus == DataStatus.LIVE
+        val is15mLive = safe15mStatus == DataStatus.LIVE
+        val is3mLive = safe3mStatus == DataStatus.LIVE
+        val isSessionOpen = sessionStatus.isIndianExchangeOpen
 
-        if (!isCmpLive) {
-            invalidationReasons += "CMP feed status is $dataStatus — Live signals strictly blocked for capital protection."
+        if (!isSessionOpen || !isCmpLive || !is15mLive || !is3mLive || isFromCache || isStaleAge || !cmpValidation.isValid) {
+            if (!isSessionOpen) {
+                invalidationReasons += "Market session closed (${sessionStatus.phase.name}) — live intraday signals blocked."
+            }
+            if (!isCmpLive) {
+                invalidationReasons += "CMP feed status is $safeCmpStatus — Live signals strictly blocked for capital protection."
+            }
+            if (!is15mLive || !is3mLive) {
+                invalidationReasons += "Multi-timeframe candle feed status (15m: $safe15mStatus, 3m: $safe3mStatus) is not LIVE — Live signals blocked."
+            }
+            if (isFromCache) {
+                invalidationReasons += "Cached candle snapshot detected — Live signals require fresh non-cached data."
+            }
+            if (isStaleAge) {
+                invalidationReasons += "Feed age is ${dataAgeMs / 1000}s (>15m lag) — Live tick stream required."
+            }
+            val honestStatus = resolveHonestNonLiveStatus(
+                safeCmpStatus = safeCmpStatus,
+                safe15mStatus = safe15mStatus,
+                safe3mStatus = safe3mStatus,
+                isSessionOpen = isSessionOpen,
+                isStaleAge = isStaleAge,
+                isFromCache = isFromCache
+            )
+            return buildBlockedResult(
+                cmp = cmp,
+                change = change,
+                changePercent = changePercent,
+                action = NiftySignalAction.WAIT,
+                tier = NiftySignalTier.WAIT,
+                dataStatus = honestStatus,
+                entryStatus3m = when {
+                    !isSessionOpen -> "Market closed (${honestStatus.labelEn}) — waiting for live session"
+                    isFromCache -> "Cached snapshot detected — waiting for live exchange feed"
+                    isStaleAge -> "Stale feed (>15m) — waiting for fresh LIVE tick stream"
+                    else -> "Waiting for Fresh LIVE 15m & 3m Exchange Feed"
+                },
+                invalidationReasons = invalidationReasons.distinct(),
+                dataSource = dataSource,
+                lastUpdatedEpochMs = lastUpdatedEpochMs,
+                isVolumeAvailable = isVolumeAvailable,
+                candleOriginLabel = candleOriginLabel
+            )
         }
-        if (!is15mLive || !is3mLive) {
-            invalidationReasons += "Multi-timeframe candle feed status (15m: $bars15mDataStatus, 3m: $bars3mDataStatus) is not LIVE — Live signals blocked."
-        }
+
+        val isLiveStatus = !hasIncomplete15mCandles && !hasIncomplete3mCandles
+        val isFresh = true
+
         if (hasIncomplete15mCandles) {
             invalidationReasons += "Incomplete or gapped 15m tick candles detected — Live signals blocked."
         }
         if (hasIncomplete3mCandles) {
             invalidationReasons += "Incomplete or gapped 3m tick candles detected — Confirmed close entry blocked."
         }
-        if (isFromCache) {
-            invalidationReasons += "Cached candle snapshot detected — Live signals require fresh non-cached data."
-        }
-        if (!hasValidTickTimestamp) {
-            invalidationReasons += "Invalid or missing LIVE feed timestamp."
-        } else if (dataAgeMs > MarketSessionEngine.SIGNAL_MAX_STALENESS_MS) {
-            invalidationReasons += "Feed age is ${dataAgeMs / 1000}s (>15m lag) — Live tick stream required."
-        }
 
-        // Validate candle completeness & OHLC integrity
-        val are15mBarsValid = bars15m.isNotEmpty() && bars15m.all { isValidOhlcvBar(it) } && isMonotonicTimestamps(bars15m)
-        val are3mBarsValid = bars3m.isNotEmpty() && bars3m.all { isValidOhlcvBar(it) } && isMonotonicTimestamps(bars3m)
-        if (bars15m.isNotEmpty() && !are15mBarsValid) {
-            invalidationReasons += "Incomplete or out-of-order 15m candle data detected."
-        }
-        if (bars3m.isNotEmpty() && !are3mBarsValid) {
-            invalidationReasons += "Incomplete or out-of-order 3m candle data detected."
-        }
-
-        // Enforce Confirmed 3-minute Candle Close:
-        // If the trailing 3m bar is still forming [ts, ts + 180s), evaluate entry on the last closed 3m candle.
+        // Validate candle completeness & OHLC integrity (Step 3.2)
         val nowSec = nowEpochMs / 1000L
-        val lastRaw3m = bars3m.lastOrNull()
-        val isLast3mStillForming = lastRaw3m != null &&
-            lastRaw3m.timestampSec <= nowSec &&
-            nowSec < (lastRaw3m.timestampSec + BAR_3M_SECONDS)
+        val valid15m = bars15m.filter { isValidOhlcvBar(it, nowSec) }
+        val valid3m = bars3m.filter { isValidOhlcvBar(it, nowSec) }
 
-        val confirmedBars3m = if (isLast3mStillForming) {
-            bars3m.dropLast(1)
-        } else {
-            bars3m
+        val are15mValid = valid15m.size == bars15m.size && isStrictlyIncreasingTimestamps(valid15m) && !hasAbnormalGap(valid15m, BAR_15M_SECONDS)
+        val are3mValid = valid3m.size == bars3m.size && isStrictlyIncreasingTimestamps(valid3m) && !hasAbnormalGap(valid3m, BAR_3M_SECONDS)
+
+        if (bars15m.isNotEmpty() && !are15mValid) {
+            invalidationReasons += "Invalid, gapped, or out-of-order 15m candle data detected."
         }
-        val lastConfirmed3mBar = confirmedBars3m.lastOrNull()
-        val last15mBar = bars15m.lastOrNull()
+        if (bars3m.isNotEmpty() && !are3mValid) {
+            invalidationReasons += "Invalid, gapped, or out-of-order 3m candle data detected."
+        }
 
-        val hasSufficient15m = bars15m.size >= MIN_BARS_REQUIRED && are15mBarsValid && !hasIncomplete15mCandles
-        val hasSufficient3m = confirmedBars3m.size >= MIN_BARS_REQUIRED && are3mBarsValid && !hasIncomplete3mCandles
+        // Confirmed closed bars (excluding forming candles where nowSec < timestampSec + intervalSec)
+        val confirmedBars15m = valid15m.filter { (it.timestampSec + BAR_15M_SECONDS) <= nowSec }
+        val confirmedBars3m = valid3m.filter { (it.timestampSec + BAR_3M_SECONDS) <= nowSec }
+
+        val lastConfirmed3mBar = confirmedBars3m.lastOrNull()
+        val last15mBar = confirmedBars15m.lastOrNull()
+
+        val hasSufficient15m = confirmedBars15m.size >= MIN_BARS_REQUIRED && are15mValid && !hasIncomplete15mCandles
+        val hasSufficient3m = confirmedBars3m.size >= MIN_BARS_REQUIRED && are3mValid && !hasIncomplete3mCandles
         if (!hasSufficient15m || !hasSufficient3m) {
-            invalidationReasons += "Incomplete candle series (15m: ${bars15m.size}, closed 3m: ${confirmedBars3m.size}, min $MIN_BARS_REQUIRED needed)."
+            invalidationReasons += "Insufficient valid closed candle series (15m: ${confirmedBars15m.size}, closed 3m: ${confirmedBars3m.size}, min $MIN_BARS_REQUIRED needed)."
         }
 
         // Synchronized candle timestamp freshness checks
@@ -787,6 +898,103 @@ object NiftyOptionSignalEngine {
         }
     }
 
+    private fun resolveHonestNonLiveStatus(
+        safeCmpStatus: DataStatus,
+        safe15mStatus: DataStatus,
+        safe3mStatus: DataStatus,
+        isSessionOpen: Boolean,
+        isStaleAge: Boolean,
+        isFromCache: Boolean
+    ): DataStatus {
+        val statuses = listOf(safeCmpStatus, safe15mStatus, safe3mStatus)
+        return when {
+            DataStatus.UNAVAILABLE in statuses -> DataStatus.UNAVAILABLE
+            DataStatus.HISTORICAL in statuses -> DataStatus.HISTORICAL
+            DataStatus.DEMO in statuses -> DataStatus.DEMO
+            DataStatus.EOD in statuses || !isSessionOpen -> DataStatus.EOD
+            DataStatus.STALE in statuses || isStaleAge -> DataStatus.STALE
+            DataStatus.DELAYED in statuses -> DataStatus.DELAYED
+            DataStatus.REST_SNAPSHOT in statuses -> DataStatus.REST_SNAPSHOT
+            isFromCache -> DataStatus.STALE
+            else -> DataStatus.DELAYED
+        }
+    }
+
+    private fun buildBlockedResult(
+        cmp: Double,
+        change: Double,
+        changePercent: Double,
+        action: NiftySignalAction,
+        tier: NiftySignalTier,
+        dataStatus: DataStatus,
+        entryStatus3m: String,
+        invalidationReasons: List<String>,
+        dataSource: String,
+        lastUpdatedEpochMs: Long,
+        isVolumeAvailable: Boolean,
+        candleOriginLabel: String?
+    ): NiftySignalResult {
+        val breakdown = NiftyIndicatorBreakdown(
+            trend15mScore = 0,
+            emaAlignmentScore = 0,
+            vwapScore = 0,
+            rsiScore = 0,
+            macdScore = 0,
+            supertrendScore = 0,
+            volumeScore = 0,
+            marketStructureScore = 0,
+            totalScore = 0,
+            isConfirmedCandleClose = false,
+            isVolumeAvailable = isVolumeAvailable
+        )
+        val tradeQuality = TradeQualityScoreEngine.calculateTradeQualityScore(
+            isCeDirection = true,
+            primaryTrend15m = TimeframeTrend.SIDEWAYS,
+            isEmaAligned = false,
+            isVwapAligned = false,
+            pcr = null,
+            isOiBullishOrBearish = false,
+            isVolumeAvailable = isVolumeAvailable,
+            isVolumeAboveAvg = false,
+            isAtSupportOrResistance = false,
+            isConfirmedClose = false,
+            isDataFresh = false,
+            dataStatus = dataStatus,
+            isEquity = false
+        )
+        val safeTsSec = lastUpdatedEpochMs.coerceAtLeast(0L) / 1000L
+        return NiftySignalResult(
+            cmp = if (cmp.isFinite() && cmp > 0.0) cmp else 0.0,
+            change = if (change.isFinite()) change else 0.0,
+            changePercent = if (changePercent.isFinite()) changePercent else 0.0,
+            primaryTrend15m = TimeframeTrend.SIDEWAYS,
+            entryStatus3m = entryStatus3m,
+            action = action,
+            tier = tier,
+            signalStrengthScore = 0,
+            entryPrice = null,
+            stopLoss = null,
+            target1 = null,
+            target2 = null,
+            riskRewardRatio = null,
+            trailingStop = null,
+            indicatorBreakdown = breakdown,
+            confirmations = emptyList(),
+            invalidationReasons = invalidationReasons,
+            dataSource = dataSource,
+            lastUpdatedEpochMs = lastUpdatedEpochMs,
+            dataStatus = dataStatus,
+            isLiveFreshData = false,
+            setupSignature = "${action.name}-$safeTsSec",
+            isDuplicateSetup = false,
+            exitAlertReason = null,
+            bars15mTimestampSec = null,
+            bars3mTimestampSec = null,
+            candleOriginLabel = candleOriginLabel,
+            tradeQualityScore = tradeQuality
+        )
+    }
+
     private fun minNonLiveStatus(
         cmpStatus: DataStatus,
         s15m: DataStatus,
@@ -796,19 +1004,36 @@ object NiftyOptionSignalEngine {
         return list.firstOrNull { it != DataStatus.LIVE } ?: DataStatus.DELAYED
     }
 
-    private fun isValidOhlcvBar(bar: OhlcvBar): Boolean {
+    private fun isValidOhlcvBar(bar: OhlcvBar, nowSec: Long): Boolean {
         return bar.timestampSec > 0L &&
-            bar.open > 0.0 && !bar.open.isNaN() &&
-            bar.high > 0.0 && !bar.high.isNaN() &&
-            bar.low > 0.0 && !bar.low.isNaN() &&
-            bar.close > 0.0 && !bar.close.isNaN() &&
-            bar.high >= bar.low
+            bar.timestampSec <= nowSec &&
+            bar.open > 0.0 && bar.open.isFinite() &&
+            bar.high > 0.0 && bar.high.isFinite() &&
+            bar.low > 0.0 && bar.low.isFinite() &&
+            bar.close > 0.0 && bar.close.isFinite() &&
+            bar.high >= maxOf(bar.open, bar.close) &&
+            bar.low <= minOf(bar.open, bar.close) &&
+            bar.high >= bar.low &&
+            bar.volume >= 0L
     }
 
-    private fun isMonotonicTimestamps(bars: List<OhlcvBar>): Boolean {
+    private fun isStrictlyIncreasingTimestamps(bars: List<OhlcvBar>): Boolean {
         for (i in 1 until bars.size) {
-            if (bars[i].timestampSec < bars[i - 1].timestampSec) return false
+            if (bars[i].timestampSec <= bars[i - 1].timestampSec) return false
         }
         return true
+    }
+
+    private fun hasAbnormalGap(bars: List<OhlcvBar>, intervalSec: Long): Boolean {
+        if (bars.size < 2) return false
+        val maxAllowedGap = intervalSec * 5L
+        for (i in 1 until bars.size) {
+            val delta = bars[i].timestampSec - bars[i - 1].timestampSec
+            if (delta <= 0L) return true
+            if (delta > maxAllowedGap && delta < 18L * 3600L) {
+                return true
+            }
+        }
+        return false
     }
 }
