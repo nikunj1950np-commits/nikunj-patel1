@@ -352,7 +352,7 @@ object NiftyOptionSignalEngine {
             nowSec >= (lastConfirmed3mBar.timestampSec + BAR_3M_SECONDS) && !hasIncomplete3mCandles
 
         val isLiveFreshData = isLiveStatus && isFresh && is3mBarFresh && is15mBarFresh &&
-            are15mBarsValid && are3mBarsValid
+            are15mValid && are3mValid
 
         // -------------------------------------------------------------
         // 2. 15-MINUTE PRIMARY TREND CONFIRMATION
