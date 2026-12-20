@@ -17,6 +17,8 @@ import com.example.domain.engine.NiftyOptionSignalEngine
 import com.example.domain.model.DataStatus
 import com.example.domain.model.NiftySignalAction
 import com.example.domain.model.NiftySignalTier
+import com.example.domain.model.OptionBuildupType
+import com.example.domain.model.OptionContractCandidate
 import com.example.domain.model.TimeframeTrend
 import org.json.JSONObject
 import java.text.SimpleDateFormat
@@ -407,7 +409,7 @@ class UpstoxCandleAggregatorTest {
             nowEpochMs = lastTs
         )
 
-        assertEquals(NiftySignalAction.WAIT, signal.action)
+        assertEquals(NiftySignalAction.NO_TRADE, signal.action)
         assertFalse(signal.isLiveFreshData)
         assertTrue(
             "Signal must report incomplete/gapped 3m candles",
@@ -558,6 +560,19 @@ class UpstoxCandleAggregatorTest {
         assertFalse("Index volume must NOT be fabricated", snap3m.isVolumeAvailable)
 
         val cmp = client.latestTicks.value[niftyKey]?.ltp ?: 0.0
+        val ceCandidate = OptionContractCandidate(
+            side = "CE", instrumentKey = "NSE_FO|E2E_CE", tradingLabel = "NIFTY 24400 CE",
+            strikePrice = 24400.0, expiryDate = "2026-12-10", moneyness = "ATM",
+            ltp = 120.0, prevClose = 100.0, changePct = 20.0,
+            oi = 500_000L, prevOi = 450_000L, changeInOi = 50_000L, volume = 1_000_000L,
+            iv = 14.0, bid = 119.5, ask = 120.5, bidQty = 750L, askQty = 750L,
+            spreadPct = 0.8, buildup = OptionBuildupType.LONG_BUILDUP,
+            delta = 0.52, gamma = 0.002, theta = -10.0, vega = 8.0,
+            isLiquid = true, liquidityNote = "Liquid",
+            entryZoneLow = 119.0, entryZoneHigh = 121.0, stopLoss = 100.8,
+            target1 = 154.55, target2 = 168.0, riskRewardRatio = "1:1.8 / 2.5",
+            invalidationLevel = "Spot SL"
+        )
         val signal = NiftyOptionSignalEngine.evaluateFromUpstoxCandles(
             cmp = cmp,
             change = cmp - 24000.0,
@@ -566,7 +581,8 @@ class UpstoxCandleAggregatorTest {
             snapshot15m = snap15m,
             snapshot3m = snap3m,
             lastTickTimestampMs = client.lastTickTimestampMs.value,
-            nowEpochMs = lastTickMs
+            nowEpochMs = lastTickMs,
+            selectedOptionCandidate = ceCandidate
         )
 
         assertTrue(signal.isLiveFreshData)
@@ -579,14 +595,16 @@ class UpstoxCandleAggregatorTest {
         assertNull(signal.indicatorBreakdown.volume3m)
         assertEquals(CandleOrigin.LOCALLY_AGGREGATED_UPSTOX_TICKS.labelEn, signal.candleOriginLabel)
         assertTrue(signal.dataSource.contains("UPSTOX V3"))
+        assertTrue(signal.isPremiumBasedLevels)
         assertNotNull(signal.entryPrice)
         assertNotNull(signal.stopLoss)
         assertNotNull(signal.target1)
         assertNotNull(signal.target2)
         assertNotNull(signal.trailingStop)
         val risk = signal.entryPrice!! - signal.stopLoss!!
-        assertEquals(signal.entryPrice!! + 1.5 * risk, signal.target1!!, 0.5)
-        assertEquals(signal.entryPrice!! + 2.0 * risk, signal.target2!!, 0.5)
+        assertEquals(120.0, signal.entryPrice, 0.05)
+        assertEquals(signal.entryPrice + 1.8 * risk, signal.target1!!, 0.2)
+        assertEquals(signal.entryPrice + 2.5 * risk, signal.target2!!, 0.2)
     }
 
     /**

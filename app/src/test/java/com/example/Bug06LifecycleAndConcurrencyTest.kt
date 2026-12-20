@@ -900,8 +900,12 @@ class Bug06LifecycleAndConcurrencyTest {
                 val histHttpClient = OkHttpClient.Builder()
                     .addInterceptor(Interceptor { chain ->
                         val url = chain.request().url.toString()
+                        val isCoreIndex = url.contains("NSE_INDEX") || url.contains("BSE_INDEX")
                         val isM15 = url.contains("/minutes/15/")
                         val isIntraday = url.contains("/intraday/")
+                        if (isCoreIndex) {
+                            return@Interceptor jsonResponse(chain.request(), 200, validCandlesJson)
+                        }
                         if (isM15 && !isIntraday) {
                             secondaryM15Calls.incrementAndGet()
                             val code = if (failMode.get() == "AUTH") 401 else 429
@@ -1002,56 +1006,58 @@ class Bug06LifecycleAndConcurrencyTest {
                     upstoxOptionChainClient = UpstoxOptionChainClient(tokenStorage = storage, okHttpClient = offlineQuoteAndOptClient, backoffDelayFn = { _ -> })
                 )
                 store.put("vm", vm)
-                runCurrent()
-
-                // Case A: Secondary M15 hits HTTP 401 auth failure -> remaining stocks must short-circuit
-                failMode.set("AUTH")
-                vm.scanIntradayStockOpportunities(timeframe = ChartTimeframe.M5, forceRefresh = true)
-                runCurrent()
-                var ticks = 0
-                while (vm.uiState.value.isScanningIntradayOpportunities && ticks < 200) {
-                    advanceTimeBy(25L)
+                try {
                     runCurrent()
-                    Thread.sleep(5L)
-                    ticks++
-                }
 
-                val authPrimaryCalls = primaryM5Calls.get()
-                val authSecondaryCalls = secondaryM15Calls.get()
-                assertFalse("Scan should complete", vm.uiState.value.isScanningIntradayOpportunities)
-                assertTrue("Expected secondary M15 call to occur and fail with 401", authSecondaryCalls >= 1)
-                assertTrue(
-                    "Expected scan to short-circuit far below 20 stocks on 401 in secondary M15, was $authPrimaryCalls primary / $authSecondaryCalls secondary",
-                    authPrimaryCalls <= 4 && authSecondaryCalls <= 4
-                )
-
-                // Case B: Secondary M15 hits HTTP 429 rate-limit failure -> remaining stocks must short-circuit
-                primaryM5Calls.set(0)
-                secondaryM15Calls.set(0)
-                failMode.set("RATE_LIMIT")
-                histClient.clearCache()
-
-                vm.scanIntradayStockOpportunities(timeframe = ChartTimeframe.M5, forceRefresh = true)
-                runCurrent()
-                ticks = 0
-                while (vm.uiState.value.isScanningIntradayOpportunities && ticks < 200) {
-                    advanceTimeBy(25L)
+                    // Case A: Secondary M15 hits HTTP 401 auth failure -> remaining stocks must short-circuit
+                    failMode.set("AUTH")
+                    vm.scanIntradayStockOpportunities(timeframe = ChartTimeframe.M5, forceRefresh = true)
                     runCurrent()
-                    Thread.sleep(5L)
-                    ticks++
+                    var ticks = 0
+                    while (vm.uiState.value.isScanningIntradayOpportunities && ticks < 200) {
+                        advanceTimeBy(25L)
+                        runCurrent()
+                        Thread.sleep(5L)
+                        ticks++
+                    }
+
+                    val authPrimaryCalls = primaryM5Calls.get()
+                    val authSecondaryCalls = secondaryM15Calls.get()
+                    assertFalse("Scan should complete", vm.uiState.value.isScanningIntradayOpportunities)
+                    assertTrue("Expected secondary M15 call to occur and fail with 401", authSecondaryCalls >= 1)
+                    assertTrue(
+                        "Expected scan to short-circuit far below 20 stocks on 401 in secondary M15, was $authPrimaryCalls primary / $authSecondaryCalls secondary",
+                        authPrimaryCalls <= 4 && authSecondaryCalls <= 4
+                    )
+
+                    // Case B: Secondary M15 hits HTTP 429 rate-limit failure -> remaining stocks must short-circuit
+                    primaryM5Calls.set(0)
+                    secondaryM15Calls.set(0)
+                    failMode.set("RATE_LIMIT")
+                    histClient.clearCache()
+
+                    vm.scanIntradayStockOpportunities(timeframe = ChartTimeframe.M5, forceRefresh = true)
+                    runCurrent()
+                    ticks = 0
+                    while (vm.uiState.value.isScanningIntradayOpportunities && ticks < 200) {
+                        advanceTimeBy(25L)
+                        runCurrent()
+                        Thread.sleep(5L)
+                        ticks++
+                    }
+
+                    val rlPrimaryCalls = primaryM5Calls.get()
+                    val rlSecondaryCalls = secondaryM15Calls.get()
+                    assertFalse("Scan should complete", vm.uiState.value.isScanningIntradayOpportunities)
+                    assertTrue("Expected secondary M15 call to occur and hit 429", rlSecondaryCalls >= 1)
+                    assertTrue(
+                        "Expected scan to short-circuit far below 20 stocks on 429 in secondary M15, was $rlPrimaryCalls primary / $rlSecondaryCalls secondary",
+                        rlPrimaryCalls <= 4 && rlSecondaryCalls <= 12
+                    )
+                } finally {
+                    store.clear()
+                    runCurrent()
                 }
-
-                val rlPrimaryCalls = primaryM5Calls.get()
-                val rlSecondaryCalls = secondaryM15Calls.get()
-                assertFalse("Scan should complete", vm.uiState.value.isScanningIntradayOpportunities)
-                assertTrue("Expected secondary M15 call to occur and hit 429", rlSecondaryCalls >= 1)
-                assertTrue(
-                    "Expected scan to short-circuit far below 20 stocks on 429 in secondary M15, was $rlPrimaryCalls primary / $rlSecondaryCalls secondary",
-                    rlPrimaryCalls <= 4 && rlSecondaryCalls <= 12
-                )
-
-                store.clear()
-                runCurrent()
             }
         } finally {
             Dispatchers.resetMain()

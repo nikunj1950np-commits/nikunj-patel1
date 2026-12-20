@@ -5,6 +5,8 @@ import com.example.domain.engine.OhlcvBar
 import com.example.domain.model.DataStatus
 import com.example.domain.model.NiftySignalAction
 import com.example.domain.model.NiftySignalTier
+import com.example.domain.model.OptionBuildupType
+import com.example.domain.model.OptionContractCandidate
 import com.example.domain.model.TimeframeTrend
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -60,6 +62,47 @@ class NiftyOptionSignalEngineTest {
         }
         return bars
     }
+
+    private fun sampleOptionCandidate(
+        side: String,
+        strike: Double = 24400.0,
+        ltp: Double = 120.0,
+        expiryDate: String = "2023-11-23"
+    ): OptionContractCandidate = OptionContractCandidate(
+        side = side,
+        instrumentKey = "NSE_FO|${side}_${strike.toInt()}",
+        tradingLabel = "NIFTY ${strike.toInt()} $side ($expiryDate)",
+        strikePrice = strike,
+        expiryDate = expiryDate,
+        moneyness = "ATM",
+        ltp = ltp,
+        prevClose = ltp * 0.9,
+        changePct = 11.1,
+        oi = 500_000L,
+        prevOi = 450_000L,
+        changeInOi = 50_000L,
+        volume = 1_200_000L,
+        iv = 14.5,
+        bid = ltp - 0.5,
+        ask = ltp + 0.5,
+        bidQty = 750L,
+        askQty = 750L,
+        spreadPct = 0.8,
+        buildup = OptionBuildupType.LONG_BUILDUP,
+        delta = if (side == "CE") 0.52 else -0.52,
+        gamma = 0.002,
+        theta = -12.0,
+        vega = 8.5,
+        isLiquid = true,
+        liquidityNote = "Liquid",
+        entryZoneLow = ltp * 0.99,
+        entryZoneHigh = ltp * 1.01,
+        stopLoss = ltp * 0.84,
+        target1 = ltp * 1.28,
+        target2 = ltp * 1.40,
+        riskRewardRatio = "1 : 1.8 / 2.5",
+        invalidationLevel = "Spot SL"
+    )
 
     @Test
     fun testDelayedFeedBlocksLiveSignals() {
@@ -174,8 +217,8 @@ class NiftyOptionSignalEngineTest {
 
         assertEquals(NiftySignalAction.NO_TRADE, result.action)
         assertTrue(
-            "Invalidation reasons must flag incomplete candle series",
-            result.invalidationReasons.any { it.contains("Incomplete candle series") }
+            "Invalidation reasons must flag insufficient valid closed candle series",
+            result.invalidationReasons.any { it.contains("Insufficient valid closed candle series") }
         )
     }
 
@@ -271,6 +314,7 @@ class NiftyOptionSignalEngineTest {
         val bars3m = generateTrendingBarsEndingAt(40, 24200.0, 4.0, volBase = 200_000L, intervalSec = 180L)
         val cmp = 24365.0
 
+        val ceOption = sampleOptionCandidate(side = "CE", strike = 24350.0, ltp = 120.0)
         val result = NiftyOptionSignalEngine.evaluateNiftySignal(
             cmp = cmp,
             change = 180.0,
@@ -280,11 +324,13 @@ class NiftyOptionSignalEngineTest {
             dataStatus = DataStatus.LIVE,
             lastUpdatedEpochMs = nowMs,
             dataSource = "Upstox V3 Market Feed",
-            nowEpochMs = nowMs
+            nowEpochMs = nowMs,
+            selectedOptionCandidate = ceOption
         )
 
         assertEquals(TimeframeTrend.BULLISH, result.primaryTrend15m)
         assertEquals(NiftySignalAction.BUY_CE, result.action)
+        assertTrue("Levels must be option-premium based", result.isPremiumBasedLevels)
         assertTrue("Tier should be BUY or STRONG_BUY", result.tier == NiftySignalTier.BUY || result.tier == NiftySignalTier.STRONG_BUY)
         assertTrue("Score should be >= 70", result.signalStrengthScore >= 70)
 
@@ -293,17 +339,19 @@ class NiftyOptionSignalEngineTest {
         assertNotNull("Target 1 must be computed", result.target1)
         assertNotNull("Target 2 must be computed", result.target2)
         assertNotNull("Trailing stop must be computed", result.trailingStop)
+        assertNotNull("Spot invalidation must be preserved separately", result.spotInvalidationLevel)
 
         val entry = result.entryPrice!!
         val sl = result.stopLoss!!
         val t1 = result.target1!!
         val t2 = result.target2!!
 
+        assertEquals(120.0, entry, 0.05)
         assertTrue("Stop loss ($sl) must be below Entry ($entry)", sl < entry)
         val risk = entry - sl
-        assertEquals("Target 1 risk-reward must be 1:1.5", entry + 1.5 * risk, t1, 0.5)
-        assertEquals("Target 2 risk-reward must be 1:2.0", entry + 2.0 * risk, t2, 0.5)
-        assertEquals("1:1.5 (T1) / 1:2.0 (T2)", result.riskRewardRatio)
+        assertEquals("Target 1 risk-reward must be 1:1.8", entry + 1.8 * risk, t1, 0.2)
+        assertEquals("Target 2 risk-reward must be 1:2.5", entry + 2.5 * risk, t2, 0.2)
+        assertTrue("Spot invalidation stays in index scale", result.spotInvalidationLevel!! > 20000.0)
     }
 
     @Test
@@ -311,6 +359,7 @@ class NiftyOptionSignalEngineTest {
         val bars15m = generateTrendingBarsEndingAt(40, 24500.0, -8.0, intervalSec = 900L)
         val bars3m = generateTrendingBarsEndingAt(40, 24300.0, -4.0, volBase = 200_000L, intervalSec = 180L)
         val cmp = 24135.0
+        val peOption = sampleOptionCandidate(side = "PE", strike = 24150.0, ltp = 135.0)
 
         val result = NiftyOptionSignalEngine.evaluateNiftySignal(
             cmp = cmp,
@@ -321,11 +370,13 @@ class NiftyOptionSignalEngineTest {
             dataStatus = DataStatus.LIVE,
             lastUpdatedEpochMs = nowMs,
             dataSource = "Upstox V3 Market Feed",
-            nowEpochMs = nowMs
+            nowEpochMs = nowMs,
+            selectedOptionCandidate = peOption
         )
 
         assertEquals(TimeframeTrend.BEARISH, result.primaryTrend15m)
         assertEquals(NiftySignalAction.BUY_PE, result.action)
+        assertTrue("Levels must be option-premium based", result.isPremiumBasedLevels)
         assertTrue("Tier should be BUY or STRONG_BUY", result.tier == NiftySignalTier.BUY || result.tier == NiftySignalTier.STRONG_BUY)
         assertTrue("Score should be >= 70", result.signalStrengthScore >= 70)
 
@@ -333,16 +384,20 @@ class NiftyOptionSignalEngineTest {
         assertNotNull(result.stopLoss)
         assertNotNull(result.target1)
         assertNotNull(result.target2)
+        assertNotNull(result.spotInvalidationLevel)
 
         val entry = result.entryPrice!!
         val sl = result.stopLoss!!
         val t1 = result.target1!!
         val t2 = result.target2!!
 
-        assertTrue("Stop loss ($sl) must be above Entry ($entry) for PE", sl > entry)
-        val risk = sl - entry
-        assertEquals("Target 1 risk-reward must be 1:1.5", entry - 1.5 * risk, t1, 0.5)
-        assertEquals("Target 2 risk-reward must be 1:2.0", entry - 2.0 * risk, t2, 0.5)
+        assertEquals(135.0, entry, 0.05)
+        // Option buyer buys PE premium -> SL is BELOW entry, targets are ABOVE entry
+        assertTrue("Stop loss ($sl) must be below Entry ($entry) for long PE option", sl < entry)
+        val risk = entry - sl
+        assertEquals("Target 1 risk-reward must be 1:1.8", entry + 1.8 * risk, t1, 0.2)
+        assertEquals("Target 2 risk-reward must be 1:2.5", entry + 2.5 * risk, t2, 0.2)
+        assertTrue("Spot invalidation stays in index scale", result.spotInvalidationLevel!! > 20000.0)
     }
 
     @Test
@@ -375,6 +430,7 @@ class NiftyOptionSignalEngineTest {
         val bars15m = generateTrendingBarsEndingAt(40, 24000.0, 8.0, intervalSec = 900L)
         val bars3m = generateTrendingBarsEndingAt(40, 24200.0, 4.0, volBase = 200_000L, intervalSec = 180L)
 
+        val ceOption = sampleOptionCandidate(side = "CE", strike = 24350.0, ltp = 120.0)
         // Initial CE Signal
         val initialSignal = NiftyOptionSignalEngine.evaluateNiftySignal(
             cmp = 24365.0,
@@ -383,7 +439,8 @@ class NiftyOptionSignalEngineTest {
             dataStatus = DataStatus.LIVE,
             lastUpdatedEpochMs = nowMs,
             dataSource = "Upstox V3 Market Feed",
-            nowEpochMs = nowMs
+            nowEpochMs = nowMs,
+            selectedOptionCandidate = ceOption
         )
         assertEquals(NiftySignalAction.BUY_CE, initialSignal.action)
         assertFalse(initialSignal.isDuplicateSetup)
@@ -397,7 +454,8 @@ class NiftyOptionSignalEngineTest {
             lastUpdatedEpochMs = nowMs + 10_000L,
             dataSource = "Upstox V3 Market Feed",
             nowEpochMs = nowMs + 10_000L,
-            previousSignal = initialSignal
+            previousSignal = initialSignal,
+            selectedOptionCandidate = ceOption.copy(ltp = 122.0)
         )
         assertEquals(NiftySignalAction.BUY_CE, continuedSignal.action)
         assertTrue("Continued setup must be marked duplicate to suppress repeat alerts", continuedSignal.isDuplicateSetup)
@@ -405,17 +463,18 @@ class NiftyOptionSignalEngineTest {
         assertEquals(initialSignal.stopLoss, continuedSignal.stopLoss)
         assertEquals(initialSignal.setupSignature, continuedSignal.setupSignature)
 
-        // Now reverse momentum / breach stop loss -> must trigger exitAlertReason
+        // Now reverse momentum / breach option SL -> must trigger exitAlertReason
         val reversedBars3m = generateTrendingBarsEndingAt(40, 24450.0, -8.0, volBase = 200_000L, intervalSec = 180L, endSec = nowSec + 180L)
         val exitedSignal = NiftyOptionSignalEngine.evaluateNiftySignal(
-            cmp = initialSignal.stopLoss!! - 5.0,
+            cmp = (initialSignal.spotInvalidationLevel ?: 24300.0) - 5.0,
             bars15m = bars15m,
             bars3m = reversedBars3m,
             dataStatus = DataStatus.LIVE,
             lastUpdatedEpochMs = nowMs + 180_000L,
             dataSource = "Upstox V3 Market Feed",
             nowEpochMs = nowMs + 180_000L,
-            previousSignal = initialSignal
+            previousSignal = initialSignal,
+            selectedOptionCandidate = ceOption.copy(ltp = initialSignal.stopLoss!! - 2.0)
         )
         assertNotNull("Exit alert must trigger when active CE setup reverses or hits SL", exitedSignal.exitAlertReason)
         assertTrue(exitedSignal.exitAlertReason!!.contains("EXIT CE"))

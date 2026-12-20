@@ -62,7 +62,7 @@ object TechnicalIndicatorEngine {
             avgLoss = (avgLoss * (period - 1) + loss) / period
         }
         if (!avgGain.isFinite() || !avgLoss.isFinite()) return null
-        if (avgLoss == 0.0) return 100.0
+        if (avgLoss == 0.0) return if (avgGain == 0.0) 50.0 else 100.0
         val rs = avgGain / avgLoss
         if (!rs.isFinite()) return null
         val rsiVal = 100.0 - (100.0 / (1.0 + rs))
@@ -547,7 +547,7 @@ object TechnicalIndicatorEngine {
                 cumPv += typical * bar.volume
                 cumVol += bar.volume
             }
-            result.add(if (cumVol > 0.0) cumPv / cumVol else typical)
+            result.add(if (cumVol > 0.0) cumPv / cumVol else Double.NaN)
         }
         return result
     }
@@ -647,8 +647,8 @@ object TechnicalIndicatorEngine {
         val isFalseBreakdown = (recentPiercedLow && last.close > rangeLow * 1.001 && (last.close > last.open || lowerWickRatio >= 0.45))
 
         // Genuine breakout / breakdown (must hold close outside level and not be trapped)
-        val isBreakout = !isFalseBreakout && (last.close > rangeHigh * 0.9995 || currentPrice > rangeHigh * 1.0005) && last.close >= last.open
-        val isBreakdown = !isFalseBreakdown && (last.close < rangeLow * 1.0005 || currentPrice < rangeLow * 0.9995) && last.close <= last.open
+        val isBreakout = !isFalseBreakout && (last.close > rangeHigh * 1.0005 || currentPrice > rangeHigh * 1.0005) && last.close >= last.open
+        val isBreakdown = !isFalseBreakdown && (last.close < rangeLow * 0.9995 || currentPrice < rangeLow * 0.9995) && last.close <= last.open
 
         // Retest detection: prior breakout/breakdown within last 6 bars followed by pullback near broken level & bounce/rejection
         val priorRes = resistances.firstOrNull() ?: rangeHigh

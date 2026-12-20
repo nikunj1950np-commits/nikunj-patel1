@@ -2,6 +2,7 @@ package com.example.data.remote.upstox
 
 import com.example.domain.model.DataStatus
 import com.squareup.moshi.JsonReader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -80,6 +81,9 @@ class UpstoxMarketQuoteClient(
     private val httpExecutor: (suspend (url: String, bearerToken: String) -> UpstoxRestHttpResponse)? = null
 ) {
 
+    private val cacheLock = Any()
+    private var cacheGeneration: Long = 0L
+
     @Volatile
     private var lastFetchAtMs: Long = 0L
 
@@ -95,9 +99,12 @@ class UpstoxMarketQuoteClient(
     fun getLastBatchSummary(): String = lastBatchSummary
 
     fun clearCache() {
-        lastFetchAtMs = 0L
-        lastRequestedSignature = ""
-        cachedQuotes = emptyMap()
+        synchronized(cacheLock) {
+            cacheGeneration++
+            lastFetchAtMs = 0L
+            lastRequestedSignature = ""
+            cachedQuotes = emptyMap()
+        }
     }
 
     suspend fun fetchFullQuotes(
@@ -105,6 +112,7 @@ class UpstoxMarketQuoteClient(
         overrideToken: String? = null,
         bypassCooldown: Boolean = false
     ): UpstoxBatchQuoteFetchResult = withContext(Dispatchers.IO) {
+        val capturedGeneration = synchronized(cacheLock) { cacheGeneration }
         val nowMs = clock()
         val token = (overrideToken ?: tokenStorage?.getAnalyticsToken()).orEmpty().trim()
         val cleanedKeys = instrumentKeys
@@ -140,22 +148,27 @@ class UpstoxMarketQuoteClient(
         }
 
         val signature = cleanedKeys.sorted().joinToString(",")
-        if (!bypassCooldown &&
-            cooldownMs > 0L &&
-            lastFetchAtMs > 0L &&
-            (nowMs - lastFetchAtMs) in 0 until cooldownMs &&
-            signature == lastRequestedSignature &&
-            cachedQuotes.isNotEmpty()
-        ) {
-            return@withContext UpstoxBatchQuoteFetchResult(
-                quotesByKey = cachedQuotes,
-                requestedKeyCount = cleanedKeys.size,
-                batchCount = 0,
-                succeededBatches = 0,
-                failedBatches = 0,
-                fetchedAtMs = lastFetchAtMs,
-                usedCooldownCache = true
-            )
+        if (!bypassCooldown && cooldownMs > 0L) {
+            val cachedHit = synchronized(cacheLock) {
+                if (lastFetchAtMs > 0L &&
+                    (nowMs - lastFetchAtMs) in 0 until cooldownMs &&
+                    signature == lastRequestedSignature &&
+                    cachedQuotes.isNotEmpty()
+                ) {
+                    cachedQuotes to lastFetchAtMs
+                } else null
+            }
+            if (cachedHit != null) {
+                return@withContext UpstoxBatchQuoteFetchResult(
+                    quotesByKey = cachedHit.first,
+                    requestedKeyCount = cleanedKeys.size,
+                    batchCount = 0,
+                    succeededBatches = 0,
+                    failedBatches = 0,
+                    fetchedAtMs = cachedHit.second,
+                    usedCooldownCache = true
+                )
+            }
         }
 
         val effectiveBatchSize = maxKeysPerRequest.coerceIn(1, OFFICIAL_MAX_KEYS_PER_REQUEST)
@@ -199,9 +212,14 @@ class UpstoxMarketQuoteClient(
 
         val completedAtMs = clock()
         if (mergedQuotes.isNotEmpty()) {
-            lastFetchAtMs = completedAtMs
-            lastRequestedSignature = signature
-            cachedQuotes = mergedQuotes
+            val tokenStillValid = overrideToken != null || !tokenStorage?.getAnalyticsToken().isNullOrBlank()
+            synchronized(cacheLock) {
+                if (cacheGeneration == capturedGeneration && tokenStillValid) {
+                    lastFetchAtMs = completedAtMs
+                    lastRequestedSignature = signature
+                    cachedQuotes = mergedQuotes.toMap()
+                }
+            }
         }
 
         val partialFailure = succeeded > 0 && failed > 0
@@ -260,6 +278,8 @@ class UpstoxMarketQuoteClient(
                     rateLimited = sawRateLimit,
                     errorMessage = "Network error fetching Upstox REST quotes: ${e.message ?: "IO failure"}"
                 )
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 return SingleBatchOutcome(
                     rateLimited = sawRateLimit,
@@ -276,6 +296,8 @@ class UpstoxMarketQuoteClient(
                             fetchedAtMs = clock()
                         )
                         SingleBatchOutcome(quotes = parsed, rateLimited = sawRateLimit)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         SingleBatchOutcome(
                             rateLimited = sawRateLimit,

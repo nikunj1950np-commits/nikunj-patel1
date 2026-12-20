@@ -956,6 +956,7 @@ fun WatchlistAndSettingsScreen(
                         }
 
                         val upstoxAccent = when {
+                            state.upstoxTokenClearFailed -> BearishCrimson
                             !state.upstoxTokenConfigured -> MaterialTheme.colorScheme.onSurfaceVariant
                             state.upstoxConnectionState == UpstoxConnectionState.LIVE -> BullishEmerald
                             state.upstoxConnectionState == UpstoxConnectionState.CONNECTED -> TelemetryCyan
@@ -984,7 +985,11 @@ fun WatchlistAndSettingsScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = if (state.upstoxTokenConfigured) state.upstoxConnectionState.name else "NOT CONFIGURED",
+                                    text = when {
+                                        state.upstoxTokenClearFailed -> "CLEAR FAILED — RETRY"
+                                        state.upstoxTokenConfigured -> state.upstoxConnectionState.name
+                                        else -> "NOT CONFIGURED"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = upstoxAccent,
                                     fontWeight = FontWeight.Bold,
@@ -992,22 +997,33 @@ fun WatchlistAndSettingsScreen(
                                 )
                             }
                             Text(
-                                text = "Data Source: UPSTOX V3 • Hardware-backed Android KeyStore AES-256-GCM storage. Zero tokens compiled into APK or logs. Read-only V3 WebSocket ticks (NIFTY 50 & NIFTY BANK).",
+                                text = "Data Source: UPSTOX V3 • Hardware-backed Android KeyStore AES-256-GCM storage. Zero tokens compiled into APK or logs. Read-only V3 WebSocket ticks (NIFTY 50, BANK NIFTY & SENSEX).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             val ageLabel = state.upstoxTickAgeSeconds?.let { "${it}s" } ?: "—"
+                            val storageLabel = when {
+                                state.upstoxTokenClearFailed -> "Clear Failed — Retry"
+                                state.upstoxTokenConfigured -> "Encrypted KeyStore"
+                                else -> "No Token"
+                            }
                             Text(
-                                text = "Storage: ${if (state.upstoxTokenConfigured) "Encrypted KeyStore" else "No Token"} • Last Tick: ${formatEpochTimestamp(state.upstoxLastTickMs)} • Tick Age: $ageLabel • Decoded Ticks: ${state.upstoxDecodedTickCount}",
+                                text = "Storage: $storageLabel • Last Tick: ${formatEpochTimestamp(state.upstoxLastTickMs)} • Tick Age: $ageLabel • Decoded Ticks: ${state.upstoxDecodedTickCount}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                color = if (state.upstoxTokenClearFailed) BearishCrimson else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.testTag("upstox_last_tick_label")
                             )
                             Text(
-                                text = "3m Candles: ${state.upstoxNifty3mStatus.labelEn} (${state.upstoxNifty3mClosedCount} closed) • 15m Candles: ${state.upstoxNifty15mStatus.labelEn} (${state.upstoxNifty15mClosedCount} closed)",
+                                text = "NIFTY 3m: ${state.upstoxNifty3mStatus.labelEn} (${state.upstoxNifty3mClosedCount} closed) • 15m: ${state.upstoxNifty15mStatus.labelEn} (${state.upstoxNifty15mClosedCount} closed)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TelemetryCyan,
                                 modifier = Modifier.testTag("upstox_settings_candle_status")
+                            )
+                            Text(
+                                text = "SENSEX 3m: ${state.upstoxSensex3mStatus.labelEn} (${state.upstoxSensex3mClosedCount} closed) • 15m: ${state.upstoxSensex15mStatus.labelEn} (${state.upstoxSensex15mClosedCount} closed)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TelemetryCyan,
+                                modifier = Modifier.testTag("upstox_settings_sensex_candle_status")
                             )
 
                             OutlinedTextField(
@@ -1073,7 +1089,7 @@ fun WatchlistAndSettingsScreen(
                                         upstoxTokenInput = ""
                                         showTokenText = false
                                     },
-                                    enabled = state.upstoxTokenConfigured,
+                                    enabled = state.upstoxTokenConfigured || state.upstoxTokenClearFailed,
                                     border = BorderStroke(1.dp, BearishCrimson.copy(alpha = 0.6f)),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = BearishCrimson),
                                     modifier = Modifier
@@ -1081,11 +1097,12 @@ fun WatchlistAndSettingsScreen(
                                         .height(48.dp)
                                         .testTag("upstox_clear_token_btn")
                                 ) {
-                                    Text("Clear Token")
+                                    Text(if (state.upstoxTokenClearFailed) "Retry Clear" else "Clear Token")
                                 }
                             }
 
-                            if (state.upstoxTokenConfigured &&
+                            if (!state.upstoxTokenClearFailed &&
+                                state.upstoxTokenConfigured &&
                                 state.upstoxConnectionState != UpstoxConnectionState.CONNECTED &&
                                 state.upstoxConnectionState != UpstoxConnectionState.LIVE
                             ) {

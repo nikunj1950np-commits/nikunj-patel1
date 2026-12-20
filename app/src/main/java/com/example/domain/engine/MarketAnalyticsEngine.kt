@@ -1,5 +1,6 @@
 package com.example.domain.engine
 
+import com.example.data.remote.upstox.UpstoxMarketQuoteClient
 import com.example.domain.model.DataStatus
 import com.example.domain.model.IndexQuote
 import com.example.domain.model.IntradaySignal
@@ -27,20 +28,43 @@ object MarketAnalyticsEngine {
     fun computeUniverseBreadth(
         universe: MarketUniverse,
         deduplicatedQuotes: Map<String, StockQuote>,
-        indexQuotes: Map<String, IndexQuote>
+        indexQuotes: Map<String, IndexQuote>,
+        nowEpochMs: Long = System.currentTimeMillis()
     ): MarketBreadthSummary {
         val uniqueSymbols = NseUniverseRegistry.symbolsForUniverse(universe)
-        val validQuotes = if (universe == MarketUniverse.NSE_ALL_ELIGIBLE && deduplicatedQuotes.size > uniqueSymbols.size) {
+        val officialCount = universe.officialConstituentCount
+
+        // Filter quotes strictly ensuring price > 0, not unavailable, and fresh within signal staleness (15m) or verified EOD
+        val rawQuotes = if (universe == MarketUniverse.NSE_ALL_ELIGIBLE && deduplicatedQuotes.size > uniqueSymbols.size) {
             deduplicatedQuotes.values.filter {
                 it.price > 0.0 && it.dataStatus != DataStatus.UNAVAILABLE &&
                     (it.symbol.endsWith(".NS", ignoreCase = true) || uniqueSymbols.contains(it.symbol))
             }
         } else {
-            uniqueSymbols.mapNotNull { sym ->
-                deduplicatedQuotes[sym]?.takeIf { it.price > 0.0 && it.dataStatus != DataStatus.UNAVAILABLE }
-            }
+            uniqueSymbols.mapNotNull { sym -> deduplicatedQuotes[sym] }
         }
-        val indexQuote = universe.indexSymbol?.let { indexQuotes[it] }
+
+        val sessionStatus = MarketSessionEngine.evaluateSession(nowEpochMs)
+        val isMarketOpen = sessionStatus.isIndianExchangeOpen
+
+        val validQuotes = rawQuotes.filter { isFreshBreadthQuote(it, isMarketOpen, nowEpochMs) }
+        val hasStaleQuotes = rawQuotes.any { isStaleOrExpiredBreadthQuote(it, isMarketOpen, nowEpochMs) }
+
+        val minCoveragePct = when (universe) {
+            MarketUniverse.NIFTY_50 -> 90.0
+            MarketUniverse.NIFTY_500 -> 80.0
+            else -> 75.0
+        }
+
+        val total = validQuotes.size
+        val computedOfficial = if (universe == MarketUniverse.NSE_ALL_ELIGIBLE && uniqueSymbols.isNotEmpty()) {
+            maxOf(officialCount, total)
+        } else {
+            officialCount
+        }
+        val missingCount = (computedOfficial - total).coerceAtLeast(0)
+        val coveragePct = if (computedOfficial > 0) ((total * 100.0) / computedOfficial).coerceIn(0.0, 100.0) else 0.0
+        val isSufficientCoverage = coveragePct >= minCoveragePct
 
         var up = 0
         var down = 0
@@ -52,15 +76,6 @@ object MarketAnalyticsEngine {
                 else -> unchanged++
             }
         }
-        val total = validQuotes.size
-        val officialCount = if (universe == MarketUniverse.NSE_ALL_ELIGIBLE && uniqueSymbols.isNotEmpty()) {
-            maxOf(universe.officialConstituentCount, total)
-        } else {
-            universe.officialConstituentCount
-        }
-        val missingCount = (officialCount - total).coerceAtLeast(0)
-        val coveragePct = if (officialCount > 0) ((total * 100.0) / officialCount).coerceIn(0.0, 100.0) else 0.0
-        val isComplete = officialCount > 0 && missingCount == 0
         val advPct = if (total > 0) (up * 100.0) / total else 0.0
         val decPct = if (total > 0) (down * 100.0) / total else 0.0
         val adRatio = when {
@@ -70,7 +85,7 @@ object MarketAnalyticsEngine {
         }
 
         val (strengthEn, strengthHi) = when {
-            total == 0 -> "No Live Feed" to "डेटा उपलब्ध नहीं"
+            total == 0 -> "No Feed" to "डेटा उपलब्ध नहीं"
             advPct >= 70.0 -> "Strong Bullish" to "मजबूत तेजी"
             advPct >= 55.0 -> "Moderately Bullish" to "सकारात्मक रुझान"
             decPct >= 70.0 -> "Strong Bearish" to "मजबूत मंदी"
@@ -78,24 +93,31 @@ object MarketAnalyticsEngine {
             else -> "Balanced / Choppy" to "संतुलित / उतार-चढ़ाव"
         }
 
+        val indexQuote = universe.indexSymbol?.let { indexQuotes[it] }
+
         val status = when {
-            validQuotes.isEmpty() -> DataStatus.UNAVAILABLE
-            isComplete && validQuotes.all { it.dataStatus == DataStatus.LIVE } -> DataStatus.LIVE
-            validQuotes.any { it.dataStatus == DataStatus.REST_SNAPSHOT || it.dataStatus == DataStatus.LIVE } ->
-                DataStatus.REST_SNAPSHOT
-            validQuotes.all { it.dataStatus == DataStatus.EOD } -> DataStatus.EOD
-            validQuotes.any { it.dataStatus == DataStatus.STALE } -> DataStatus.STALE
-            validQuotes.any { it.dataStatus == DataStatus.DELAYED } -> DataStatus.DELAYED
-            else -> validQuotes.first().dataStatus
+            !isMarketOpen -> {
+                if (validQuotes.isNotEmpty() && isSufficientCoverage && validQuotes.all { it.dataStatus == DataStatus.EOD }) {
+                    DataStatus.EOD
+                } else if (validQuotes.isEmpty() && hasStaleQuotes) {
+                    DataStatus.STALE
+                } else {
+                    DataStatus.UNAVAILABLE
+                }
+            }
+            validQuotes.isEmpty() -> {
+                if (hasStaleQuotes) DataStatus.STALE else DataStatus.UNAVAILABLE
+            }
+            !isSufficientCoverage -> DataStatus.UNAVAILABLE
+            validQuotes.all { it.dataStatus == DataStatus.LIVE } -> DataStatus.LIVE
+            else -> DataStatus.REST_SNAPSHOT
         }
 
         val distinctSources = validQuotes.map { it.source }.distinct()
         val source = when {
             validQuotes.isEmpty() -> indexQuote?.source ?: "Market Feed Adapter"
             distinctSources.size == 1 -> distinctSources.first()
-            distinctSources.any { it.contains("UPSTOX V3", ignoreCase = true) } &&
-                distinctSources.any { it.contains("UPSTOX REST", ignoreCase = true) } -> "UPSTOX V3 + REST"
-            else -> distinctSources.first()
+            else -> "UPSTOX V3 + REST"
         }
         val updatedMs = validQuotes.maxOfOrNull { it.lastUpdatedEpochMs }
             ?: indexQuote?.lastUpdatedEpochMs
@@ -103,17 +125,17 @@ object MarketAnalyticsEngine {
 
         val covPctStr = String.format(java.util.Locale.US, "%.0f%%", coveragePct)
         val coverageNote = if (total == 0) {
-            "0/$officialCount constituents available (0%) • Missing: $officialCount"
-        } else if (isComplete) {
-            "Full $total/$officialCount constituents ($covPctStr) • $source"
+            "0/$computedOfficial constituents available (0%) • Missing: $computedOfficial"
+        } else if (isSufficientCoverage) {
+            "Coverage $total/$computedOfficial ($covPctStr >= threshold ${minCoveragePct.toInt()}%) • $source"
         } else {
-            "Coverage $total/$officialCount ($covPctStr) • Missing: $missingCount • $source"
+            "Insufficient Coverage $total/$computedOfficial ($covPctStr < threshold ${minCoveragePct.toInt()}%) • $source"
         }
 
         return MarketBreadthSummary(
             universe = universe,
             trackedCount = total,
-            officialCount = officialCount,
+            officialCount = computedOfficial,
             advancing = up,
             declining = down,
             unchanged = unchanged,
@@ -129,7 +151,7 @@ object MarketAnalyticsEngine {
             coverageNote = coverageNote,
             missingCount = missingCount,
             coveragePct = coveragePct,
-            isCompleteCoverage = isComplete
+            isCompleteCoverage = isSufficientCoverage
         )
     }
 
@@ -232,27 +254,36 @@ object MarketAnalyticsEngine {
      */
     fun computeSectorScanner(
         deduplicatedQuotes: Map<String, StockQuote>,
-        previousSectorPctMap: Map<NseSector, Double> = emptyMap()
+        previousSectorPctMap: Map<NseSector, Double> = emptyMap(),
+        nowEpochMs: Long = System.currentTimeMillis()
     ): List<SectorMetrics> {
+        val sessionStatus = MarketSessionEngine.evaluateSession(nowEpochMs)
+        val isMarketOpen = sessionStatus.isIndianExchangeOpen
+
         return NseSector.entries.map { sector ->
             val symbols = NseUniverseRegistry.symbolsForSector(sector)
-            val quotes = symbols.mapNotNull { sym ->
-                deduplicatedQuotes[sym]?.takeIf { it.price > 0.0 && it.dataStatus != DataStatus.UNAVAILABLE }
-            }
-            val up = quotes.count { it.changePercent > 0.02 }
-            val down = quotes.count { it.changePercent < -0.02 }
-            val unch = quotes.size - up - down
-            val avgPct = if (quotes.isNotEmpty()) quotes.map { it.changePercent }.average() else 0.0
-            val totalVol = quotes.sumOf { it.volume }
-            val strongest = quotes.maxByOrNull { it.changePercent }
-            val weakest = quotes.minByOrNull { it.changePercent }
+            val officialSize = symbols.size
+            val rawQuotes = symbols.mapNotNull { sym -> deduplicatedQuotes[sym] }
+
+            val quotes = rawQuotes.filter { isFreshBreadthQuote(it, isMarketOpen, nowEpochMs) }
+
+            val coveragePct = if (officialSize > 0) (quotes.size * 100.0) / officialSize else 0.0
+            val isSufficientSectorCoverage = coveragePct >= 85.0 && quotes.isNotEmpty()
+
+            val up = if (isSufficientSectorCoverage) quotes.count { it.changePercent > 0.02 } else 0
+            val down = if (isSufficientSectorCoverage) quotes.count { it.changePercent < -0.02 } else 0
+            val unch = if (isSufficientSectorCoverage) quotes.size - up - down else 0
+            val avgPct = if (isSufficientSectorCoverage) quotes.map { it.changePercent }.average() else 0.0
+            val totalVol = if (isSufficientSectorCoverage) quotes.sumOf { it.volume } else 0L
+            val strongest = if (isSufficientSectorCoverage) quotes.maxByOrNull { it.changePercent } else null
+            val weakest = if (isSufficientSectorCoverage) quotes.minByOrNull { it.changePercent } else null
             val trend = when {
-                quotes.isEmpty() -> SectorTrend.NEUTRAL
+                !isSufficientSectorCoverage -> SectorTrend.NEUTRAL
                 avgPct >= 0.35 && up >= down -> SectorTrend.BULLISH
                 avgPct <= -0.35 && down >= up -> SectorTrend.BEARISH
                 else -> SectorTrend.NEUTRAL
             }
-            val breadthFactor = if (quotes.isNotEmpty()) {
+            val breadthFactor = if (isSufficientSectorCoverage && quotes.isNotEmpty()) {
                 (up - down).toDouble() / quotes.size.toDouble()
             } else 0.0
             val volWeight = ln(max(totalVol.toDouble(), 1.0)) / 15.0
@@ -563,6 +594,61 @@ object MarketAnalyticsEngine {
                 }
             }.thenByDescending { it.confidenceScore }
         )
+    }
+
+    private fun isFreshBreadthQuote(
+        q: StockQuote,
+        isMarketOpen: Boolean,
+        nowEpochMs: Long
+    ): Boolean {
+        if (!q.price.isFinite() || q.price <= 0.0 || !q.changePercent.isFinite()) return false
+        if (q.lastUpdatedEpochMs <= 0L) return false
+        val age = nowEpochMs - q.lastUpdatedEpochMs
+        if (age < 0L) return false
+
+        return if (isMarketOpen) {
+            when (q.dataStatus) {
+                DataStatus.LIVE -> age <= MarketSessionEngine.SIGNAL_MAX_STALENESS_MS
+                DataStatus.REST_SNAPSHOT -> age <= UpstoxMarketQuoteClient.DEFAULT_REST_STALE_THRESHOLD_MS
+                DataStatus.STALE,
+                DataStatus.DELAYED,
+                DataStatus.EOD,
+                DataStatus.HISTORICAL,
+                DataStatus.DEMO,
+                DataStatus.UNAVAILABLE -> false
+            }
+        } else {
+            when (q.dataStatus) {
+                DataStatus.EOD,
+                DataStatus.LIVE,
+                DataStatus.REST_SNAPSHOT -> age <= MarketSessionEngine.SWING_MAX_STALENESS_MS
+                DataStatus.STALE,
+                DataStatus.DELAYED,
+                DataStatus.HISTORICAL,
+                DataStatus.DEMO,
+                DataStatus.UNAVAILABLE -> false
+            }
+        }
+    }
+
+    private fun isStaleOrExpiredBreadthQuote(
+        q: StockQuote,
+        isMarketOpen: Boolean,
+        nowEpochMs: Long
+    ): Boolean {
+        if (!q.price.isFinite() || q.price <= 0.0 || !q.changePercent.isFinite()) return false
+        if (q.lastUpdatedEpochMs <= 0L) return false
+        val age = nowEpochMs - q.lastUpdatedEpochMs
+        if (age < 0L) return false
+        return if (isMarketOpen) {
+            q.dataStatus == DataStatus.STALE ||
+                (q.dataStatus == DataStatus.LIVE && age > MarketSessionEngine.SIGNAL_MAX_STALENESS_MS) ||
+                (q.dataStatus == DataStatus.REST_SNAPSHOT && age > UpstoxMarketQuoteClient.DEFAULT_REST_STALE_THRESHOLD_MS)
+        } else {
+            q.dataStatus == DataStatus.STALE ||
+                ((q.dataStatus == DataStatus.EOD || q.dataStatus == DataStatus.LIVE || q.dataStatus == DataStatus.REST_SNAPSHOT) &&
+                    age > MarketSessionEngine.SWING_MAX_STALENESS_MS)
+        }
     }
 
     private data class SignalPack(

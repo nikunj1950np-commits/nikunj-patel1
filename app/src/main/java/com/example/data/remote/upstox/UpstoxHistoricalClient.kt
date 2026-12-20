@@ -5,13 +5,21 @@ import com.example.domain.engine.MarketSessionEngine
 import com.example.domain.engine.OhlcvBar
 import com.example.domain.model.ChartTimeframe
 import com.squareup.moshi.JsonReader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import okio.Buffer
+import java.io.IOException
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -19,6 +27,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.coroutines.resume
 
 enum class UpstoxHistoricalApiStatus(val label: String) {
     SUCCESS("SUCCESS"),
@@ -97,16 +106,23 @@ class UpstoxHistoricalClient(
         val result: UpstoxCandleFetchResult
     )
 
+    private data class InFlightRequestKey(
+        val cacheKey: String,
+        val cacheGeneration: Long
+    )
+
     private val cacheLock = Any()
+    private var cacheGeneration: Long = 0L
     private val lruCache = object : LinkedHashMap<String, CachedFetchEntry>(MAX_CACHE_ENTRIES, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedFetchEntry>?): Boolean {
             return size > MAX_CACHE_ENTRIES
         }
     }
-    private val inFlightRequests = ConcurrentHashMap<String, CompletableDeferred<UpstoxCandleFetchResult>>()
+    private val inFlightRequests = ConcurrentHashMap<InFlightRequestKey, CompletableDeferred<UpstoxCandleFetchResult>>()
 
     fun clearCache() {
         synchronized(cacheLock) {
+            cacheGeneration++
             lruCache.clear()
         }
     }
@@ -227,23 +243,26 @@ class UpstoxHistoricalClient(
             SWING_CACHE_TTL_MS
         }
 
-        if (!forceRefresh) {
-            synchronized(cacheLock) {
+        val requestCacheGen: Long = synchronized(cacheLock) {
+            if (!forceRefresh) {
                 val cached = lruCache[cacheKey]
                 if (cached != null && (nowMs - cached.cachedAtMs) <= ttlMs) {
                     return@withContext cached.result.copy(fromCache = true)
                 }
             }
+            cacheGeneration
         }
 
-        // In-flight deduplication per cacheKey
+        // In-flight deduplication scoped per (cacheKey, cacheGeneration) so old requests never collide with new sessions
+        val inFlightKey = InFlightRequestKey(cacheKey, requestCacheGen)
         val newDeferred = CompletableDeferred<UpstoxCandleFetchResult>()
-        val existingDeferred = inFlightRequests.putIfAbsent(cacheKey, newDeferred)
+        val existingDeferred = inFlightRequests.putIfAbsent(inFlightKey, newDeferred)
         if (existingDeferred != null) {
             return@withContext existingDeferred.await()
         }
 
         try {
+            currentCoroutineContext().ensureActive()
             val fetched = executeFullChartFetch(
                 token = token,
                 instrumentKey = instrumentKey,
@@ -253,13 +272,19 @@ class UpstoxHistoricalClient(
                 toDate = toDate,
                 nowMs = nowMs
             )
+            currentCoroutineContext().ensureActive()
             if (fetched.apiStatus == UpstoxHistoricalApiStatus.SUCCESS || fetched.candles.isNotEmpty()) {
                 synchronized(cacheLock) {
-                    lruCache[cacheKey] = CachedFetchEntry(nowMs, fetched)
+                    if (cacheGeneration == requestCacheGen && tokenStorage.isTokenConfigured()) {
+                        lruCache[cacheKey] = CachedFetchEntry(nowMs, fetched)
+                    }
                 }
             }
             newDeferred.complete(fetched)
             fetched
+        } catch (e: CancellationException) {
+            newDeferred.cancel(e)
+            throw e
         } catch (t: Throwable) {
             val errRes = UpstoxCandleFetchResult(
                 instrumentKey = instrumentKey,
@@ -277,7 +302,7 @@ class UpstoxHistoricalClient(
             newDeferred.complete(errRes)
             errRes
         } finally {
-            inFlightRequests.remove(cacheKey, newDeferred)
+            inFlightRequests.remove(inFlightKey, newDeferred)
         }
     }
 
@@ -302,6 +327,7 @@ class UpstoxHistoricalClient(
 
         // 1. Historical chunks
         for (chunk in chunks) {
+            currentCoroutineContext().ensureActive()
             val outcome = executeRequestWithRateLimitRetry(
                 token = token,
                 url = buildHistoricalUrl(instrumentKey, spec.unit, spec.interval, chunk.toDate, chunk.fromDate),
@@ -333,6 +359,7 @@ class UpstoxHistoricalClient(
 
         // 2. Today's Intraday session endpoint (if applicable and not auth/rate blocked)
         if (!authFailed && !rateLimited && spec.includeIntradayEndpoint) {
+            currentCoroutineContext().ensureActive()
             val intradayOutcome = executeRequestWithRateLimitRetry(
                 token = token,
                 url = buildIntradayUrl(instrumentKey, spec.unit, spec.interval),
@@ -364,6 +391,7 @@ class UpstoxHistoricalClient(
 
         // 3. Fallback: aggregate 1-minute V3 candles cleanly in IST if direct 3m/15m/10m yielded 0 bars
         if (!authFailed && !rateLimited && mergedByBucket.isEmpty() && spec.supportsLowerTfFallback && spec.bucketMinutes in listOf(3, 5, 10, 15, 30)) {
+            currentCoroutineContext().ensureActive()
             val fallback1mList = mutableListOf<AggregatedUpstoxCandle>()
             val recentFrom = shiftDateDays(toDate, -minOf(spec.lookbackDays, 7))
             val hist1m = executeRequestWithRateLimitRetry(
@@ -383,7 +411,7 @@ class UpstoxHistoricalClient(
             } else {
                 if (hist1m.httpSuccess) anyHttpSuccess = true
                 fallback1mList += hist1m.candles
-
+                currentCoroutineContext().ensureActive()
                 val intra1m = executeRequestWithRateLimitRetry(
                     token = token,
                     url = buildIntradayUrl(instrumentKey, "minutes", 1),
@@ -469,7 +497,8 @@ class UpstoxHistoricalClient(
         val backoffs = listOf(450L, 950L)
         var attempt = 0
         while (true) {
-            val outcome = executeHttpGet(
+            currentCoroutineContext().ensureActive()
+            val outcome = executeHttpGetCancellable(
                 token = token,
                 url = url,
                 instrumentKey = instrumentKey,
@@ -506,6 +535,66 @@ class UpstoxHistoricalClient(
         )
     }
 
+    private suspend fun executeHttpGetCancellable(
+        token: String,
+        url: String,
+        instrumentKey: String,
+        bucketMinutes: Int,
+        nowMs: Long,
+        isIntradaySession: Boolean
+    ): SingleHttpOutcome = suspendCancellableCoroutine { cont ->
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .header("Accept", "application/json")
+            .build()
+
+        val call = okHttpClient.newCall(request)
+        cont.invokeOnCancellation {
+            call.cancel()
+        }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                if (!cont.isActive) return
+                safeLogE("Exception fetching Upstox V3 candles (${e::class.java.simpleName}): ${e.message}")
+                cont.resume(
+                    SingleHttpOutcome(
+                        httpSuccess = false,
+                        candles = emptyList(),
+                        errorMessage = "${e::class.java.simpleName}: ${e.message ?: "Network error"}"
+                    )
+                )
+            }
+
+            override fun onResponse(call: Call, response: Response) {
+                response.use { res ->
+                    if (!cont.isActive) return
+                    val outcome = try {
+                        parseHttpResponse(
+                            response = res,
+                            instrumentKey = instrumentKey,
+                            bucketMinutes = bucketMinutes,
+                            nowMs = nowMs,
+                            isIntradaySession = isIntradaySession
+                        )
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        safeLogE("Exception parsing Upstox V3 candles (${e::class.java.simpleName}): ${e.message}")
+                        SingleHttpOutcome(
+                            httpSuccess = false,
+                            candles = emptyList(),
+                            errorMessage = "${e::class.java.simpleName}: ${e.message ?: "Network error"}"
+                        )
+                    }
+                    if (cont.isActive) {
+                        cont.resume(outcome)
+                    }
+                }
+            }
+        })
+    }
+
     private fun executeHttpGet(
         token: String,
         url: String,
@@ -522,46 +611,16 @@ class UpstoxHistoricalClient(
 
         return try {
             okHttpClient.newCall(request).execute().use { response ->
-                val code = response.code
-                if (code == 401 || code == 403) {
-                    safeLogE("Upstox V3 Historical API unauthorized (HTTP $code). Check Analytics Token.")
-                    return@use SingleHttpOutcome(
-                        httpSuccess = false,
-                        candles = emptyList(),
-                        authFailed = true,
-                        errorMessage = "HTTP $code Unauthorized"
-                    )
-                }
-                if (code == 429) {
-                    safeLogW("Upstox V3 Historical API rate limited (HTTP 429).")
-                    return@use SingleHttpOutcome(
-                        httpSuccess = false,
-                        candles = emptyList(),
-                        rateLimited = true,
-                        errorMessage = "HTTP 429 Rate limited"
-                    )
-                }
-                if (!response.isSuccessful) {
-                    safeLogE("Failed to fetch Upstox V3 candles: HTTP $code")
-                    return@use SingleHttpOutcome(
-                        httpSuccess = false,
-                        candles = emptyList(),
-                        errorMessage = "HTTP $code error"
-                    )
-                }
-                val bodyStr = response.body?.string().orEmpty()
-                val parsed = parseHistoricalResponse(
-                    jsonStr = bodyStr,
+                parseHttpResponse(
+                    response = response,
                     instrumentKey = instrumentKey,
-                    timeframeMinutes = bucketMinutes,
+                    bucketMinutes = bucketMinutes,
                     nowMs = nowMs,
-                    markTrailingOpenIntradayBar = isIntradaySession
-                )
-                SingleHttpOutcome(
-                    httpSuccess = true,
-                    candles = parsed
+                    isIntradaySession = isIntradaySession
                 )
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             safeLogE("Exception fetching Upstox V3 candles (${e::class.java.simpleName}): ${e.message}")
             SingleHttpOutcome(
@@ -570,6 +629,54 @@ class UpstoxHistoricalClient(
                 errorMessage = "${e::class.java.simpleName}: ${e.message ?: "Network error"}"
             )
         }
+    }
+
+    private fun parseHttpResponse(
+        response: Response,
+        instrumentKey: String,
+        bucketMinutes: Int,
+        nowMs: Long,
+        isIntradaySession: Boolean
+    ): SingleHttpOutcome {
+        val code = response.code
+        if (code == 401 || code == 403) {
+            safeLogE("Upstox V3 Historical API unauthorized (HTTP $code). Check Analytics Token.")
+            return SingleHttpOutcome(
+                httpSuccess = false,
+                candles = emptyList(),
+                authFailed = true,
+                errorMessage = "HTTP $code Unauthorized"
+            )
+        }
+        if (code == 429) {
+            safeLogW("Upstox V3 Historical API rate limited (HTTP 429).")
+            return SingleHttpOutcome(
+                httpSuccess = false,
+                candles = emptyList(),
+                rateLimited = true,
+                errorMessage = "HTTP 429 Rate limited"
+            )
+        }
+        if (!response.isSuccessful) {
+            safeLogE("Failed to fetch Upstox V3 candles: HTTP $code")
+            return SingleHttpOutcome(
+                httpSuccess = false,
+                candles = emptyList(),
+                errorMessage = "HTTP $code error"
+            )
+        }
+        val bodyStr = response.body?.string().orEmpty()
+        val parsed = parseHistoricalResponse(
+            jsonStr = bodyStr,
+            instrumentKey = instrumentKey,
+            timeframeMinutes = bucketMinutes,
+            nowMs = nowMs,
+            markTrailingOpenIntradayBar = isIntradaySession
+        )
+        return SingleHttpOutcome(
+            httpSuccess = true,
+            candles = parsed
+        )
     }
 
     internal fun parseHistoricalResponse(

@@ -8,6 +8,7 @@ import com.example.domain.model.DataStatus
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -211,6 +212,8 @@ class IiflReadOnlyRepository(
             } catch (e: IOException) {
                 val errMsg = "Network error reaching IIFL backend: ${e.localizedMessage ?: "Connection failed"}"
                 recordAndReturnError(errMsg, "/api/v1/iifl/health")
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 val errMsg = "Unexpected backend error: ${e.localizedMessage ?: e.javaClass.simpleName}"
                 recordAndReturnError(errMsg, "/api/v1/iifl/health")
@@ -297,6 +300,8 @@ class IiflReadOnlyRepository(
             IiflResult.Success(records, fetchedAtEpochMs = ts)
         } catch (e: IOException) {
             recordAndReturnError("Network error on marketquotes: ${e.localizedMessage ?: "Timeout / offline"}", endpoint)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             recordAndReturnError("Failed to parse IIFL marketquotes: ${e.localizedMessage ?: e.javaClass.simpleName}", endpoint)
         }
@@ -360,6 +365,8 @@ class IiflReadOnlyRepository(
             )
         } catch (e: IOException) {
             recordAndReturnError("Network error on historicaldata: ${e.localizedMessage ?: "Timeout / offline"}", endpoint)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             recordAndReturnError("Failed to parse IIFL historicaldata: ${e.localizedMessage ?: e.javaClass.simpleName}", endpoint)
         }
@@ -439,6 +446,8 @@ class IiflReadOnlyRepository(
             IiflResult.Success(snapshot, fetchedAtEpochMs = ts)
         } catch (e: IOException) {
             recordAndReturnError("Network error on marketdepth: ${e.localizedMessage ?: "Timeout / offline"}", endpoint)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             recordAndReturnError("Failed to parse IIFL marketdepth: ${e.localizedMessage ?: e.javaClass.simpleName}", endpoint)
         }
@@ -514,6 +523,8 @@ class IiflReadOnlyRepository(
             IiflResult.Success(rows, fetchedAtEpochMs = ts)
         } catch (e: IOException) {
             recordAndReturnError("Network error on openinterest: ${e.localizedMessage ?: "Timeout / offline"}", endpoint)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             recordAndReturnError("Failed to parse IIFL openinterest: ${e.localizedMessage ?: e.javaClass.simpleName}", endpoint)
         }
@@ -552,6 +563,8 @@ class IiflReadOnlyRepository(
             IiflResult.Success(parsed, fetchedAtEpochMs = now)
         } catch (e: IOException) {
             recordAndReturnError("Network error fetching contract master: ${e.localizedMessage ?: "Timeout"}", endpoint)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             recordAndReturnError("Failed to parse contract master: ${e.localizedMessage ?: e.javaClass.simpleName}", endpoint)
         }

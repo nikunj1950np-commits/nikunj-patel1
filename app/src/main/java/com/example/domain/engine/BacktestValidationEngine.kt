@@ -51,7 +51,7 @@ object BacktestValidationEngine {
                 maxDrawdownPct = null,
                 netReturnAfterCostsPct = null,
                 estimatedCostPerTradePct = ESTIMATED_ROUND_TRIP_COST_PCT,
-                methodologyNote = "Need at least ${WARMUP_BARS + MIN_VALIDATION_OBSERVATIONS} historical daily candles to run out-of-sample validation.",
+                methodologyNote = "Need at least ${WARMUP_BARS + MIN_VALIDATION_OBSERVATIONS + 1} historical daily candles to run out-of-sample validation.",
                 disclaimer = "Backtested historical results do NOT guarantee future live trading performance."
             )
         }
@@ -109,15 +109,15 @@ object BacktestValidationEngine {
             when (predictedDir) {
                 1 -> {
                     bullPreds++
-                    if (actualDir == 1 || nextRetPct > 0.0) bullCorrect++
+                    if (actualDir == 1) bullCorrect++
                 }
                 -1 -> {
                     bearPreds++
-                    if (actualDir == -1 || nextRetPct < 0.0) bearCorrect++
+                    if (actualDir == -1) bearCorrect++
                 }
                 else -> {
                     sidePreds++
-                    if (abs(nextRetPct) <= SIDEWAYS_THRESHOLD_PCT * 1.5) sideCorrect++
+                    if (actualDir == 0) sideCorrect++
                 }
             }
 

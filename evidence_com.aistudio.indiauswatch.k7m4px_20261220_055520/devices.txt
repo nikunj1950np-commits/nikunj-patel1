@@ -1,0 +1,2 @@
+=== ENVIRONMENT FACT: NO ADB OR EMULATOR ATTACHED ===
+No connected Android devices or emulators are available in this cloud container build environment.

@@ -92,7 +92,8 @@ fun TradeConfirmationAndOptionsScreen(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onOpenUrl: (String) -> Unit,
-    onSelectExpiry: (Boolean, String) -> Unit = { _, _ -> }
+    onSelectExpiry: (Boolean, String) -> Unit = { _, _ -> },
+    onSelectSensexExpiry: (String) -> Unit = {}
 ) {
     val isHindi = state.language == AppLanguage.HI
     var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) }
@@ -194,7 +195,7 @@ fun TradeConfirmationAndOptionsScreen(
                 0 -> state.niftyDerivatives
                 1 -> state.bankNiftyDerivatives
                 2 -> state.finniftyDerivatives
-                else -> DerivativesChainSnapshot(
+                else -> state.sensexDerivatives ?: DerivativesChainSnapshot(
                     indexName = "SENSEX",
                     futuresOi = null,
                     futuresOiChangePct = null,
@@ -205,19 +206,20 @@ fun TradeConfirmationAndOptionsScreen(
                     callWritingChange = null,
                     putWritingChange = null,
                     dataStatus = DataStatus.UNAVAILABLE,
-                    source = "BSE Derivatives (Authorized Broker Feed Required)",
+                    source = "BSE Derivatives (Upstox V2 Option Chain)",
                     lastUpdatedEpochMs = state.lastSyncEpochMs,
-                    statusNote = "BSE SENSEX live option chain requires an authorized broker API (Upstox / Zerodha Kite / Dhan). Zero strikes or premiums are invented."
+                    statusNote = "Connect Upstox Analytics Token with BSE_FO entitlement to load live BSE SENSEX option chain. Zero strikes or premiums are invented."
                 )
             }
 
             val phase60Analysis: NiftyBankNiftyOptionsAnalysis? = when (selectedChainIdx) {
                 0 -> state.niftyOptionsIntelligence
                 1 -> state.bankNiftyOptionsIntelligence
+                3 -> state.sensexOptionsIntelligence
                 else -> null
             }
 
-            if (selectedChainIdx >= 2) {
+            if (selectedChainIdx == 2) {
                 item {
                     Card(
                         colors = CardDefaults.cardColors(containerColor = SlateCard),
@@ -227,16 +229,13 @@ fun TradeConfirmationAndOptionsScreen(
                     ) {
                         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
-                                text = if (selectedChainIdx == 2) "FINNIFTY Options Intelligence: Unavailable" else "SENSEX Options Intelligence: Unavailable",
+                                text = "FINNIFTY Options Intelligence: Unavailable",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = SaffronAmber,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (selectedChainIdx == 2)
-                                    "Upstox V3 live option chain and options intelligence are currently supported for NIFTY 50 and BANK NIFTY only. FINNIFTY options intelligence is not supported in this release."
-                                else
-                                    "Upstox V3 live option chain and options intelligence are currently supported for NIFTY 50 and BANK NIFTY only. BSE SENSEX options intelligence is not supported in this release.",
+                                text = "Upstox V3 live option chain and options intelligence are scoped to NIFTY 50, BANK NIFTY, and SENSEX. FINNIFTY options intelligence is not enabled in this release.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -259,7 +258,13 @@ fun TradeConfirmationAndOptionsScreen(
                             phase60Analysis.availableExpiries.take(6).forEach { exp ->
                                 FilterChip(
                                     selected = exp == phase60Analysis.expiryDate,
-                                    onClick = { onSelectExpiry(selectedChainIdx == 1, exp) },
+                                    onClick = {
+                                        if (selectedChainIdx == 3) {
+                                            onSelectSensexExpiry(exp)
+                                        } else {
+                                            onSelectExpiry(selectedChainIdx == 1, exp)
+                                        }
+                                    },
                                     label = { Text(exp) },
                                     colors = FilterChipDefaults.filterChipColors(
                                         selectedContainerColor = TelemetryCyanBg,

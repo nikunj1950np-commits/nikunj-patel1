@@ -7,12 +7,14 @@ import java.util.EnumMap
 
 enum class UpstoxFeedMode(val wireValue: String, val priorityWeight: Int) {
     LTPC("ltpc", 1),
-    FULL("full", 2)
+    OPTION_GREEKS("option_greeks", 2),
+    FULL("full", 3)
 }
 
 enum class UpstoxSubscriptionPriority(val rank: Int) {
     TIER_1_CORE_INDEX(100),
     TIER_1_ACTIVE_CHART(90),
+    TIER_1_ACTIVE_OPTIONS(85),
     TIER_1_ACTIVE_TRADE(80),
     TIER_2_WATCHLIST(60),
     TIER_2_SEARCH_SELECTED(50),
@@ -34,6 +36,7 @@ data class UpstoxSubscriptionDiagnostics(
     val activeTotalCount: Int = 0,
     val activeFullCount: Int = 0,
     val activeLtpcCount: Int = 0,
+    val activeOptionGreeksCount: Int = 0,
     val desiredTotalCount: Int = 0,
     val droppedOverLimitCount: Int = 0,
     val rejectedInvalidCount: Int = 0,
@@ -68,7 +71,8 @@ class UpstoxSubscriptionManager(
     private val maxTotalKeys: Int = OFFICIAL_LIMIT_LTPC_COMBINED,
     private val maxKeysPerFrame: Int = DEFAULT_BATCH_SIZE,
     private val clock: () -> Long = { System.currentTimeMillis() },
-    private var sender: UpstoxControlFrameSender? = null
+    private var sender: UpstoxControlFrameSender? = null,
+    private val initialCoreKeys: Set<String> = UpstoxInstrumentMapping.OFFICIAL_DEFAULT_SUBSCRIPTIONS
 ) {
     private val lock = Any()
 
@@ -100,13 +104,31 @@ class UpstoxSubscriptionManager(
         UpstoxSubscriptionPriority.entries.forEach { p ->
             tierInterests[p] = LinkedHashMap()
         }
-        // Seed core Tier 1 defaults (NIFTY 50 & BANK NIFTY)
+        // Seed core Tier 1 defaults (NIFTY 50 & BANK NIFTY by default; extended with SENSEX via ensureCoreIndexSubscriptions)
         tierInterests[UpstoxSubscriptionPriority.TIER_1_CORE_INDEX]?.apply {
-            UpstoxInstrumentMapping.OFFICIAL_DEFAULT_SUBSCRIPTIONS.forEach { key ->
-                put(key, UpstoxFeedMode.FULL)
+            initialCoreKeys.forEach { rawKey ->
+                val cleaned = rawKey.trim()
+                if (isValidUpstoxInstrumentKey(cleaned)) {
+                    put(cleaned, UpstoxFeedMode.FULL)
+                }
             }
         }
         publishDiagnosticsLocked(emptyList(), emptyList(), clock())
+    }
+
+    /**
+     * Ensures Tier-1 core benchmark index keys (e.g. NIFTY 50, BANK NIFTY, SENSEX) are registered
+     * without dropping previously added core keys and dispatches only the delta if the socket is open.
+     */
+    fun ensureCoreIndexSubscriptions(
+        keys: Collection<String> = UpstoxInstrumentMapping.OFFICIAL_CORE_INDEX_SUBSCRIPTIONS,
+        mode: UpstoxFeedMode = UpstoxFeedMode.FULL
+    ): UpstoxSubscriptionDiff {
+        return subscribeInstruments(
+            keys = keys,
+            mode = mode,
+            priority = UpstoxSubscriptionPriority.TIER_1_CORE_INDEX
+        )
     }
 
     fun attachSender(frameSender: UpstoxControlFrameSender?) {
@@ -248,6 +270,13 @@ class UpstoxSubscriptionManager(
         }
     }
 
+    fun hasDesiredSubscription(instrumentKey: String): Boolean {
+        val cleaned = instrumentKey.trim()
+        synchronized(lock) {
+            return computeResolvedTargetsLocked().resolvedByKey.containsKey(cleaned)
+        }
+    }
+
     fun getSubscriptionDiagnostics(): UpstoxSubscriptionDiagnostics {
         synchronized(lock) {
             return _diagnostics.value
@@ -306,6 +335,7 @@ class UpstoxSubscriptionManager(
         val dropped = mutableListOf<String>()
         var fullCount = 0
         var ltpcCount = 0
+        var optionGreeksCount = 0
 
         for (candidate in sortedCandidates) {
             if (resolved.size >= maxTotalKeys) {
@@ -319,6 +349,17 @@ class UpstoxSubscriptionManager(
                         fullCount++
                     } else if (ltpcCount < maxLtpcKeys) {
                         // Overflow FULL slots safely downgrade to LTPC before dropping
+                        resolved[candidate.key] = UpstoxFeedMode.LTPC
+                        ltpcCount++
+                    } else {
+                        dropped.add(candidate.key)
+                    }
+                }
+                UpstoxFeedMode.OPTION_GREEKS -> {
+                    if (optionGreeksCount < OFFICIAL_LIMIT_OPTION_GREEKS_COMBINED) {
+                        resolved[candidate.key] = UpstoxFeedMode.OPTION_GREEKS
+                        optionGreeksCount++
+                    } else if (ltpcCount < maxLtpcKeys) {
                         resolved[candidate.key] = UpstoxFeedMode.LTPC
                         ltpcCount++
                     } else {
@@ -500,6 +541,7 @@ class UpstoxSubscriptionManager(
         val desired = computeResolvedTargetsLocked().resolvedByKey
         val fullActive = wireActive.values.count { it == UpstoxFeedMode.FULL }
         val ltpcActive = wireActive.values.count { it == UpstoxFeedMode.LTPC }
+        val optionGreeksActive = wireActive.values.count { it == UpstoxFeedMode.OPTION_GREEKS }
         val tierMap = EnumMap<UpstoxSubscriptionPriority, Int>(UpstoxSubscriptionPriority::class.java)
         UpstoxSubscriptionPriority.entries.forEach { p ->
             tierMap[p] = tierInterests[p]?.size ?: 0
@@ -508,6 +550,7 @@ class UpstoxSubscriptionManager(
             activeTotalCount = wireActive.size,
             activeFullCount = fullActive,
             activeLtpcCount = ltpcActive,
+            activeOptionGreeksCount = optionGreeksActive,
             desiredTotalCount = desired.size,
             droppedOverLimitCount = dropped.size,
             rejectedInvalidCount = rejected.size,

@@ -130,7 +130,10 @@ class UpstoxInstrumentMasterManager(
      * Downloads and updates the local instrument registry when empty/stale or [force] == true.
      * Preserves all previously stored instruments untouched if any network/parse/validation step fails.
      */
-    suspend fun syncIfNeeded(force: Boolean = false): UpstoxMasterSyncResult = withContext(Dispatchers.IO) {
+    suspend fun syncIfNeeded(
+        force: Boolean = false,
+        includeIndexOptions: Boolean = false
+    ): UpstoxMasterSyncResult = withContext(Dispatchers.IO) {
         syncMutex.withLock {
             val nowMs = clock()
             val existingCount = dao.getTotalCount()
@@ -159,11 +162,12 @@ class UpstoxInstrumentMasterManager(
                 var duplicateSkipped = 0
                 var skippedInvalid = 0
 
-                val nseResult = fetchAndParseMaster(nseMasterUrl, nowMs)
+                val nseResult = fetchAndParseMaster(nseMasterUrl, nowMs, includeFnO = includeIndexOptions)
                 totalScanned += nseResult.stats.totalScanned
                 duplicateSkipped += nseResult.stats.duplicateSkippedCount
                 skippedInvalid += nseResult.stats.skippedInvalidCount
                 nseResult.instruments.forEach { entity ->
+                    if (includeIndexOptions && isDisallowedFnOEntity(entity)) return@forEach
                     if (merged.containsKey(entity.instrumentKey)) {
                         duplicateSkipped++
                     } else {
@@ -171,11 +175,12 @@ class UpstoxInstrumentMasterManager(
                     }
                 }
 
-                val bseResult = fetchAndParseMaster(bseMasterUrl, nowMs)
+                val bseResult = fetchAndParseMaster(bseMasterUrl, nowMs, includeFnO = includeIndexOptions)
                 totalScanned += bseResult.stats.totalScanned
                 duplicateSkipped += bseResult.stats.duplicateSkippedCount
                 skippedInvalid += bseResult.stats.skippedInvalidCount
                 bseResult.instruments.forEach { entity ->
+                    if (includeIndexOptions && isDisallowedFnOEntity(entity)) return@forEach
                     if (merged.containsKey(entity.instrumentKey)) {
                         duplicateSkipped++
                     } else {
@@ -271,11 +276,33 @@ class UpstoxInstrumentMasterManager(
         }
     }
 
-    private suspend fun fetchAndParseMaster(url: String, syncedEpochMs: Long): UpstoxInstrumentMasterParser.ParseResult {
+    private fun isDisallowedFnOEntity(entity: UpstoxInstrumentEntity): Boolean {
+        val seg = entity.segment
+        if (seg != UpstoxInstrumentMasterParser.SEGMENT_NSE_FO &&
+            seg != UpstoxInstrumentMasterParser.SEGMENT_BSE_FO
+        ) return false
+        val type = entity.instrumentType.uppercase(Locale.US)
+        if (type != "CE" && type != "PE") return true
+        val sym = entity.tradingSymbol.uppercase(Locale.US)
+        val nm = entity.name.uppercase(Locale.US)
+        val isAllowedNifty = (sym.startsWith("NIFTY") && !sym.startsWith("NIFTYNXT")) || nm == "NIFTY"
+        val isAllowedSensex = sym.startsWith("SENSEX") || nm == "SENSEX"
+        return !(isAllowedNifty || isAllowedSensex)
+    }
+
+    private suspend fun fetchAndParseMaster(
+        url: String,
+        syncedEpochMs: Long,
+        includeFnO: Boolean = false
+    ): UpstoxInstrumentMasterParser.ParseResult {
         val customStream = streamFetcher?.invoke(url)
         if (customStream != null) {
             customStream.use { stream ->
-                return UpstoxInstrumentMasterParser.parseGzipStream(stream, syncedEpochMs = syncedEpochMs)
+                return UpstoxInstrumentMasterParser.parseGzipStream(
+                    stream,
+                    syncedEpochMs = syncedEpochMs,
+                    includeFnO = includeFnO
+                )
             }
         }
         val req = Request.Builder()
@@ -288,7 +315,11 @@ class UpstoxInstrumentMasterManager(
             }
             val body = resp.body ?: throw IOException("Empty Upstox master response")
             return body.byteStream().use { stream ->
-                UpstoxInstrumentMasterParser.parseGzipStream(stream, syncedEpochMs = syncedEpochMs)
+                UpstoxInstrumentMasterParser.parseGzipStream(
+                    stream,
+                    syncedEpochMs = syncedEpochMs,
+                    includeFnO = includeFnO
+                )
             }
         }
     }

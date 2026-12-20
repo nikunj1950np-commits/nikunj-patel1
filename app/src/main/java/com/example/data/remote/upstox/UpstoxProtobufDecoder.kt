@@ -129,6 +129,11 @@ object UpstoxProtobufDecoder {
                         result = decodeFullFeed(ffReader, key)
                     } else reader.skipField(wireType)
                 }
+                3 -> { // FirstLevelWithGreeks first_level_with_greeks
+                    if (wireType == 2) {
+                        result = decodeFirstLevelWithGreeks(reader.readSubReader(), key)
+                    } else reader.skipField(wireType)
+                }
                 else -> reader.skipField(wireType)
             }
         }
@@ -206,6 +211,7 @@ object UpstoxProtobufDecoder {
         var openInterest = 0L
         var bestBid: Double? = null
         var bestAsk: Double? = null
+        var greeks: ParsedGreeks? = null
 
         while (reader.hasMore()) {
             val tag = reader.readVarint()
@@ -223,6 +229,12 @@ object UpstoxProtobufDecoder {
                         val (b, a) = decodeMarketLevel(reader.readSubReader())
                         bestBid = b
                         bestAsk = a
+                    } else reader.skipField(wireType)
+                }
+                3 -> { // OptionGreeks in V3 MarketFullFeed (wire-type safe; MarketOHLC uses wireType 2 subfields and yields nulls)
+                    if (wireType == 2) {
+                        val parsed = decodeOptionGreeks(reader.readSubReader())
+                        if (parsed.hasAnyValue()) greeks = parsed
                     } else reader.skipField(wireType)
                 }
                 4 -> { // int64 timestamp
@@ -255,8 +267,132 @@ object UpstoxProtobufDecoder {
             bid = bestBid,
             ask = bestAsk,
             openInterest = if (openInterest > 0L) openInterest else null,
-            closePrice = ltpc.cp
+            closePrice = ltpc.cp,
+            delta = greeks?.delta,
+            gamma = greeks?.gamma,
+            theta = greeks?.theta,
+            vega = greeks?.vega,
+            rho = greeks?.rho,
+            iv = greeks?.iv
         )
+    }
+
+    private data class ParsedGreeks(
+        val delta: Double? = null,
+        val theta: Double? = null,
+        val gamma: Double? = null,
+        val vega: Double? = null,
+        val rho: Double? = null,
+        val iv: Double? = null
+    ) {
+        fun hasAnyValue(): Boolean =
+            delta != null || theta != null || gamma != null || vega != null || rho != null || iv != null
+    }
+
+    private fun decodeFirstLevelWithGreeks(reader: ProtobufReader, key: String): UpstoxTick {
+        var ltpc = ParsedLtpc()
+        var bestBid: Double? = null
+        var bestAsk: Double? = null
+        var greeks = ParsedGreeks()
+        var vtt = 0L
+        var oi = 0L
+        var topLevelIv: Double? = null
+
+        while (reader.hasMore()) {
+            val tag = reader.readVarint()
+            val fieldNum = (tag ushr 3).toInt()
+            val wireType = (tag and 0x07L).toInt()
+
+            when (fieldNum) {
+                1 -> { // LTPC ltpc
+                    if (wireType == 2) ltpc = decodeLtpc(reader.readSubReader())
+                    else reader.skipField(wireType)
+                }
+                2 -> { // Quote firstDepth
+                    if (wireType == 2) {
+                        val (b, a) = decodeFirstDepthQuote(reader.readSubReader())
+                        bestBid = b
+                        bestAsk = a
+                    } else reader.skipField(wireType)
+                }
+                3 -> { // OptionGreeks optionGreeks
+                    if (wireType == 2) greeks = decodeOptionGreeks(reader.readSubReader())
+                    else reader.skipField(wireType)
+                }
+                4 -> { // int64 vtt (volume traded today)
+                    if (wireType == 0) vtt = reader.readVarint()
+                    else reader.skipField(wireType)
+                }
+                5 -> { // int64 oi (open interest)
+                    if (wireType == 0) oi = reader.readVarint()
+                    else reader.skipField(wireType)
+                }
+                6 -> { // double iv
+                    if (wireType == 1) topLevelIv = reader.readDouble().takeIf { it.isFinite() && it >= 0.0 }
+                    else reader.skipField(wireType)
+                }
+                else -> reader.skipField(wireType)
+            }
+        }
+
+        return UpstoxTick(
+            instrumentKey = key,
+            ltp = ltpc.ltp,
+            volume = if (vtt > 0L) vtt else ltpc.ltq,
+            timestampEpochMs = if (ltpc.ltt > 0L) ltpc.ltt else 0L,
+            bid = bestBid,
+            ask = bestAsk,
+            openInterest = if (oi > 0L) oi else null,
+            closePrice = ltpc.cp,
+            delta = greeks.delta,
+            gamma = greeks.gamma,
+            theta = greeks.theta,
+            vega = greeks.vega,
+            rho = greeks.rho,
+            iv = topLevelIv ?: greeks.iv
+        )
+    }
+
+    private fun decodeOptionGreeks(reader: ProtobufReader): ParsedGreeks {
+        var delta: Double? = null
+        var theta: Double? = null
+        var gamma: Double? = null
+        var vega: Double? = null
+        var rho: Double? = null
+        var iv: Double? = null
+
+        while (reader.hasMore()) {
+            val tag = reader.readVarint()
+            val fieldNum = (tag ushr 3).toInt()
+            val wireType = (tag and 0x07L).toInt()
+
+            when (fieldNum) {
+                1 -> if (wireType == 1) delta = reader.readDouble().takeIf { it.isFinite() } else reader.skipField(wireType)
+                2 -> if (wireType == 1) theta = reader.readDouble().takeIf { it.isFinite() } else reader.skipField(wireType)
+                3 -> if (wireType == 1) gamma = reader.readDouble().takeIf { it.isFinite() } else reader.skipField(wireType)
+                4 -> if (wireType == 1) vega = reader.readDouble().takeIf { it.isFinite() } else reader.skipField(wireType)
+                5 -> if (wireType == 1) rho = reader.readDouble().takeIf { it.isFinite() } else reader.skipField(wireType)
+                6 -> if (wireType == 1) iv = reader.readDouble().takeIf { it.isFinite() && it >= 0.0 } else reader.skipField(wireType)
+                else -> reader.skipField(wireType)
+            }
+        }
+        return ParsedGreeks(delta = delta, theta = theta, gamma = gamma, vega = vega, rho = rho, iv = iv)
+    }
+
+    private fun decodeFirstDepthQuote(reader: ProtobufReader): Pair<Double?, Double?> {
+        var bidP: Double? = null
+        var askP: Double? = null
+        while (reader.hasMore()) {
+            val tag = reader.readVarint()
+            val fieldNum = (tag ushr 3).toInt()
+            val wireType = (tag and 0x07L).toInt()
+            when (fieldNum) {
+                2 -> if (wireType == 1) bidP = reader.readDouble().takeIf { it.isFinite() && it > 0.0 } else reader.skipField(wireType)
+                4 -> if (wireType == 1) askP = reader.readDouble().takeIf { it.isFinite() && it > 0.0 } else reader.skipField(wireType)
+                else -> reader.skipField(wireType)
+            }
+        }
+        return bidP to askP
     }
 
     private data class ParsedLtpc(

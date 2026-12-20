@@ -24,6 +24,7 @@ interface UpstoxTokenStorage {
     fun saveAnalyticsToken(token: String): Boolean
     fun clearAnalyticsToken(): Boolean
     fun isTokenConfigured(): Boolean
+    fun isClearPendingOrFailed(): Boolean = false
     val isConfiguredFlow: Flow<Boolean>
 }
 
@@ -34,21 +35,25 @@ interface UpstoxTokenStorage {
  * - Strictly requires AndroidKeyStore; fails closed if KeyStore is unavailable (no static fallback key).
  * - Uses randomized encryption (`setRandomizedEncryptionRequired(true)`) with a unique 12-byte GCM IV per write.
  * - Stores only Base64(IV || AES-GCM ciphertext) inside MODE_PRIVATE SharedPreferences excluded from Auto Backup.
+ * - Fail-closed revocation: persists wipePending whenever clearing starts or fails so old ciphertext
+ *   can never be read or reused on restart until deletion succeeds or a new token is saved.
  * - Normalizes accidental "Bearer " prefix or surrounding whitespace cleanly without ever logging the value.
  */
-class EncryptedUpstoxTokenStorage(
+open class EncryptedUpstoxTokenStorage(
     context: Context,
     private val keyAlias: String = "upstox_analytics_token_key"
 ) : UpstoxTokenStorage {
 
     private val appContext = context.applicationContext
-    private val prefs: SharedPreferences = appContext.getSharedPreferences(
-        PREFS_NAME,
-        Context.MODE_PRIVATE
-    )
+    protected open val prefs: SharedPreferences by lazy {
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
 
-    private val _isConfiguredFlow = MutableStateFlow(isTokenConfigured())
-    override val isConfiguredFlow: Flow<Boolean> = _isConfiguredFlow.asStateFlow()
+    @Volatile
+    private var clearPendingInMemory: Boolean = false
+
+    private val _isConfiguredFlow by lazy { MutableStateFlow(isTokenConfigured()) }
+    override val isConfiguredFlow: Flow<Boolean> get() = _isConfiguredFlow.asStateFlow()
 
     @Synchronized
     private fun getOrCreateSecretKey(): SecretKey {
@@ -76,13 +81,53 @@ class EncryptedUpstoxTokenStorage(
         return keyGenerator.generateKey()
     }
 
+    protected open fun deleteKeyStoreAlias(): Boolean {
+        return try {
+            val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
+            if (keyStore.containsAlias(keyAlias)) {
+                keyStore.deleteEntry(keyAlias)
+            }
+            val stillExists = try {
+                keyStore.containsAlias(keyAlias)
+            } catch (_: Exception) {
+                true
+            }
+            !stillExists
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to delete KeyStore alias (${e::class.java.simpleName}).")
+            false
+        }
+    }
+
+    private fun isWipePending(): Boolean {
+        if (clearPendingInMemory) return true
+        return try {
+            prefs.getBoolean(KEY_WIPE_PENDING, false)
+        } catch (_: Exception) {
+            // Fail closed if prefs state cannot be verified
+            true
+        }
+    }
+
+    override fun isClearPendingOrFailed(): Boolean = isWipePending()
+
     override fun isTokenConfigured(): Boolean {
-        val encryptedPayload = prefs.getString(KEY_ENCRYPTED_TOKEN, null)
-        return !encryptedPayload.isNullOrBlank()
+        if (isWipePending()) return false
+        return try {
+            val encryptedPayload = prefs.getString(KEY_ENCRYPTED_TOKEN, null)
+            !encryptedPayload.isNullOrBlank()
+        } catch (_: Exception) {
+            false
+        }
     }
 
     override fun getAnalyticsToken(): String? {
-        val encryptedPayload = prefs.getString(KEY_ENCRYPTED_TOKEN, null) ?: return null
+        if (isWipePending()) return null
+        val encryptedPayload = try {
+            prefs.getString(KEY_ENCRYPTED_TOKEN, null)
+        } catch (_: Exception) {
+            return null
+        } ?: return null
         if (encryptedPayload.isBlank()) return null
 
         return try {
@@ -123,10 +168,16 @@ class EncryptedUpstoxTokenStorage(
             System.arraycopy(ciphertext, 0, combined, iv.size, ciphertext.size)
 
             val encoded = Base64.encodeToString(combined, Base64.NO_WRAP)
-            val committed = prefs.edit().putString(KEY_ENCRYPTED_TOKEN, encoded).commit()
-            _isConfiguredFlow.value = committed && isTokenConfigured()
+            val committed = prefs.edit()
+                .putString(KEY_ENCRYPTED_TOKEN, encoded)
+                .putBoolean(KEY_WIPE_PENDING, false)
+                .commit()
             if (committed) {
+                clearPendingInMemory = false
+                _isConfiguredFlow.value = isTokenConfigured()
                 Log.i(TAG, "Credential encrypted and stored in AndroidKeyStore-backed preferences.")
+            } else {
+                _isConfiguredFlow.value = isTokenConfigured()
             }
             committed
         } catch (e: Exception) {
@@ -136,20 +187,47 @@ class EncryptedUpstoxTokenStorage(
     }
 
     override fun clearAnalyticsToken(): Boolean {
+        // Fail-closed immediately: revoke in-memory and persist wipePending before deleting secrets.
+        clearPendingInMemory = true
+        _isConfiguredFlow.value = false
         return try {
-            val cleared = prefs.edit().remove(KEY_ENCRYPTED_TOKEN).commit()
-            try {
-                val keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER).apply { load(null) }
-                if (keyStore.containsAlias(keyAlias)) {
-                    keyStore.deleteEntry(keyAlias)
-                }
-            } catch (_: Exception) {}
+            val cleared = prefs.edit()
+                .putBoolean(KEY_WIPE_PENDING, true)
+                .remove(KEY_ENCRYPTED_TOKEN)
+                .commit()
+            val keyDeleted = deleteKeyStoreAlias()
 
-            _isConfiguredFlow.value = false
-            Log.i(TAG, "Stored credential cleared from secure storage.")
-            cleared
+            val persistedCiphertextStillPresent = try {
+                !prefs.getString(KEY_ENCRYPTED_TOKEN, null).isNullOrBlank()
+            } catch (_: Exception) {
+                true
+            }
+            val effectiveCleared = cleared && !persistedCiphertextStillPresent && keyDeleted
+            if (effectiveCleared) {
+                val wipeFlagCleared = try {
+                    prefs.edit().remove(KEY_WIPE_PENDING).commit()
+                } catch (_: Exception) {
+                    false
+                }
+                if (wipeFlagCleared) {
+                    clearPendingInMemory = false
+                    Log.i(TAG, "Stored credential and KeyStore key cleared from secure storage.")
+                    true
+                } else {
+                    Log.e(TAG, "Credential deleted, but failed to clear wipe-pending flag.")
+                    false
+                }
+            } else {
+                Log.e(
+                    TAG,
+                    "Failed to confirm complete credential removal (prefsCleared=$cleared, ciphertextPresent=$persistedCiphertextStillPresent, keyDeleted=$keyDeleted). Token quarantined."
+                )
+                false
+            }
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to clear stored credential (${e::class.java.simpleName}).")
+            clearPendingInMemory = true
+            _isConfiguredFlow.value = false
+            Log.e(TAG, "Failed to clear stored credential (${e::class.java.simpleName}). Token quarantined.")
             false
         }
     }
@@ -158,6 +236,7 @@ class EncryptedUpstoxTokenStorage(
         private const val TAG = "UpstoxSecureStorage"
         private const val PREFS_NAME = "upstox_secure_keystore_prefs"
         private const val KEY_ENCRYPTED_TOKEN = "upstox_encrypted_token_payload"
+        internal const val KEY_WIPE_PENDING = "upstox_wipe_pending"
         private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val GCM_IV_LENGTH = 12

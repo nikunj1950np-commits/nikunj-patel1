@@ -76,6 +76,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.domain.engine.MarketDecisionEngine
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.DataStatus
 import com.example.domain.model.DerivativesChainSnapshot
@@ -1489,7 +1490,10 @@ private fun QuickMarketInfoGrid(
     onOpenSectorScanner: () -> Unit
 ) {
     val selectedBreadth = state.breadthByUniverse[state.selectedUniverse]
-    val vix = state.macroQuotes.firstOrNull { it.id == "INDIAVIX" }
+    val vixDisplay = resolveDashboardIndiaVixDisplay(
+        indices = state.indices,
+        macroQuotes = state.macroQuotes
+    )
     val fiiDii = state.fiiDiiFlow
     val sectors = state.sectorMetrics.filter { it.totalConstituents > 0 }
     val leadingSector = sectors.firstOrNull()
@@ -1557,12 +1561,10 @@ private fun QuickMarketInfoGrid(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (vix != null) {
-                            DataStatusBadge(vix.dataStatus, isHindi)
-                        }
+                        DataStatusBadge(vixDisplay.status, isHindi)
                     }
                     Spacer(Modifier.height(4.dp))
-                    val vixPrice = vix?.price
+                    val vixPrice = vixDisplay.price
                     val vixColor = when {
                         vixPrice == null -> MaterialTheme.colorScheme.onSurface
                         vixPrice > 18.0 -> BearishCrimson
@@ -1577,7 +1579,11 @@ private fun QuickMarketInfoGrid(
                         color = vixColor
                     )
                     Text(
-                        text = vix?.changePercent?.let { "${formatSignedPct(it)} • ${if ((vixPrice ?: 14.0) > 18.0) "Elevated" else "Normal"}" } ?: "Volatility Risk",
+                        text = if (vixDisplay.isAvailable && vixDisplay.changePercent != null) {
+                            "${formatSignedPct(vixDisplay.changePercent)} • ${if ((vixPrice ?: 14.0) > 18.0) "Elevated" else "Normal"}"
+                        } else {
+                            "Volatility Risk"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2167,12 +2173,13 @@ fun NiftyOptionSignalCard(
     isHindi: Boolean,
     onRefreshSignal: () -> Unit = {}
 ) {
-    val connBadgeLabel = if (!state.upstoxTokenConfigured) {
-        "NOT CONFIGURED"
-    } else {
-        state.upstoxConnectionState.name
+    val connBadgeLabel = when {
+        state.upstoxTokenClearFailed -> "CLEAR FAILED — RETRY"
+        !state.upstoxTokenConfigured -> "NOT CONFIGURED"
+        else -> state.upstoxConnectionState.name
     }
     val connAccent = when {
+        state.upstoxTokenClearFailed -> BearishCrimson
         !state.upstoxTokenConfigured -> MaterialTheme.colorScheme.onSurfaceVariant
         state.upstoxConnectionState == UpstoxConnectionState.LIVE -> BullishEmerald
         state.upstoxConnectionState == UpstoxConnectionState.CONNECTED -> TelemetryCyan
@@ -2458,18 +2465,24 @@ fun NiftyOptionSignalCard(
                     val actionBg = when (signal.action) {
                         NiftySignalAction.BUY_CE -> BullishEmeraldBg
                         NiftySignalAction.BUY_PE -> BearishCrimsonBg
+                        NiftySignalAction.HOLD -> TelemetryCyanBg
+                        NiftySignalAction.EXIT -> BearishCrimsonBg
                         NiftySignalAction.WAIT -> SaffronAmberBg
                         NiftySignalAction.NO_TRADE -> CarbonSurface
                     }
                     val actionBorder = when (signal.action) {
                         NiftySignalAction.BUY_CE -> BullishEmerald
                         NiftySignalAction.BUY_PE -> BearishCrimson
+                        NiftySignalAction.HOLD -> TelemetryCyan
+                        NiftySignalAction.EXIT -> BearishCrimson
                         NiftySignalAction.WAIT -> SaffronAmber
                         NiftySignalAction.NO_TRADE -> HairlineBorder
                     }
                     val actionTextColor = when (signal.action) {
                         NiftySignalAction.BUY_CE -> BullishEmerald
                         NiftySignalAction.BUY_PE -> BearishCrimson
+                        NiftySignalAction.HOLD -> TelemetryCyan
+                        NiftySignalAction.EXIT -> BearishCrimson
                         NiftySignalAction.WAIT -> SaffronAmber
                         NiftySignalAction.NO_TRADE -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
@@ -2567,6 +2580,8 @@ fun NiftyOptionSignalCard(
                                 color = when (signal.action) {
                                     NiftySignalAction.BUY_CE -> BullishEmerald
                                     NiftySignalAction.BUY_PE -> BearishCrimson
+                                    NiftySignalAction.HOLD -> TelemetryCyan
+                                    NiftySignalAction.EXIT -> BearishCrimson
                                     NiftySignalAction.WAIT -> SaffronAmber
                                     NiftySignalAction.NO_TRADE -> MaterialTheme.colorScheme.onSurfaceVariant
                                 },
@@ -2850,6 +2865,35 @@ internal fun resolveDashboardOptionsTileDisplay(
         status = effectiveStatus,
         pcr = pcr,
         maxPainStrike = maxPainStrike
+    )
+}
+
+internal data class DashboardIndiaVixDisplay(
+    val status: DataStatus,
+    val price: Double?,
+    val changePercent: Double?,
+    val source: String,
+    val lastUpdatedEpochMs: Long,
+    val isAvailable: Boolean
+)
+
+internal fun resolveDashboardIndiaVixDisplay(
+    indices: Map<String, IndexQuote>,
+    macroQuotes: List<MacroQuote>,
+    nowEpochMs: Long = System.currentTimeMillis()
+): DashboardIndiaVixDisplay {
+    val resolved = MarketDecisionEngine.resolveAuthoritativeIndiaVix(
+        indices = indices,
+        macroById = macroQuotes.associateBy { it.id },
+        nowEpochMs = nowEpochMs
+    )
+    return DashboardIndiaVixDisplay(
+        status = resolved.dataStatus,
+        price = resolved.price,
+        changePercent = resolved.changePercent,
+        source = resolved.source,
+        lastUpdatedEpochMs = resolved.lastUpdatedEpochMs,
+        isAvailable = resolved.isAvailable
     )
 }
 

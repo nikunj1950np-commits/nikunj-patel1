@@ -10,8 +10,13 @@ import com.example.domain.model.NiftyIndicatorBreakdown
 import com.example.domain.model.NiftySignalAction
 import com.example.domain.model.NiftySignalResult
 import com.example.domain.model.NiftySignalTier
+import com.example.domain.model.OptionContractCandidate
 import com.example.domain.model.TimeframeTrend
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.max
 import kotlin.math.round
 
 /**
@@ -52,7 +57,9 @@ object NiftyOptionSignalEngine {
         pcr: Double? = null,
         isOiBullishOrBearish: Boolean? = null,
         derivatives: DerivativesChainSnapshot? = null,
-        explicitCmpStatus: DataStatus? = null
+        explicitCmpStatus: DataStatus? = null,
+        selectedOptionCandidate: OptionContractCandidate? = null,
+        optionCandidates: List<OptionContractCandidate> = emptyList()
     ): NiftySignalResult {
         val baseCmpStatus = when (connectionState) {
             UpstoxConnectionState.LIVE -> DataStatus.LIVE
@@ -103,7 +110,9 @@ object NiftyOptionSignalEngine {
             candleOriginLabel = CandleOrigin.LOCALLY_AGGREGATED_UPSTOX_TICKS.labelEn,
             pcr = pcr,
             isOiBullishOrBearish = isOiBullishOrBearish,
-            derivatives = derivatives
+            derivatives = derivatives,
+            selectedOptionCandidate = selectedOptionCandidate,
+            optionCandidates = optionCandidates
         )
     }
 
@@ -148,7 +157,9 @@ object NiftyOptionSignalEngine {
         candleOriginLabel: String? = null,
         pcr: Double? = null,
         isOiBullishOrBearish: Boolean? = null,
-        derivatives: DerivativesChainSnapshot? = null
+        derivatives: DerivativesChainSnapshot? = null,
+        selectedOptionCandidate: OptionContractCandidate? = null,
+        optionCandidates: List<OptionContractCandidate> = emptyList()
     ): NiftySignalResult {
         val confirmations = mutableListOf<String>()
         val invalidationReasons = mutableListOf<String>()
@@ -224,6 +235,12 @@ object NiftyOptionSignalEngine {
             if (safe15mStatus == DataStatus.UNAVAILABLE || safe3mStatus == DataStatus.UNAVAILABLE) {
                 invalidationReasons += "Multi-timeframe candle feed status (15m: $safe15mStatus, 3m: $safe3mStatus) is UNAVAILABLE — Live signals blocked."
             }
+            if (hasIncomplete15mCandles) {
+                invalidationReasons += "Incomplete or gapped 15m tick candles detected — Live signals blocked."
+            }
+            if (hasIncomplete3mCandles) {
+                invalidationReasons += "Incomplete or gapped 3m tick candles detected — Confirmed close entry blocked."
+            }
             return buildBlockedResult(
                 cmp = cmp,
                 change = change,
@@ -262,6 +279,12 @@ object NiftyOptionSignalEngine {
             }
             if (isStaleAge) {
                 invalidationReasons += "Feed age is ${dataAgeMs / 1000}s (>15m lag) — Live tick stream required."
+            }
+            if (hasIncomplete15mCandles) {
+                invalidationReasons += "Incomplete or gapped 15m tick candles detected — Live signals blocked."
+            }
+            if (hasIncomplete3mCandles) {
+                invalidationReasons += "Incomplete or gapped 3m tick candles detected — Confirmed close entry blocked."
             }
             val honestStatus = resolveHonestNonLiveStatus(
                 safeCmpStatus = safeCmpStatus,
@@ -324,8 +347,8 @@ object NiftyOptionSignalEngine {
         val lastConfirmed3mBar = confirmedBars3m.lastOrNull()
         val last15mBar = confirmedBars15m.lastOrNull()
 
-        val hasSufficient15m = confirmedBars15m.size >= MIN_BARS_REQUIRED && are15mValid && !hasIncomplete15mCandles
-        val hasSufficient3m = confirmedBars3m.size >= MIN_BARS_REQUIRED && are3mValid && !hasIncomplete3mCandles
+        val hasSufficient15m = confirmedBars15m.size >= MIN_BARS_REQUIRED && are15mValid
+        val hasSufficient3m = confirmedBars3m.size >= MIN_BARS_REQUIRED && are3mValid
         if (!hasSufficient15m || !hasSufficient3m) {
             invalidationReasons += "Insufficient valid closed candle series (15m: ${confirmedBars15m.size}, closed 3m: ${confirmedBars3m.size}, min $MIN_BARS_REQUIRED needed)."
         }
@@ -355,16 +378,19 @@ object NiftyOptionSignalEngine {
             are15mValid && are3mValid
 
         // -------------------------------------------------------------
-        // 2. 15-MINUTE PRIMARY TREND CONFIRMATION
+        // 2. 15-MINUTE PRIMARY TREND CONFIRMATION (CLOSED BARS ONLY)
         // -------------------------------------------------------------
-        val closes15 = bars15m.map { it.close }
+        val evalBars15m = confirmedBars15m
+        val closes15 = evalBars15m.map { it.close }
         val ema9_15m = TechnicalIndicatorEngine.calculateEma(closes15, 9)
         val ema21_15m = TechnicalIndicatorEngine.calculateEma(closes15, 21)
         val ema50_15m = TechnicalIndicatorEngine.calculateEma(closes15, 50)
         val ema200_15m = TechnicalIndicatorEngine.calculateEma(closes15, 200)
-        val vwap15m = TechnicalIndicatorEngine.calculateVwap(bars15m)
-            ?: if (!isVolumeAvailable && bars15m.isNotEmpty()) {
-                bars15m.map { (it.high + it.low + it.close) / 3.0 }.average()
+        val realVwap15m = TechnicalIndicatorEngine.calculateVwap(evalBars15m)
+        val is15mRealVwapAvailable = realVwap15m != null
+        val vwap15m = realVwap15m
+            ?: if (!isVolumeAvailable && evalBars15m.isNotEmpty()) {
+                evalBars15m.map { (it.high + it.low + it.close) / 3.0 }.average()
             } else {
                 closes15.lastOrNull() ?: cmp
             }
@@ -380,16 +406,18 @@ object NiftyOptionSignalEngine {
         val is15mPriceAboveVwap = cmp > vwap15m
         val is15mPriceBelowVwap = cmp < vwap15m
 
+        val hasEma50_15m = ema50_15m != null
+        val hasEma200_15m = ema200_15m != null
         val is15mEma50_200Bullish = when {
             ema50_15m != null && ema200_15m != null -> cmp > ema50_15m && (ema50_15m > ema200_15m || cmp > ema200_15m)
             ema50_15m != null -> cmp > ema50_15m
-            else -> is15mEmaBullish
+            else -> true // Pending warmup — honestly noted below instead of aliasing EMA 9/21
         }
 
         val is15mEma50_200Bearish = when {
             ema50_15m != null && ema200_15m != null -> cmp < ema50_15m && (ema50_15m < ema200_15m || cmp < ema200_15m)
             ema50_15m != null -> cmp < ema50_15m
-            else -> is15mEmaBearish
+            else -> true // Pending warmup — honestly noted below instead of aliasing EMA 9/21
         }
 
         val is15mMacdBullish = is15mMacdBullCross || (
@@ -416,10 +444,17 @@ object NiftyOptionSignalEngine {
             else -> TimeframeTrend.SIDEWAYS
         }
 
+        val vwap15mLabel = if (is15mRealVwapAvailable) "VWAP" else "Avg Typical Price (no vol)"
+        val emaLongLabel = when {
+            hasEma50_15m && hasEma200_15m -> "EMA 50/200"
+            hasEma50_15m -> "EMA 50 (EMA200 pending)"
+            else -> "EMA 50/200 pending (${evalBars15m.size} bars)"
+        }
+
         if (primaryTrend15m == TimeframeTrend.BULLISH) {
-            confirmations += "15m Primary Trend: BULLISH (EMA 9>21, Above VWAP, EMA 50/200, MACD+)"
+            confirmations += "15m Primary Trend: BULLISH (EMA 9>21, Above $vwap15mLabel, $emaLongLabel, MACD+)"
         } else if (primaryTrend15m == TimeframeTrend.BEARISH) {
-            confirmations += "15m Primary Trend: BEARISH (EMA 9<21, Below VWAP, EMA 50/200, MACD-)"
+            confirmations += "15m Primary Trend: BEARISH (EMA 9<21, Below $vwap15mLabel, $emaLongLabel, MACD-)"
         } else {
             invalidationReasons += "15m Primary Trend is SIDEWAYS / Mixed — Trend alignment required before entry."
         }
@@ -439,7 +474,8 @@ object NiftyOptionSignalEngine {
         val is3mMacdBullCross = prevHist3m != null && currHist3m != null && prevHist3m <= 0.0 && currHist3m > 0.0
         val is3mMacdBearCross = prevHist3m != null && currHist3m != null && prevHist3m >= 0.0 && currHist3m < 0.0
 
-        val vwap3m = TechnicalIndicatorEngine.calculateVwap(evalBars3m)
+        val realVwap3m = TechnicalIndicatorEngine.calculateVwap(evalBars3m)
+        val vwap3m = realVwap3m
             ?: if (!isVolumeAvailable && evalBars3m.isNotEmpty()) {
                 evalBars3m.map { (it.high + it.low + it.close) / 3.0 }.average()
             } else {
@@ -603,8 +639,8 @@ object NiftyOptionSignalEngine {
         // 5. ACTION & MANDATORY SAFETY GUARDS
         // -------------------------------------------------------------
         val action: NiftySignalAction = when {
-            !isLiveFreshData -> NiftySignalAction.WAIT
             !hasSufficient15m || !hasSufficient3m -> NiftySignalAction.NO_TRADE
+            !isLiveFreshData -> NiftySignalAction.WAIT
             !isConfirmedClose -> NiftySignalAction.WAIT
             isConflictingTrend -> NiftySignalAction.WAIT
             ceEntryConditionsMet && totalScore >= 70 -> NiftySignalAction.BUY_CE
@@ -616,6 +652,8 @@ object NiftyOptionSignalEngine {
         val entryStatus3m = when (action) {
             NiftySignalAction.BUY_CE -> "CE Entry Confirmed (15m Bullish + 3m Momentum Aligned)"
             NiftySignalAction.BUY_PE -> "PE Entry Confirmed (15m Bearish + 3m Momentum Aligned)"
+            NiftySignalAction.HOLD -> "Hold Active Option Position (Stop/Invalidation Intact)"
+            NiftySignalAction.EXIT -> "Exit Active Option Position (Invalidation / SL Hit)"
             NiftySignalAction.WAIT -> when {
                 hasIncomplete3mCandles || hasIncomplete15mCandles -> "Incomplete Tick Candle Coverage (Entry Blocked)"
                 !isLiveFreshData -> "Waiting for Fresh LIVE 15m & 3m Exchange Feed"
@@ -636,101 +674,138 @@ object NiftyOptionSignalEngine {
         }
 
         // -------------------------------------------------------------
-        // 6. EXIT ENGINE, DUPLICATE PREVENTION & RISK-REWARD (1:1.5 / 1:2)
+        // 6. OPTION-PREMIUM ENTRY / SL / TARGETS, EXIT ENGINE & DUPLICATE GUARD (MA-15)
         // -------------------------------------------------------------
-        val atr = TechnicalIndicatorEngine.calculateAtr(evalBars3m, 14) ?: (cmp * 0.0035)
+        var effectiveAction = action
+        var effectiveTier = tier
+        var effectiveEntryStatus = entryStatus3m
         var entryPrice: Double? = null
         var stopLoss: Double? = null
         var target1: Double? = null
         var target2: Double? = null
         var riskRewardRatio: String? = null
         var trailingStop: Double? = null
+        var spotInvalidationLevel: Double? = null
+        var activeOption: OptionContractCandidate? = null
+        var isPremiumBased = false
 
         val lastBarSec = lastConfirmed3mBar?.timestampSec ?: (lastUpdatedEpochMs / 1000L)
-        var setupSignature = "$action-$lastBarSec"
+        var setupSignature = "$effectiveAction-$lastBarSec"
         var isDuplicateSetup = false
         var exitAlertReason: String? = null
 
-        if (action == NiftySignalAction.BUY_CE) {
-            val isContinuingSameCeSetup = previousSignal?.action == NiftySignalAction.BUY_CE &&
-                previousSignal.entryPrice != null &&
-                previousSignal.stopLoss != null &&
-                cmp > previousSignal.stopLoss
+        val spotAtr = TechnicalIndicatorEngine.calculateAtr(evalBars3m, 14)
 
-            if (isContinuingSameCeSetup) {
-                isDuplicateSetup = true
-                setupSignature = previousSignal!!.setupSignature ?: setupSignature
-                entryPrice = previousSignal.entryPrice
-                stopLoss = previousSignal.stopLoss
-                target1 = previousSignal.target1
-                target2 = previousSignal.target2
-                riskRewardRatio = previousSignal.riskRewardRatio
-                val liveTrail = round(maxOf(stLevel3m ?: stopLoss!!, ema9_3m ?: stopLoss!!) * 10) / 10.0
-                val prevTrail = previousSignal.trailingStop ?: stopLoss!!
-                trailingStop = maxOf(prevTrail, liveTrail).coerceAtMost(cmp - 5.0)
+        if (effectiveAction == NiftySignalAction.BUY_CE || effectiveAction == NiftySignalAction.BUY_PE) {
+            val expectedSide = if (effectiveAction == NiftySignalAction.BUY_CE) "CE" else "PE"
+            val validOption = validateOptionCandidateForEntry(
+                candidate = selectedOptionCandidate,
+                expectedSide = expectedSide,
+                nowEpochMs = nowEpochMs
+            )
+            if (validOption == null) {
+                val failReason = buildOptionRejectionReason(selectedOptionCandidate, expectedSide, nowEpochMs)
+                invalidationReasons += failReason
+                effectiveAction = NiftySignalAction.WAIT
+                effectiveTier = NiftySignalTier.WAIT
+                effectiveEntryStatus = "Waiting for valid live $expectedSide option premium"
+                setupSignature = "$effectiveAction-$lastBarSec"
             } else {
-                entryPrice = round(cmp * 10) / 10.0
-                val recentSwingLow = evalBars3m.takeLast(8).minOfOrNull { it.low } ?: (cmp - 20.0)
-                val atrStop = cmp - (1.25 * atr)
-                val rawSl = minOf(recentSwingLow, atrStop).coerceAtMost(cmp - 12.0)
-                stopLoss = round(rawSl * 10) / 10.0
-                val risk = (entryPrice - stopLoss).coerceAtLeast(10.0)
-                target1 = round((entryPrice + 1.5 * risk) * 10) / 10.0
-                target2 = round((entryPrice + 2.0 * risk) * 10) / 10.0
-                riskRewardRatio = "1:1.5 (T1) / 1:2.0 (T2)"
-                trailingStop = round(maxOf(stLevel3m ?: rawSl, ema9_3m ?: rawSl) * 10) / 10.0
-            }
-        } else if (action == NiftySignalAction.BUY_PE) {
-            val isContinuingSamePeSetup = previousSignal?.action == NiftySignalAction.BUY_PE &&
-                previousSignal.entryPrice != null &&
-                previousSignal.stopLoss != null &&
-                cmp < previousSignal.stopLoss
+                activeOption = validOption
+                isPremiumBased = true
+                val optLtp = validOption.ltp
+                val isExpiryDay = isOptionExpiryToday(validOption.expiryDate, nowEpochMs)
+                val stopPct = if (isExpiryDay) 0.22 else 0.16
+                val riskPts = max(optLtp * stopPct, 2.0)
 
-            if (isContinuingSamePeSetup) {
-                isDuplicateSetup = true
-                setupSignature = previousSignal!!.setupSignature ?: setupSignature
-                entryPrice = previousSignal.entryPrice
-                stopLoss = previousSignal.stopLoss
-                target1 = previousSignal.target1
-                target2 = previousSignal.target2
-                riskRewardRatio = previousSignal.riskRewardRatio
-                val liveTrail = round(minOf(stLevel3m ?: stopLoss!!, ema9_3m ?: stopLoss!!) * 10) / 10.0
-                val prevTrail = previousSignal.trailingStop ?: stopLoss!!
-                trailingStop = minOf(prevTrail, liveTrail).coerceAtLeast(cmp + 5.0)
-            } else {
-                entryPrice = round(cmp * 10) / 10.0
-                val recentSwingHigh = evalBars3m.takeLast(8).maxOfOrNull { it.high } ?: (cmp + 20.0)
-                val atrStop = cmp + (1.25 * atr)
-                val rawSl = maxOf(recentSwingHigh, atrStop).coerceAtLeast(cmp + 12.0)
-                stopLoss = round(rawSl * 10) / 10.0
-                val risk = (stopLoss - entryPrice).coerceAtLeast(10.0)
-                target1 = round((entryPrice - 1.5 * risk) * 10) / 10.0
-                target2 = round((entryPrice - 2.0 * risk) * 10) / 10.0
-                riskRewardRatio = "1:1.5 (T1) / 1:2.0 (T2)"
-                trailingStop = round(minOf(stLevel3m ?: rawSl, ema9_3m ?: rawSl) * 10) / 10.0
+                val spotBuffer = spotAtr?.let { 1.25 * it } ?: max(cmp * 0.0025, 25.0)
+                spotInvalidationLevel = round(
+                    (if (expectedSide == "CE") cmp - spotBuffer else cmp + spotBuffer) * 10.0
+                ) / 10.0
+
+                val isContinuingSameSetup = previousSignal?.action == effectiveAction &&
+                    previousSignal.isPremiumBasedLevels &&
+                    previousSignal.selectedOptionKey == validOption.instrumentKey &&
+                    previousSignal.entryPrice != null &&
+                    previousSignal.stopLoss != null &&
+                    optLtp > previousSignal.stopLoss
+
+                if (isContinuingSameSetup) {
+                    isDuplicateSetup = true
+                    setupSignature = previousSignal!!.setupSignature ?: setupSignature
+                    entryPrice = previousSignal.entryPrice
+                    stopLoss = previousSignal.stopLoss
+                    target1 = previousSignal.target1
+                    target2 = previousSignal.target2
+                    riskRewardRatio = previousSignal.riskRewardRatio
+                    val prevTrail = previousSignal.trailingStop ?: stopLoss!!
+                    val dynamicTrail = roundOptionTick((optLtp - riskPts * 0.85).coerceAtLeast(stopLoss!!))
+                    trailingStop = maxOf(prevTrail, dynamicTrail).coerceAtMost(roundOptionTick((optLtp - 0.5).coerceAtLeast(0.05)))
+                    spotInvalidationLevel = previousSignal.spotInvalidationLevel ?: spotInvalidationLevel
+                } else {
+                    entryPrice = roundOptionTick(optLtp)
+                    stopLoss = roundOptionTick((optLtp - riskPts).coerceAtLeast(0.05))
+                    val effectiveRisk = (entryPrice - stopLoss).coerceAtLeast(0.05)
+                    target1 = roundOptionTick(entryPrice + effectiveRisk * 1.8)
+                    target2 = roundOptionTick(entryPrice + effectiveRisk * 2.5)
+                    riskRewardRatio = "1:1.8 (T1) / 1:2.5 (T2)"
+                    trailingStop = stopLoss
+                }
             }
         } else if (previousSignal != null) {
-            // Check Exit on opposite momentum or setup invalidation
+            // Check Exit on option premium SL / trailing stop breach OR spot momentum invalidation
             if (previousSignal.action == NiftySignalAction.BUY_CE) {
-                val slHit = previousSignal.stopLoss != null && cmp <= previousSignal.stopLoss
-                val trailHit = previousSignal.trailingStop != null && cmp < previousSignal.trailingStop
+                val optLtp = selectedOptionCandidate?.takeIf {
+                    previousSignal.isPremiumBasedLevels &&
+                        it.instrumentKey == previousSignal.selectedOptionKey &&
+                        it.ltp.isFinite() && it.ltp > 0.0
+                }?.ltp
+                val premiumSlHit = previousSignal.isPremiumBasedLevels && optLtp != null &&
+                    previousSignal.stopLoss != null && optLtp <= previousSignal.stopLoss
+                val premiumTrailHit = previousSignal.isPremiumBasedLevels && optLtp != null &&
+                    previousSignal.trailingStop != null && optLtp <= previousSignal.trailingStop
+                val spotSlHit = !previousSignal.isPremiumBasedLevels &&
+                    previousSignal.stopLoss != null && cmp <= previousSignal.stopLoss
+                val spotTrailHit = !previousSignal.isPremiumBasedLevels &&
+                    previousSignal.trailingStop != null && cmp < previousSignal.trailingStop
+                val spotInvalidHit = previousSignal.spotInvalidationLevel != null &&
+                    cmp <= previousSignal.spotInvalidationLevel
                 val momentumFlipped = is3mPeEma || is3mPeMacd || is3mPeSupertrend || primaryTrend15m != TimeframeTrend.BULLISH
-                if (slHit || trailHit || momentumFlipped) {
+                if (premiumSlHit || premiumTrailHit || spotSlHit || spotTrailHit || spotInvalidHit || momentumFlipped) {
                     exitAlertReason = when {
-                        slHit -> "EXIT CE: Stop Loss (${previousSignal.stopLoss}) hit at $cmp"
-                        trailHit -> "EXIT CE: Trailing Stop (${previousSignal.trailingStop}) breached"
+                        premiumSlHit -> "EXIT CE: Option premium SL (₹${previousSignal.stopLoss}) hit at ₹$optLtp"
+                        premiumTrailHit -> "EXIT CE: Option trailing SL (₹${previousSignal.trailingStop}) hit at ₹$optLtp"
+                        spotSlHit -> "EXIT CE: Stop Loss (${previousSignal.stopLoss}) hit at $cmp"
+                        spotTrailHit -> "EXIT CE: Trailing Stop (${previousSignal.trailingStop}) breached"
+                        spotInvalidHit -> "EXIT CE: Spot invalidation (${previousSignal.spotInvalidationLevel}) breached at $cmp"
                         else -> "EXIT CE: Confirmed opposite momentum / 15m-3m setup invalidated"
                     }
                     invalidationReasons += exitAlertReason
                 }
             } else if (previousSignal.action == NiftySignalAction.BUY_PE) {
-                val slHit = previousSignal.stopLoss != null && cmp >= previousSignal.stopLoss
-                val trailHit = previousSignal.trailingStop != null && cmp > previousSignal.trailingStop
+                val optLtp = selectedOptionCandidate?.takeIf {
+                    previousSignal.isPremiumBasedLevels &&
+                        it.instrumentKey == previousSignal.selectedOptionKey &&
+                        it.ltp.isFinite() && it.ltp > 0.0
+                }?.ltp
+                val premiumSlHit = previousSignal.isPremiumBasedLevels && optLtp != null &&
+                    previousSignal.stopLoss != null && optLtp <= previousSignal.stopLoss
+                val premiumTrailHit = previousSignal.isPremiumBasedLevels && optLtp != null &&
+                    previousSignal.trailingStop != null && optLtp <= previousSignal.trailingStop
+                val spotSlHit = !previousSignal.isPremiumBasedLevels &&
+                    previousSignal.stopLoss != null && cmp >= previousSignal.stopLoss
+                val spotTrailHit = !previousSignal.isPremiumBasedLevels &&
+                    previousSignal.trailingStop != null && cmp > previousSignal.trailingStop
+                val spotInvalidHit = previousSignal.spotInvalidationLevel != null &&
+                    cmp >= previousSignal.spotInvalidationLevel
                 val momentumFlipped = is3mCeEma || is3mCeMacd || is3mCeSupertrend || primaryTrend15m != TimeframeTrend.BEARISH
-                if (slHit || trailHit || momentumFlipped) {
+                if (premiumSlHit || premiumTrailHit || spotSlHit || spotTrailHit || spotInvalidHit || momentumFlipped) {
                     exitAlertReason = when {
-                        slHit -> "EXIT PE: Stop Loss (${previousSignal.stopLoss}) hit at $cmp"
-                        trailHit -> "EXIT PE: Trailing Stop (${previousSignal.trailingStop}) breached"
+                        premiumSlHit -> "EXIT PE: Option premium SL (₹${previousSignal.stopLoss}) hit at ₹$optLtp"
+                        premiumTrailHit -> "EXIT PE: Option trailing SL (₹${previousSignal.trailingStop}) hit at ₹$optLtp"
+                        spotSlHit -> "EXIT PE: Stop Loss (${previousSignal.stopLoss}) hit at $cmp"
+                        spotTrailHit -> "EXIT PE: Trailing Stop (${previousSignal.trailingStop}) breached"
+                        spotInvalidHit -> "EXIT PE: Spot invalidation (${previousSignal.spotInvalidationLevel}) breached at $cmp"
                         else -> "EXIT PE: Confirmed opposite momentum / 15m-3m setup invalidated"
                     }
                     invalidationReasons += exitAlertReason
@@ -800,9 +875,9 @@ object NiftyOptionSignalEngine {
             change = change,
             changePercent = changePercent,
             primaryTrend15m = primaryTrend15m,
-            entryStatus3m = entryStatus3m,
-            action = action,
-            tier = tier,
+            entryStatus3m = effectiveEntryStatus,
+            action = effectiveAction,
+            tier = effectiveTier,
             signalStrengthScore = totalScore,
             entryPrice = entryPrice,
             stopLoss = stopLoss,
@@ -823,9 +898,88 @@ object NiftyOptionSignalEngine {
             bars15mTimestampSec = last15mBar?.timestampSec,
             bars3mTimestampSec = lastConfirmed3mBar?.timestampSec,
             candleOriginLabel = candleOriginLabel,
-            tradeQualityScore = tradeQuality
+            tradeQualityScore = tradeQuality,
+            selectedOptionKey = activeOption?.instrumentKey,
+            selectedOptionSymbol = activeOption?.tradingLabel,
+            selectedOptionStrike = activeOption?.strikePrice,
+            selectedOptionExpiry = activeOption?.expiryDate,
+            selectedOptionSide = activeOption?.side,
+            selectedOptionLtp = activeOption?.ltp,
+            selectedOptionSpreadPct = activeOption?.spreadPct,
+            spotInvalidationLevel = spotInvalidationLevel,
+            isPremiumBasedLevels = isPremiumBased
         )
     }
+
+    private const val MAX_OPTION_SPREAD_PCT = 3.5
+
+    private fun validateOptionCandidateForEntry(
+        candidate: OptionContractCandidate?,
+        expectedSide: String,
+        nowEpochMs: Long
+    ): OptionContractCandidate? {
+        if (candidate == null) return null
+        if (!candidate.side.equals(expectedSide, ignoreCase = true)) return null
+        if (candidate.instrumentKey.isBlank()) return null
+        if (!candidate.ltp.isFinite() || candidate.ltp <= 0.0) return null
+        if (!candidate.isLiquid) return null
+        if (candidate.spreadPct != null && (!candidate.spreadPct.isFinite() || candidate.spreadPct > MAX_OPTION_SPREAD_PCT)) {
+            return null
+        }
+        if (candidate.expiryDate.isBlank()) return null
+        val expiryCloseMs = parseExpiryCloseEpochMs(candidate.expiryDate) ?: return null
+        if (nowEpochMs > expiryCloseMs) return null
+        return candidate
+    }
+
+    private fun buildOptionRejectionReason(
+        candidate: OptionContractCandidate?,
+        expectedSide: String,
+        nowEpochMs: Long
+    ): String {
+        if (candidate == null) {
+            return "Actual live $expectedSide option premium unavailable — BUY blocked (never using spot index points for entry/SL/targets)."
+        }
+        if (!candidate.side.equals(expectedSide, ignoreCase = true)) {
+            return "Selected option side (${candidate.side}) does not match $expectedSide signal."
+        }
+        if (!candidate.ltp.isFinite() || candidate.ltp <= 0.0) {
+            return "Selected $expectedSide option LTP is missing or non-positive."
+        }
+        val expiryCloseMs = parseExpiryCloseEpochMs(candidate.expiryDate)
+        if (expiryCloseMs == null || nowEpochMs > expiryCloseMs) {
+            return "Selected $expectedSide option expiry (${candidate.expiryDate}) is invalid or expired."
+        }
+        if (candidate.spreadPct != null && candidate.spreadPct > MAX_OPTION_SPREAD_PCT) {
+            return "Selected $expectedSide option Bid-Ask spread (${String.format(Locale.US, "%.2f%%", candidate.spreadPct)}) exceeds ${MAX_OPTION_SPREAD_PCT}% limit."
+        }
+        if (!candidate.isLiquid) {
+            return "Selected $expectedSide option failed liquidity validation (${candidate.liquidityNote})."
+        }
+        return "Selected $expectedSide option failed validation."
+    }
+
+    private fun parseExpiryCloseEpochMs(expiryDate: String): Long? {
+        if (expiryDate.isBlank()) return null
+        return try {
+            val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply {
+                timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+                isLenient = false
+            }
+            fmt.parse("${expiryDate.trim()} 15:30")?.time
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun isOptionExpiryToday(expiryDate: String, nowEpochMs: Long): Boolean {
+        val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
+            timeZone = TimeZone.getTimeZone("Asia/Kolkata")
+        }
+        return fmt.format(Date(nowEpochMs)) == expiryDate.trim()
+    }
+
+    private fun roundOptionTick(value: Double): Double = round(value * 20.0) / 20.0
 
     internal fun resolveOiPcrInputs(
         explicitPcr: Double?,
@@ -1030,7 +1184,8 @@ object NiftyOptionSignalEngine {
         for (i in 1 until bars.size) {
             val delta = bars[i].timestampSec - bars[i - 1].timestampSec
             if (delta <= 0L) return true
-            if (delta > maxAllowedGap && delta < 18L * 3600L) {
+            // NSE overnight close (15:30 IST) to next open (09:15 IST) is 17h 45m (15:27->09:15 is 17h 48m).
+            if (delta > maxAllowedGap && delta < 17L * 3600L) {
                 return true
             }
         }

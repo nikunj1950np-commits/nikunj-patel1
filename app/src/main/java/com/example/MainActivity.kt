@@ -762,6 +762,9 @@ private fun IndiaUsWatchTerminalHost(
                                     onOpenUrl = ::openExternalUrl,
                                     onSelectExpiry = { isBankNifty, exp ->
                                         viewModel.selectOptionsExpiry(isBankNifty, exp)
+                                    },
+                                    onSelectSensexExpiry = { exp ->
+                                        viewModel.selectSensexOptionsExpiry(exp)
                                     }
                                 )
 
@@ -954,6 +957,9 @@ private fun IndiaUsWatchTerminalHost(
                                 onOpenUrl = ::openExternalUrl,
                                 onSelectExpiry = { isBankNifty, exp ->
                                     viewModel.selectOptionsExpiry(isBankNifty, exp)
+                                },
+                                onSelectSensexExpiry = { exp ->
+                                    viewModel.selectSensexOptionsExpiry(exp)
                                 }
                             )
 

@@ -115,9 +115,10 @@ data class AggregatedTimeframeSnapshot(
 /**
  * Production-grade, read-only IST tick-to-candle aggregation engine for Upstox V3 WebSocket feeds.
  *
- * Supported instruments:
+ * Supported core index instruments:
  * - NSE_INDEX|Nifty 50
  * - NSE_INDEX|Nifty Bank
+ * - BSE_INDEX|SENSEX
  *
  * Guarantees:
  * - Aligns buckets strictly to Asia/Kolkata (IST) 3-minute and 15-minute market intervals (09:15–15:30 IST).
@@ -174,7 +175,8 @@ class UpstoxCandleAggregator(
 
     private val defaultCoreCandleKeys = setOf(
         UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50,
-        UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_BANK
+        UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_BANK,
+        UpstoxInstrumentMapping.UPSTOX_KEY_SENSEX
     )
     private val defaultCoreTimeframes = listOf(TIMEFRAME_3M, TIMEFRAME_15M)
     private val candleEnabledKeys = LinkedHashSet<String>(defaultCoreCandleKeys)
@@ -361,7 +363,13 @@ class UpstoxCandleAggregator(
                 if (c.instrumentKey != instrumentKey ||
                     c.timeframeMinutes != timeframeMinutes ||
                     !c.isClosed ||
+                    c.isIncomplete ||
                     c.origin != CandleOrigin.OFFICIAL_EXCHANGE_OHLC ||
+                    c.bucketStartEpochMs < MIN_VALID_EPOCH_MS ||
+                    c.bucketEndEpochMs <= c.bucketStartEpochMs ||
+                    !c.open.isFinite() || !c.high.isFinite() || !c.low.isFinite() || !c.close.isFinite() ||
+                    c.open <= 0.0 || c.high <= 0.0 || c.low <= 0.0 || c.close <= 0.0 ||
+                    c.high < c.low ||
                     c.bucketStartEpochMs == formingStart
                 ) {
                     continue

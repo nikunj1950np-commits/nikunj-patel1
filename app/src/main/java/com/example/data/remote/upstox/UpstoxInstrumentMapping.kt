@@ -28,13 +28,33 @@ object UpstoxInstrumentMapping {
     const val APP_SYMBOL_INDIA_VIX = "^INDIAVIX"
 
     /**
-     * Active WebSocket default subscriptions preserved for Phase 5.5.
-     * Strictly limited to Nifty 50 and Nifty Bank (dynamic stock/index expansion is Phase 5.6).
+     * Legacy default WebSocket set preserved for Phase 5.5 / 5.6 compatibility tests.
      */
     val OFFICIAL_DEFAULT_SUBSCRIPTIONS: Set<String> = setOf(
         UPSTOX_KEY_NIFTY_50,
         UPSTOX_KEY_NIFTY_BANK
     )
+
+    /**
+     * Core Tier-1 Indian benchmark indices subscribed on WebSocket startup (NIFTY 50, BANK NIFTY, SENSEX).
+     */
+    val OFFICIAL_CORE_INDEX_SUBSCRIPTIONS: Set<String> = setOf(
+        UPSTOX_KEY_NIFTY_50,
+        UPSTOX_KEY_NIFTY_BANK,
+        UPSTOX_KEY_SENSEX
+    )
+
+    /**
+     * Primary option-buying underlyings tracked for 3m/15m live candles (NIFTY 50 & SENSEX).
+     */
+    val CORE_NIFTY_SENSEX_KEYS: Set<String> = setOf(
+        UPSTOX_KEY_NIFTY_50,
+        UPSTOX_KEY_SENSEX
+    )
+
+    fun isCoreIndexInstrumentKey(upstoxInstrumentKey: String): Boolean {
+        return upstoxInstrumentKey.trim() in OFFICIAL_CORE_INDEX_SUBSCRIPTIONS
+    }
 
     /**
      * Maps an incoming Upstox V3 instrument key to the app's internal symbol.
@@ -59,7 +79,7 @@ object UpstoxInstrumentMapping {
         return when (appSymbol.trim().uppercase(Locale.US)) {
             APP_SYMBOL_NIFTY_50, "NIFTY", "NIFTY 50", "NIFTY50" -> UPSTOX_KEY_NIFTY_50
             APP_SYMBOL_NIFTY_BANK, "BANKNIFTY", "NIFTY BANK", "BANK NIFTY" -> UPSTOX_KEY_NIFTY_BANK
-            APP_SYMBOL_SENSEX, "SENSEX", "SENSEX 30", "BSE SENSEX" -> UPSTOX_KEY_SENSEX
+            APP_SYMBOL_SENSEX, "^BSESN.BO", "BSESN", "SENSEX", "SENSEX 30", "BSE SENSEX", "BSE:SENSEX", "BSE:SENSEX 30", "S&P BSE SENSEX" -> UPSTOX_KEY_SENSEX
             APP_SYMBOL_FINNIFTY, "FINNIFTY", "NIFTY FIN SERVICE", "NIFTY FINANCIAL SERVICES" -> UPSTOX_KEY_FINNIFTY
             APP_SYMBOL_MIDCPNIFTY, "MIDCPNIFTY", "MIDCAP NIFTY", "NIFTY MID SELECT" -> UPSTOX_KEY_MIDCPNIFTY
             APP_SYMBOL_INDIA_VIX, "INDIAVIX", "INDIA VIX" -> UPSTOX_KEY_INDIA_VIX

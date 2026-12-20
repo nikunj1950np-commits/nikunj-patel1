@@ -52,7 +52,13 @@ data class UpstoxTick(
     val bid: Double? = null,
     val ask: Double? = null,
     val openInterest: Long? = null,
-    val closePrice: Double? = null
+    val closePrice: Double? = null,
+    val delta: Double? = null,
+    val gamma: Double? = null,
+    val theta: Double? = null,
+    val vega: Double? = null,
+    val rho: Double? = null,
+    val iv: Double? = null
 )
 
 /**
@@ -145,7 +151,7 @@ class UpstoxV3MarketDataClient(
     private var reconnectJob: Job? = null
 
     fun isConfigured(): Boolean {
-        return tokenStorage.isTokenConfigured()
+        return tokenStorage.isTokenConfigured() && !tokenStorage.isClearPendingOrFailed()
     }
 
     // Delegation helpers for dynamic subscription control over the single shared socket
@@ -779,10 +785,14 @@ class UpstoxV3MarketDataClient(
     }
 
     fun disconnect() {
-        disconnectInternal(isShuttingDown = false)
+        disconnectInternal(isShuttingDown = false, wipeSessionState = false)
     }
 
-    private fun disconnectInternal(isShuttingDown: Boolean) {
+    fun disconnectAndClearSession() {
+        disconnectInternal(isShuttingDown = false, wipeSessionState = true)
+    }
+
+    private fun disconnectInternal(isShuttingDown: Boolean, wipeSessionState: Boolean = false) {
         val nowMs = clock()
         var socketToClose: WebSocket?
         val authCallToCancel = activeAuthCall.getAndSet(null)
@@ -803,7 +813,7 @@ class UpstoxV3MarketDataClient(
         socketToClose?.close(1000, if (isShuttingDown) "Client shut down" else "Client disconnecting")
         subscriptionManager.onWebSocketClosed()
         candleAggregator.onDisconnected(nowMs)
-        if (isShuttingDown || !isConfigured()) {
+        if (isShuttingDown || wipeSessionState || !isConfigured()) {
             liveTicksCache.clear()
             perInstrumentTickTimestamps.clear()
             _latestTicks.value = emptyMap()

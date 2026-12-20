@@ -10,6 +10,7 @@ import com.example.domain.model.OptionChainStrikeRow
 import com.example.domain.model.OptionGreeks
 import com.example.domain.model.UnusualOiAlert
 import com.squareup.moshi.JsonReader
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -139,6 +140,7 @@ class UpstoxOptionChainClient(
     )
 
     private val cacheLock = Any()
+    private var cacheGeneration: Long = 0L
     private val contractsCache = HashMap<String, CachedContractsEntry>()
     private val chainCache = object : LinkedHashMap<String, CachedChainEntry>(MAX_CHAIN_CACHE_ENTRIES, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedChainEntry>?): Boolean {
@@ -149,9 +151,11 @@ class UpstoxOptionChainClient(
 
     fun clearCache() {
         synchronized(cacheLock) {
+            cacheGeneration++
             contractsCache.clear()
             chainCache.clear()
         }
+        inFlightChainRequests.clear()
     }
 
     suspend fun fetchOptionContracts(
@@ -159,6 +163,7 @@ class UpstoxOptionChainClient(
         expiryDate: String? = null,
         forceRefresh: Boolean = false
     ): UpstoxOptionContractsResult = withContext(Dispatchers.IO) {
+        val capturedGeneration = synchronized(cacheLock) { cacheGeneration }
         val token = tokenStorage.getAnalyticsToken()
         val nowMs = nowProviderMs()
         if (token.isNullOrBlank()) {
@@ -213,22 +218,29 @@ class UpstoxOptionChainClient(
         val contracts = parseContractsPayload(exec.bodyBytes)
         val todayIst = istDateFormat().format(Date(nowMs))
         val allExpiries = contracts.map { it.expiry }.filter { it.isNotBlank() }.distinct().sorted()
-        val upcomingExpiries = allExpiries.filter { it >= todayIst }.ifEmpty { allExpiries }
+        // MA-04: Never fall back to expired contracts when no active/upcoming expiry exists.
+        val upcomingExpiries = allExpiries.filter { it >= todayIst }
         val lotSize = contracts.firstOrNull { it.lotSize > 0 }?.lotSize
 
         val result = UpstoxOptionContractsResult(
             instrumentKey = instrumentKey,
-            apiStatus = if (contracts.isEmpty()) UpstoxOptionApiStatus.EMPTY else UpstoxOptionApiStatus.SUCCESS,
+            apiStatus = if (contracts.isEmpty() || upcomingExpiries.isEmpty()) UpstoxOptionApiStatus.EMPTY else UpstoxOptionApiStatus.SUCCESS,
             contracts = contracts,
             availableExpiries = upcomingExpiries,
             lotSize = lotSize,
             fetchedAtMs = nowProviderMs(),
-            errorMessage = if (contracts.isEmpty()) "No active option contracts returned for $instrumentKey." else null
+            errorMessage = when {
+                contracts.isEmpty() -> "No active option contracts returned for $instrumentKey."
+                upcomingExpiries.isEmpty() -> "No unexpired option contracts available for $instrumentKey."
+                else -> null
+            }
         )
 
-        if (contracts.isNotEmpty()) {
+        if (contracts.isNotEmpty() && upcomingExpiries.isNotEmpty()) {
             synchronized(cacheLock) {
-                contractsCache[cacheKey] = CachedContractsEntry(result.fetchedAtMs, result)
+                if (cacheGeneration == capturedGeneration && !tokenStorage.getAnalyticsToken().isNullOrBlank()) {
+                    contractsCache[cacheKey] = CachedContractsEntry(result.fetchedAtMs, result)
+                }
             }
         }
         result
@@ -239,6 +251,7 @@ class UpstoxOptionChainClient(
         expiryDate: String? = null,
         forceRefresh: Boolean = false
     ): UpstoxOptionChainResult = withContext(Dispatchers.IO) {
+        val capturedGeneration = synchronized(cacheLock) { cacheGeneration }
         val token = tokenStorage.getAnalyticsToken()
         val nowMs = nowProviderMs()
         if (token.isNullOrBlank()) {
@@ -275,8 +288,11 @@ class UpstoxOptionChainClient(
             )
         }
 
-        val resolvedExpiry = expiryDate?.takeIf { it.isNotBlank() && (contractsRes.availableExpiries.isEmpty() || it in contractsRes.availableExpiries) }
-            ?: contractsRes.availableExpiries.firstOrNull().orEmpty()
+        val todayIst = istDateFormat().format(Date(nowMs))
+        // MA-04: Only accept a caller-specified expiry if it is unexpired AND verified in availableExpiries.
+        val resolvedExpiry = expiryDate?.trim()?.takeIf {
+            it.isNotBlank() && it >= todayIst && it in contractsRes.availableExpiries
+        } ?: contractsRes.availableExpiries.firstOrNull().orEmpty()
 
         if (resolvedExpiry.isBlank()) {
             return@withContext UpstoxOptionChainResult(
@@ -370,7 +386,9 @@ class UpstoxOptionChainClient(
 
             if (finalResult.apiStatus == UpstoxOptionApiStatus.SUCCESS && finalResult.strikes.isNotEmpty()) {
                 synchronized(cacheLock) {
-                    chainCache[chainCacheKey] = CachedChainEntry(completedAt, finalResult)
+                    if (cacheGeneration == capturedGeneration && !tokenStorage.getAnalyticsToken().isNullOrBlank()) {
+                        chainCache[chainCacheKey] = CachedChainEntry(completedAt, finalResult)
+                    }
                 }
             }
             ownDeferred.complete(finalResult)
@@ -438,6 +456,8 @@ class UpstoxOptionChainClient(
                         bodyBytes = bytes
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 safeLogW("Upstox option chain request failed: ${e.message}")
                 return HttpExecResult(

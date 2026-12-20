@@ -62,7 +62,7 @@ object MarketSessionEngine {
         "2026-11-10" to "Diwali Balipratipada",
         "2026-11-24" to "Prakash Gurpurb Sri Guru Nanak Dev",
         "2026-12-25" to "Christmas",
-        // 2027 NSE Holidays
+        // 2027 NSE Fixed National Holidays (lunar/regional holidays pending official 2027 NSE circular)
         "2027-01-26" to "Republic Day",
         "2027-03-22" to "Holi",
         "2027-03-26" to "Good Friday",
@@ -200,7 +200,7 @@ object MarketSessionEngine {
                 usSession = usSession
             )
 
-            minutesOfDay <= 15 * 60 + 30 -> MarketSessionStatus(
+            minutesOfDay < 15 * 60 + 30 -> MarketSessionStatus(
                 phase = MarketSessionPhase.LIVE_MARKET,
                 badgeLabelEn = "LIVE MARKET",
                 badgeLabelHi = "लाइव बाजार",

@@ -369,7 +369,8 @@ class Phase57UpstoxRestBreadthScannerTest {
         val breadth = MarketAnalyticsEngine.computeUniverseBreadth(
             universe = MarketUniverse.NIFTY_50,
             deduplicatedQuotes = partialLiveQuotes,
-            indexQuotes = emptyMap()
+            indexQuotes = emptyMap(),
+            nowEpochMs = now
         )
         assertEquals(30, breadth.trackedCount)
         assertEquals(50, breadth.officialCount)
@@ -385,7 +386,8 @@ class Phase57UpstoxRestBreadthScannerTest {
         val fullRestBreadth = MarketAnalyticsEngine.computeUniverseBreadth(
             universe = MarketUniverse.NIFTY_50,
             deduplicatedQuotes = fullRestQuotes,
-            indexQuotes = emptyMap()
+            indexQuotes = emptyMap(),
+            nowEpochMs = now
         )
         assertEquals(50, fullRestBreadth.trackedCount)
         assertEquals(0, fullRestBreadth.missingCount)
@@ -409,7 +411,7 @@ class Phase57UpstoxRestBreadthScannerTest {
             quotes[it] = buildQuote(it, 0.0, DataStatus.UNAVAILABLE, "UPSTOX REST", 0L, price = 0.0)
         }
 
-        val breadth = MarketAnalyticsEngine.computeUniverseBreadth(MarketUniverse.BANK_NIFTY, quotes, emptyMap())
+        val breadth = MarketAnalyticsEngine.computeUniverseBreadth(MarketUniverse.BANK_NIFTY, quotes, emptyMap(), nowEpochMs = now)
         assertEquals(8, breadth.trackedCount)
         assertEquals(5, breadth.advancing)
         assertEquals(3, breadth.declining)
@@ -448,9 +450,9 @@ class Phase57UpstoxRestBreadthScannerTest {
         assertFalse(validateRest.isValid)
         assertEquals(MarketSessionEngine.DataFreshnessFailure.REST_SNAPSHOT, validateRest.failure)
 
-        val breadth = MarketAnalyticsEngine.computeUniverseBreadth(MarketUniverse.NIFTY_50, mapOf("TCS.NS" to completeRest), emptyMap())
+        val breadth = MarketAnalyticsEngine.computeUniverseBreadth(MarketUniverse.NIFTY_50, mapOf("TCS.NS" to completeRest), emptyMap(), nowEpochMs = now)
         val assess = MarketAnalyticsEngine.assessMarketStrengthAndDivergence(0.8, breadth)
-        val sectors = MarketAnalyticsEngine.computeSectorScanner(mapOf("TCS.NS" to completeRest)).associateBy { it.sector }
+        val sectors = MarketAnalyticsEngine.computeSectorScanner(mapOf("TCS.NS" to completeRest), nowEpochMs = now).associateBy { it.sector }
 
         val signals = MarketAnalyticsEngine.generateIntradaySignals(listOf(noIndicatorsRest, completeRest), assess, sectors, now)
         assertEquals(1, signals.size)

@@ -11,6 +11,8 @@ enum class TimeframeTrend(val labelEn: String, val labelHi: String) {
 enum class NiftySignalAction(val labelEn: String, val labelHi: String) {
     BUY_CE("BUY CE", "BUY CE (कॉल)"),
     BUY_PE("BUY PE", "BUY PE (पुट)"),
+    HOLD("HOLD", "HOLD (बने रहें)"),
+    EXIT("EXIT", "EXIT (निकलें)"),
     WAIT("WAIT", "WAIT (प्रतीक्षा करें)"),
     NO_TRADE("NO TRADE", "NO TRADE (ट्रेड नहीं)")
 }
@@ -87,5 +89,14 @@ data class NiftySignalResult(
     val bars15mTimestampSec: Long? = null,
     val bars3mTimestampSec: Long? = null,
     val candleOriginLabel: String? = null,
-    val tradeQualityScore: TradeQualityScoreBreakdown? = null
+    val tradeQualityScore: TradeQualityScoreBreakdown? = null,
+    val selectedOptionKey: String? = null,
+    val selectedOptionSymbol: String? = null,
+    val selectedOptionStrike: Double? = null,
+    val selectedOptionExpiry: String? = null,
+    val selectedOptionSide: String? = null,
+    val selectedOptionLtp: Double? = null,
+    val selectedOptionSpreadPct: Double? = null,
+    val spotInvalidationLevel: Double? = null,
+    val isPremiumBasedLevels: Boolean = false
 )

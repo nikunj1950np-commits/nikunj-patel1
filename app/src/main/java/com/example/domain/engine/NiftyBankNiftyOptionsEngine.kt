@@ -641,7 +641,11 @@ object NiftyBankNiftyOptionsEngine {
                 "Exit if option closes below ₹${fmt2(stopLoss)}"
             }
 
-            val shortIndex = if (indexName.contains("BANK", ignoreCase = true)) "BANKNIFTY" else "NIFTY"
+            val shortIndex = when {
+                indexName.contains("SENSEX", ignoreCase = true) -> "SENSEX"
+                indexName.contains("BANK", ignoreCase = true) -> "BANKNIFTY"
+                else -> "NIFTY"
+            }
             candidates += OptionContractCandidate(
                 side = side,
                 instrumentKey = leg.instrumentKey,

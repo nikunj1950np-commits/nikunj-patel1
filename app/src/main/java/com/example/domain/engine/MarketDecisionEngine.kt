@@ -65,6 +65,11 @@ object MarketDecisionEngine {
         indexDailyBarsUpdatedMs: Map<String, Long> = emptyMap()
     ): MarketDecisionSnapshot {
         val macroById = macroQuotes.associateBy { it.id }
+        val resolvedVix = resolveAuthoritativeIndiaVix(
+            indices = indices,
+            macroById = macroById,
+            nowEpochMs = nowEpochMs
+        )
         val nifty = indices["^NSEI"]
         val bankNifty = indices["^NSEBANK"]
         val sensex = indices["^BSESN"]
@@ -83,6 +88,7 @@ object MarketDecisionEngine {
         val factors = buildFifteenFactors(
             fiiDiiFlow = fiiDiiFlow,
             macroById = macroById,
+            resolvedVix = resolvedVix,
             niftyDerivatives = niftyDerivatives,
             bankNiftyDerivatives = bankNiftyDerivatives,
             breadthByUniverse = breadthByUniverse,
@@ -144,7 +150,7 @@ object MarketDecisionEngine {
                     add("Index-Breadth Divergence: Nifty ${fmt2(niftyPct)}% while ${fmt1(n50Breadth.advancingPct)}% constituents advance.")
                 }
             }
-            val vix = macroById["INDIAVIX"]?.price
+            val vix = if (resolvedVix.isAvailable) resolvedVix.price else null
             if (vix != null && vix >= 18.0) {
                 add("Elevated India VIX (${fmt2(vix)}) increases intraday whipsaw and option-premium risk.")
             }
@@ -162,7 +168,7 @@ object MarketDecisionEngine {
             if (usdinrPct != null && usdinrPct >= 0.35) {
                 add("USD/INR weakening (+${fmt2(usdinrPct)}%) can trigger FII outflow pressure.")
             }
-            val vix = macroById["INDIAVIX"]?.price
+            val vix = if (resolvedVix.isAvailable) resolvedVix.price else null
             if (vix != null && vix >= 16.0) {
                 add("India VIX at ${fmt2(vix)} signals wider intraday stop-loss swings.")
             }
@@ -280,6 +286,7 @@ object MarketDecisionEngine {
     private fun buildFifteenFactors(
         fiiDiiFlow: FiiDiiFlowData?,
         macroById: Map<String, MacroQuote>,
+        resolvedVix: ResolvedIndiaVix,
         niftyDerivatives: DerivativesChainSnapshot?,
         bankNiftyDerivatives: DerivativesChainSnapshot?,
         breadthByUniverse: Map<MarketUniverse, MarketBreadthSummary>,
@@ -419,32 +426,7 @@ object MarketDecisionEngine {
         )
 
         // 5. India VIX (rising VIX = negative/risk-off for equities)
-        val vix = macroById["INDIAVIX"]
-        val vixScore = vix?.let {
-            val pct = it.changePercent ?: 0.0
-            val levelPenalty = if ((it.price ?: 14.0) > 18.0) -0.35 else if ((it.price ?: 14.0) < 13.0) 0.2 else 0.0
-            ((-pct / 8.0) + levelPenalty).coerceIn(-1.0, 1.0)
-        } ?: 0.0
-        list += MarketFactorItem(
-            number = 5, id = "INDIA_VIX",
-            titleEn = "India VIX (Volatility)", titleHi = "इंडिया VIX (अस्थिरता)",
-            groupId = "VOLATILITY",
-            currentValue = vix?.price?.let { "${fmt2(it)} (${fmtSignedPct(vix.changePercent)})" } ?: "DATA NOT AVAILABLE",
-            previousValue = "Calm <14 | Elevated >18",
-            direction = directionFromPct(vix?.changePercent),
-            dataSource = vix?.source ?: "NSE / VIX Feed Unavailable",
-            lastUpdatedEpochMs = vix?.lastUpdatedEpochMs ?: 0L,
-            dataStatus = vix?.dataStatus ?: DataStatus.UNAVAILABLE,
-            impact = when {
-                vix?.price == null -> FactorImpact.NEUTRAL
-                (vix.changePercent ?: 0.0) > 4.0 || vix.price > 18.5 -> FactorImpact.NEGATIVE
-                (vix.changePercent ?: 0.0) < -3.0 && vix.price < 15.0 -> FactorImpact.POSITIVE
-                else -> FactorImpact.NEUTRAL
-            },
-            normalizedScore = vixScore,
-            isAvailable = vix?.price != null,
-            detailNote = "Falling VIX supports trend stability; spiking VIX signals hedging fear."
-        )
+        list += buildIndiaVixFactor(resolvedVix)
 
         // 6. NIFTY & BANK NIFTY Futures OI (Long/Short Buildup & Covering/Unwinding)
         val niftyDerivValidation = niftyDerivatives?.let {
@@ -856,6 +838,8 @@ object MarketDecisionEngine {
         // 14. EMA 9, EMA 21, RSI 14, MACD & VWAP (on NIFTY 50)
         val techAvail = niftyTech.isComplete
         val techScore = computeTechScore(niftyQuote?.price, niftyTech)
+        val hasNiftyVolume = niftyBars.any { it.volume > 0L }
+        val niftyVwap = if (hasNiftyVolume) TechnicalIndicatorEngine.calculateVwap(niftyBars.takeLast(10)) else null
         val (techStatus, techUpdatedMs, techSource) = if (techAvail) {
             resolveIndexBarBackedStatusAndTs()
         } else {
@@ -863,10 +847,14 @@ object MarketDecisionEngine {
         }
         list += MarketFactorItem(
             number = 14, id = "INDEX_TECHNICALS",
-            titleEn = "EMA 9/21, RSI 14, MACD & VWAP", titleHi = "EMA 9/21, RSI 14, MACD व VWAP",
+            titleEn = if (niftyVwap != null) "EMA 9/21, RSI 14, MACD & VWAP" else "EMA 9/21, RSI 14 & MACD (no vol VWAP)",
+            titleHi = if (niftyVwap != null) "EMA 9/21, RSI 14, MACD व VWAP" else "EMA 9/21, RSI 14 व MACD (VWAP उपलब्ध नहीं)",
             groupId = "INDEX_TECHNICALS",
             currentValue = if (techAvail) {
-                "EMA9 ${fmt0(niftyTech.ema9!!)} / EMA21 ${fmt0(niftyTech.ema21!!)} | RSI ${fmt1(niftyTech.rsi14!!)}"
+                buildString {
+                    append("EMA9 ${fmt0(niftyTech.ema9!!)} / EMA21 ${fmt0(niftyTech.ema21!!)} | RSI ${fmt1(niftyTech.rsi14!!)}")
+                    if (niftyVwap != null) append(" | VWAP ${fmt0(niftyVwap)}")
+                }
             } else "DATA NOT AVAILABLE",
             previousValue = if (techAvail) {
                 niftyTech.macdHistogram?.let { "MACD Hist ${fmtSigned(it)}" } ?: "—"
@@ -889,7 +877,11 @@ object MarketDecisionEngine {
             normalizedScore = techScore,
             isAvailable = techAvail,
             detailNote = if (techAvail) {
-                "Composite trend & momentum alignment across EMA, RSI, MACD."
+                if (niftyVwap != null) {
+                    "Composite trend & momentum alignment across EMA, RSI, MACD & volume-weighted VWAP."
+                } else {
+                    "Composite trend & momentum alignment across EMA, RSI & MACD. Index volume unavailable — VWAP omitted."
+                }
             } else {
                 "Requires >= 35 verified Upstox D1 index candles for EMA 9/21, RSI 14 & MACD."
             }
@@ -897,13 +889,28 @@ object MarketDecisionEngine {
 
         // 15. Volume Breakout, Price Action, Support & Resistance
         val paAvail = quoteValid && niftyLevels.first.isNotEmpty() && niftyLevels.second.isNotEmpty()
+        val paAnalysis = if (paAvail) {
+            TechnicalIndicatorEngine.analyzePriceActionPatterns(
+                bars = niftyBars,
+                currentPrice = niftyQuote!!.price!!,
+                supports = niftyLevels.first,
+                resistances = niftyLevels.second
+            )
+        } else null
+        val niftyAtr14 = if (paAvail) TechnicalIndicatorEngine.calculateAtr(niftyBars, 14) else null
         val paScore = if (paAvail) {
             val price = niftyQuote!!.price!!
             val sup = niftyLevels.first.first()
             val res = niftyLevels.second.first()
             val span = (res - sup).coerceAtLeast(1.0)
             val posInRange = ((price - sup) / span).coerceIn(0.0, 1.0)
-            ((posInRange - 0.5) * 1.4).coerceIn(-1.0, 1.0)
+            val baseRangeScore = (posInRange - 0.5) * 1.2
+            val patternBonus = when {
+                paAnalysis?.isBreakout == true || paAnalysis?.isBullishRetest == true -> 0.25
+                paAnalysis?.isBreakdown == true || paAnalysis?.isBearishRetest == true -> -0.25
+                else -> 0.0
+            }
+            (baseRangeScore + patternBonus).coerceIn(-1.0, 1.0)
         } else 0.0
         val (paStatus, paUpdatedMs, paSource) = if (paAvail) {
             resolveIndexBarBackedStatusAndTs()
@@ -912,13 +919,17 @@ object MarketDecisionEngine {
         }
         list += MarketFactorItem(
             number = 15, id = "PRICE_ACTION_SR",
-            titleEn = "Volume, Price Action, Support & Resistance", titleHi = "वॉल्यूम, प्राइस एक्शन, सपोर्ट व रेजिस्टेंस",
+            titleEn = if (hasNiftyVolume) "Volume, Price Action, Support & Resistance" else "Price Action, Support & Resistance (no vol)",
+            titleHi = if (hasNiftyVolume) "वॉल्यूम, प्राइस एक्शन, सपोर्ट व रेजिस्टेंस" else "प्राइस एक्शन, सपोर्ट व रेजिस्टेंस (वॉल्यूम नहीं)",
             groupId = "INDEX_TECHNICALS",
             currentValue = if (paAvail) {
-                "S1 ${fmt0(niftyLevels.first.first())} | R1 ${fmt0(niftyLevels.second.first())}"
+                val patTag = paAnalysis?.patternName?.let { " | $it" } ?: ""
+                "S1 ${fmt0(niftyLevels.first.first())} | R1 ${fmt0(niftyLevels.second.first())}$patTag"
             } else "DATA NOT AVAILABLE",
             previousValue = if (paAvail) {
-                niftyBars.lastOrNull()?.let { "Day H/L ${fmt0(it.high)}/${fmt0(it.low)}" } ?: "—"
+                val hl = niftyBars.lastOrNull()?.let { "Day H/L ${fmt0(it.high)}/${fmt0(it.low)}" } ?: "—"
+                val atrTxt = niftyAtr14?.let { " • ATR14 ${fmt0(it)}" } ?: ""
+                "$hl$atrTxt"
             } else "—",
             direction = if (paAvail) directionFromPct(niftyQuote?.changePercent) else MovementDirection.UNKNOWN,
             dataSource = paSource,
@@ -933,7 +944,8 @@ object MarketDecisionEngine {
             normalizedScore = paScore,
             isAvailable = paAvail,
             detailNote = if (paAvail) {
-                "Grouped with Technicals to prevent double-counting correlated price signals."
+                val volNote = if (hasNiftyVolume) "Real candle volume included." else "Index volume unavailable — price action & S/R only."
+                "${paAnalysis?.summary ?: "Price action & S/R computed."} $volNote"
             } else {
                 "Requires live/closing Nifty 50 price and >= 5 Upstox D1 index candles for Support/Resistance."
             }
@@ -1303,6 +1315,215 @@ object MarketDecisionEngine {
         pct >= threshold -> FactorImpact.POSITIVE
         pct <= -threshold -> FactorImpact.NEGATIVE
         else -> FactorImpact.NEUTRAL
+    }
+
+    private const val INDIA_VIX_INDEX_SYMBOL = "^INDIAVIX"
+    private const val INDIA_VIX_MACRO_ID = "INDIAVIX"
+    private const val INDIA_VIX_REST_MAX_AGE_MS = 180_000L
+
+    internal data class ResolvedIndiaVix(
+        val price: Double?,
+        val changePercent: Double?,
+        val dataStatus: DataStatus,
+        val source: String,
+        val lastUpdatedEpochMs: Long,
+        val isAvailable: Boolean,
+        val detailNote: String
+    )
+
+    internal fun resolveAuthoritativeIndiaVix(
+        indices: Map<String, IndexQuote>,
+        macroById: Map<String, MacroQuote>,
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): ResolvedIndiaVix {
+        val idxVix = indices[INDIA_VIX_INDEX_SYMBOL]
+        // Rule: indices["^INDIAVIX"] is authoritative; if present (even if invalid/stale), never fall back to an older macro quote.
+        val rawPrice: Double?
+        val rawPct: Double?
+        val rawStatus: DataStatus
+        val rawSource: String
+        val rawTs: Long
+        if (idxVix != null) {
+            rawPrice = idxVix.price
+            rawPct = idxVix.changePercent
+            rawStatus = idxVix.dataStatus
+            rawSource = idxVix.source
+            rawTs = idxVix.lastUpdatedEpochMs
+        } else {
+            val macroVix = macroById[INDIA_VIX_MACRO_ID]
+                ?: return ResolvedIndiaVix(
+                    price = null,
+                    changePercent = null,
+                    dataStatus = DataStatus.UNAVAILABLE,
+                    source = "NSE / VIX Feed Unavailable",
+                    lastUpdatedEpochMs = 0L,
+                    isAvailable = false,
+                    detailNote = "India VIX feed unavailable."
+                )
+            rawPrice = macroVix.price
+            rawPct = macroVix.changePercent
+            rawStatus = macroVix.dataStatus
+            rawSource = macroVix.source
+            rawTs = macroVix.lastUpdatedEpochMs
+        }
+
+        val validPrice = rawPrice?.takeIf { it.isFinite() && it > 0.0 }
+        val validPct = rawPct?.takeIf { it.isFinite() }
+        val effectiveSource = rawSource.ifBlank { "NSE / VIX Feed Unavailable" }
+
+        if (rawStatus == DataStatus.UNAVAILABLE || rawStatus == DataStatus.DEMO || validPrice == null) {
+            return ResolvedIndiaVix(
+                price = null,
+                changePercent = null,
+                dataStatus = DataStatus.UNAVAILABLE,
+                source = effectiveSource,
+                lastUpdatedEpochMs = 0L,
+                isAvailable = false,
+                detailNote = "India VIX quote unavailable."
+            )
+        }
+
+        if (rawTs <= 0L || rawTs > nowEpochMs) {
+            return ResolvedIndiaVix(
+                price = null,
+                changePercent = null,
+                dataStatus = DataStatus.UNAVAILABLE,
+                source = effectiveSource,
+                lastUpdatedEpochMs = 0L,
+                isAvailable = false,
+                detailNote = "India VIX timestamp missing or invalid — marked UNAVAILABLE for safety."
+            )
+        }
+
+        val ageMs = (nowEpochMs - rawTs).coerceAtLeast(0L)
+        val isExpiredForStatus = when (rawStatus) {
+            DataStatus.STALE -> true
+            DataStatus.LIVE -> ageMs > MarketSessionEngine.SIGNAL_MAX_STALENESS_MS
+            DataStatus.REST_SNAPSHOT -> ageMs > INDIA_VIX_REST_MAX_AGE_MS
+            DataStatus.EOD -> ageMs > MarketSessionEngine.SWING_MAX_STALENESS_MS
+            DataStatus.DELAYED, DataStatus.HISTORICAL -> ageMs > MarketSessionEngine.SWING_MAX_STALENESS_MS
+            DataStatus.UNAVAILABLE, DataStatus.DEMO -> true
+        }
+        if (isExpiredForStatus) {
+            return ResolvedIndiaVix(
+                price = null,
+                changePercent = null,
+                dataStatus = DataStatus.STALE,
+                source = effectiveSource,
+                lastUpdatedEpochMs = rawTs,
+                isAvailable = false,
+                detailNote = "India VIX quote is stale (${ageMs / 1000L}s old) — withheld from Factor #5."
+            )
+        }
+
+        return ResolvedIndiaVix(
+            price = validPrice,
+            changePercent = validPct,
+            dataStatus = rawStatus,
+            source = effectiveSource,
+            lastUpdatedEpochMs = rawTs,
+            isAvailable = true,
+            detailNote = "Falling VIX supports trend stability; spiking VIX signals hedging fear."
+        )
+    }
+
+    internal fun buildIndiaVixFactor(vix: ResolvedIndiaVix): MarketFactorItem {
+        val vixScore = if (vix.isAvailable && vix.price != null) {
+            val pct = vix.changePercent ?: 0.0
+            val levelPenalty = if (vix.price > 18.0) -0.35 else if (vix.price < 13.0) 0.2 else 0.0
+            ((-pct / 8.0) + levelPenalty).coerceIn(-1.0, 1.0)
+        } else {
+            0.0
+        }
+        val impact = when {
+            !vix.isAvailable || vix.price == null -> FactorImpact.NEUTRAL
+            (vix.changePercent ?: 0.0) > 4.0 || vix.price > 18.5 -> FactorImpact.NEGATIVE
+            (vix.changePercent ?: 0.0) < -3.0 && vix.price < 15.0 -> FactorImpact.POSITIVE
+            else -> FactorImpact.NEUTRAL
+        }
+        return MarketFactorItem(
+            number = 5,
+            id = "INDIA_VIX",
+            titleEn = "India VIX (Volatility)",
+            titleHi = "इंडिया VIX (अस्थिरता)",
+            groupId = "VOLATILITY",
+            currentValue = if (vix.isAvailable && vix.price != null) {
+                "${fmt2(vix.price)} (${fmtSignedPct(vix.changePercent)})"
+            } else {
+                "DATA NOT AVAILABLE"
+            },
+            previousValue = "Calm <14 | Elevated >18",
+            direction = if (vix.isAvailable) directionFromPct(vix.changePercent) else MovementDirection.UNKNOWN,
+            dataSource = vix.source,
+            lastUpdatedEpochMs = vix.lastUpdatedEpochMs,
+            dataStatus = vix.dataStatus,
+            impact = impact,
+            normalizedScore = vixScore,
+            isAvailable = vix.isAvailable,
+            detailNote = vix.detailNote
+        )
+    }
+
+    internal fun refreshIndiaVixDecisionFactor(
+        snapshot: MarketDecisionSnapshot?,
+        indices: Map<String, IndexQuote>,
+        macroQuotes: List<MacroQuote>,
+        nowEpochMs: Long
+    ): MarketDecisionSnapshot? {
+        if (snapshot == null || snapshot.factors.isEmpty()) return snapshot
+        val resolvedVix = resolveAuthoritativeIndiaVix(
+            indices = indices,
+            macroById = macroQuotes.associateBy { it.id },
+            nowEpochMs = nowEpochMs
+        )
+        val newFactor = buildIndiaVixFactor(resolvedVix)
+        val existingIdx = snapshot.factors.indexOfFirst { it.id == "INDIA_VIX" }
+        if (existingIdx < 0) return snapshot
+        val prevFactor = snapshot.factors[existingIdx]
+        if (prevFactor == newFactor) return snapshot
+
+        val updatedFactors = snapshot.factors.toMutableList().apply { set(existingIdx, newFactor) }
+        val groupScores = mutableMapOf<String, Double>()
+        for ((groupId, _) in GROUP_WEIGHTS) {
+            val avail = updatedFactors.filter { it.groupId == groupId && it.isAvailable }
+            if (avail.isNotEmpty()) {
+                groupScores[groupId] = avail.map { it.normalizedScore }.average().coerceIn(-1.0, 1.0)
+            }
+        }
+        val availableGroups = groupScores.size
+        val isInsufficient = availableGroups < MIN_INDEPENDENT_GROUPS_REQUIRED
+        val (bullishProb, bearishProb, sidewaysProb) = if (isInsufficient) {
+            Triple(0, 0, 0)
+        } else {
+            computeCalibratedProbabilities(groupScores)
+        }
+        val updatedMissingWarnings = updatedFactors
+            .filter { !it.isAvailable }
+            .map { "#${it.number} ${it.titleEn}: DATA NOT AVAILABLE (${it.detailNote})" }
+        val updatedBullishReasons = updatedFactors
+            .filter { it.isAvailable && it.impact == FactorImpact.POSITIVE }
+            .sortedByDescending { it.normalizedScore }
+            .take(5)
+            .map { "${it.titleEn}: ${it.currentValue} (${it.detailNote})" }
+        val updatedBearishReasons = updatedFactors
+            .filter { it.isAvailable && it.impact == FactorImpact.NEGATIVE }
+            .sortedBy { it.normalizedScore }
+            .take(5)
+            .map { "${it.titleEn}: ${it.currentValue} (${it.detailNote})" }
+
+        return snapshot.copy(
+            isInsufficientData = isInsufficient,
+            availableGroupCount = availableGroups,
+            bullishProbability = bullishProb,
+            bearishProbability = bearishProb,
+            sidewaysProbability = sidewaysProb,
+            factors = updatedFactors,
+            bullishReasons = updatedBullishReasons,
+            bearishReasons = updatedBearishReasons,
+            missingDataWarnings = updatedMissingWarnings,
+            generatedAtIst = formatIstNow(nowEpochMs),
+            lastUpdatedEpochMs = nowEpochMs
+        )
     }
 
     private fun formatIstNow(epochMs: Long): String {

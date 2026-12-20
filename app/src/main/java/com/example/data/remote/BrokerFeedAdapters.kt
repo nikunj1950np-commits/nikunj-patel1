@@ -53,11 +53,8 @@ class UpstoxFeedReadinessAdapter : BrokerFeedReadinessAdapter {
         ordersSupported = false
     )
 
-    override fun isConfigured(): Boolean =
-        BuildConfig.BROKER_API_KEY.isNotBlank() &&
-            BuildConfig.BROKER_API_KEY != "UNSET" &&
-            BuildConfig.BROKER_API_SECRET.isNotBlank() &&
-            BuildConfig.BROKER_API_SECRET != "UNSET"
+    /** No-op readiness stub — live Upstox data is served by UpstoxV3MarketDataClient/REST clients. */
+    override fun isConfigured(): Boolean = false
 
     override suspend fun fetchLiveIndexDerivatives(nseIndexSymbol: String): DerivativesChainSnapshot? = null
 
@@ -78,8 +75,8 @@ class KiteFeedReadinessAdapter : BrokerFeedReadinessAdapter {
         ordersSupported = false
     )
 
-    override fun isConfigured(): Boolean =
-        BuildConfig.BROKER_API_KEY.isNotBlank() && BuildConfig.BROKER_API_KEY != "UNSET"
+    /** No-op readiness stub — Kite Connect networking is not implemented in this build. */
+    override fun isConfigured(): Boolean = false
 
     override suspend fun fetchLiveIndexDerivatives(nseIndexSymbol: String): DerivativesChainSnapshot? = null
 

@@ -13,7 +13,13 @@ import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.DataStatus
 import com.example.domain.model.StockRecommendation
 import com.example.domain.model.TimeframeTrend
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import okhttp3.EventListener
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -21,6 +27,7 @@ import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -28,6 +35,9 @@ import org.junit.Test
 import java.text.SimpleDateFormat
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 class Phase58HistoricalAndStockChartTest {
@@ -312,5 +322,193 @@ class Phase58HistoricalAndStockChartTest {
                 it.contains("0/20") || it.contains("NOT AVAILABLE", ignoreCase = true)
             }
         )
+    }
+
+    @Test
+    fun `BUG-12B old HTTP response cannot repopulate cleared historical cache`() = runBlocking {
+        val oldEntered = CountDownLatch(1)
+        val releaseOld = CountDownLatch(1)
+        val requestNumber = AtomicInteger(0)
+
+        val http = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val n = requestNumber.incrementAndGet()
+                if (n == 1) {
+                    oldEntered.countDown()
+                    releaseOld.await(3, TimeUnit.SECONDS)
+                }
+                val close = if (n == 1) 101.0 else 202.0
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        """{"status":"success","data":{"candles":[["2026-12-03T00:00:00+05:30",100.0,210.0,98.0,$close,1000,0]]}}"""
+                            .toResponseBody("application/json".toMediaType())
+                    )
+                    .build()
+            }
+            .build()
+
+        val tokenStorage = InMemoryUpstoxTokenStorage("token-session-1")
+        val client = UpstoxHistoricalClient(
+            tokenStorage = tokenStorage,
+            okHttpClient = http,
+            nowProviderMs = { openMarketMs },
+            backoffDelayFn = {}
+        )
+
+        val oldJob = async(Dispatchers.IO) {
+            client.fetchStockChartCandles("NSE_EQ|INE002A01018", ChartTimeframe.D1, forceRefresh = false)
+        }
+        assertTrue("Expected old HTTP request to enter interceptor", oldEntered.await(3, TimeUnit.SECONDS))
+
+        // Clear cache while old request is in flight, then allow old request to return HTTP 200
+        client.clearCache()
+        releaseOld.countDown()
+        val oldRes = withTimeout(3_000L) { oldJob.await() }
+        assertEquals(UpstoxHistoricalApiStatus.SUCCESS, oldRes.apiStatus)
+
+        // Subsequent non-forced fetch MUST miss the cache (old response did not repopulate it)
+        val nextRes = client.fetchStockChartCandles("NSE_EQ|INE002A01018", ChartTimeframe.D1, forceRefresh = false)
+        assertEquals(UpstoxHistoricalApiStatus.SUCCESS, nextRes.apiStatus)
+        assertFalse("Old HTTP response must not repopulate cleared cache", nextRes.fromCache)
+        assertEquals(202.0, nextRes.candles.single().close, 0.001)
+    }
+
+    @Test
+    fun `BUG-12B old HTTP response cannot delete or overwrite new-session cache entry`() = runBlocking {
+        val oldEntered = CountDownLatch(1)
+        val releaseOld = CountDownLatch(1)
+        val reqNum = AtomicInteger(0)
+
+        val http = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val n = reqNum.incrementAndGet()
+                val close = if (n == 1) {
+                    oldEntered.countDown()
+                    releaseOld.await(3, TimeUnit.SECONDS)
+                    111.0
+                } else {
+                    222.0
+                }
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        """{"status":"success","data":{"candles":[["2026-12-03T00:00:00+05:30",100.0,250.0,98.0,$close,1000,0]]}}"""
+                            .toResponseBody("application/json".toMediaType())
+                    )
+                    .build()
+            }
+            .build()
+
+        val tokenStorage = InMemoryUpstoxTokenStorage("token-1")
+        val client = UpstoxHistoricalClient(
+            tokenStorage = tokenStorage,
+            okHttpClient = http,
+            nowProviderMs = { openMarketMs },
+            backoffDelayFn = {}
+        )
+
+        val oldJob = async(Dispatchers.IO) {
+            client.fetchStockChartCandles("NSE_EQ|INE002A01018", ChartTimeframe.D1, forceRefresh = false)
+        }
+        assertTrue(oldEntered.await(3, TimeUnit.SECONDS))
+
+        // Transition to a new session: clearCache() + save new token + populate new-session cache entry
+        client.clearCache()
+        tokenStorage.saveAnalyticsToken("token-2")
+        val newRes = client.fetchStockChartCandles("NSE_EQ|INE002A01018", ChartTimeframe.D1, forceRefresh = false)
+        assertEquals(UpstoxHistoricalApiStatus.SUCCESS, newRes.apiStatus)
+        assertFalse(newRes.fromCache)
+        assertEquals(222.0, newRes.candles.single().close, 0.001)
+
+        // Now let the old HTTP 200 response complete AFTER the new-session entry is already cached
+        releaseOld.countDown()
+        withTimeout(3_000L) { oldJob.await() }
+        val reqCountBeforeCachedRead = reqNum.get()
+        assertTrue("Expected both old and new session HTTP requests to have executed", reqCountBeforeCachedRead >= 2)
+
+        // New-session cache entry must still be present and untouched (0 additional HTTP requests)
+        val cachedAfterOld = client.fetchStockChartCandles("NSE_EQ|INE002A01018", ChartTimeframe.D1, forceRefresh = false)
+        assertTrue("New-session cache entry must survive old response completion", cachedAfterOld.fromCache)
+        assertEquals(222.0, cachedAfterOld.candles.single().close, 0.001)
+        assertEquals(reqCountBeforeCachedRead, reqNum.get())
+    }
+
+    @Test
+    fun `BUG-12B CancellationException propagates and triggers OkHttp Call cancel`() = runBlocking {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val callCanceledEvent = CountDownLatch(1)
+        val wasCanceled = AtomicBoolean(false)
+
+        val http = OkHttpClient.Builder()
+            .eventListenerFactory {
+                object : EventListener() {
+                    override fun canceled(call: Call) {
+                        wasCanceled.set(true)
+                        callCanceledEvent.countDown()
+                    }
+                }
+            }
+            .addInterceptor { chain ->
+                entered.countDown()
+                try {
+                    release.await(3, TimeUnit.SECONDS)
+                } catch (_: InterruptedException) {
+                    // Return valid response if interrupted to verify CancellationException still wins
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(
+                        """{"status":"success","data":{"candles":[["2026-12-03T00:00:00+05:30",100.0,105.0,98.0,103.0,1000,0]]}}"""
+                            .toResponseBody("application/json".toMediaType())
+                    )
+                    .build()
+            }
+            .build()
+
+        val tokenStorage = InMemoryUpstoxTokenStorage("token-cancel")
+        val client = UpstoxHistoricalClient(
+            tokenStorage = tokenStorage,
+            okHttpClient = http,
+            nowProviderMs = { openMarketMs },
+            backoffDelayFn = {}
+        )
+
+        var caughtCancellation: CancellationException? = null
+        val job = async(Dispatchers.IO) {
+            try {
+                client.fetchStockChartCandles("NSE_EQ|INE002A01018", ChartTimeframe.D1, forceRefresh = false)
+            } catch (e: CancellationException) {
+                caughtCancellation = e
+                throw e
+            }
+        }
+        assertTrue(entered.await(3, TimeUnit.SECONDS))
+
+        job.cancel()
+        assertTrue("Expected OkHttp Call.cancel() to fire on coroutine cancellation", callCanceledEvent.await(3, TimeUnit.SECONDS))
+        assertTrue(wasCanceled.get())
+        release.countDown()
+
+        var thrownOnAwait: Throwable? = null
+        try {
+            withTimeout(3_000L) { job.await() }
+        } catch (t: Throwable) {
+            thrownOnAwait = t
+        }
+        assertTrue("Expected CancellationException to propagate, got: $thrownOnAwait", thrownOnAwait is CancellationException)
+        assertNotNull("Expected fetchStockChartCandles itself to throw CancellationException (not NETWORK_ERROR)", caughtCancellation)
     }
 }

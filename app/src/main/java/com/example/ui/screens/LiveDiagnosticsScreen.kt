@@ -149,7 +149,14 @@ fun LiveDiagnosticsScreen(
 
                         Divider(color = HairlineBorder)
 
-                        DiagRow("Token Configured", if (state.upstoxTokenConfigured) "Yes (Secure Keystore)" else "Missing")
+                        DiagRow(
+                            "Token Configured",
+                            when {
+                                state.upstoxTokenClearFailed -> "CLEAR FAILED — RETRY"
+                                state.upstoxTokenConfigured -> "Yes (Secure Keystore)"
+                                else -> "Missing"
+                            }
+                        )
                         DiagRow("Last Tick Timestamp", if (state.upstoxLastTickMs > 0L) SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(state.upstoxLastTickMs)) else "None")
                         DiagRow("Tick Age", state.upstoxTickAgeSeconds?.let { "${it}s" } ?: "N/A")
                         DiagRow("Decoded Ticks", state.upstoxDecodedTickCount.toString())
@@ -159,6 +166,7 @@ fun LiveDiagnosticsScreen(
                         Spacer(Modifier.height(4.dp))
                         Button(
                             onClick = onReconnectUpstox,
+                            enabled = state.upstoxTokenConfigured && !state.upstoxTokenClearFailed,
                             colors = ButtonDefaults.buttonColors(containerColor = TelemetryCyanBg),
                             border = BorderStroke(1.dp, TelemetryCyan),
                             modifier = Modifier
@@ -167,7 +175,11 @@ fun LiveDiagnosticsScreen(
                         ) {
                             Icon(Icons.Default.Refresh, contentDescription = null, tint = TelemetryCyan, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(8.dp))
-                            Text("Reconnect Upstox V3 Feed", color = TelemetryCyan, fontWeight = FontWeight.Bold)
+                            Text(
+                                if (state.upstoxTokenClearFailed) "Clear Failed — Retry in Settings" else "Reconnect Upstox V3 Feed",
+                                color = TelemetryCyan,
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     }
                 }

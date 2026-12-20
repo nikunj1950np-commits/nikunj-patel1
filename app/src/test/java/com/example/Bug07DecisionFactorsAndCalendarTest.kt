@@ -349,8 +349,8 @@ class Bug07DecisionFactorsAndCalendarTest {
 
         val stockTs = openMarketMs - 90_000L
         val quotes = makeStockQuotes(DataStatus.REST_SNAPSHOT, stockTs)
-        val breadth = mapOf(MarketUniverse.NIFTY_50 to MarketAnalyticsEngine.computeUniverseBreadth(MarketUniverse.NIFTY_50, quotes, emptyMap()))
-        val sectors = MarketAnalyticsEngine.computeSectorScanner(quotes)
+        val breadth = mapOf(MarketUniverse.NIFTY_50 to MarketAnalyticsEngine.computeUniverseBreadth(MarketUniverse.NIFTY_50, quotes, emptyMap(), nowEpochMs = openMarketMs))
+        val sectors = MarketAnalyticsEngine.computeSectorScanner(quotes, nowEpochMs = openMarketMs)
 
         val snap = MarketDecisionEngine.computeDecisionSnapshot(
             indices = emptyMap(),
@@ -391,11 +391,33 @@ class Bug07DecisionFactorsAndCalendarTest {
             niftyDerivatives = null,
             bankNiftyDerivatives = null,
             breadthByUniverse = emptyMap(),
-            sectorMetrics = MarketAnalyticsEngine.computeSectorScanner(staleLiveQuotes),
+            sectorMetrics = MarketAnalyticsEngine.computeSectorScanner(staleLiveQuotes, nowEpochMs = openMarketMs),
             officialNews = emptyList(),
             nowEpochMs = openMarketMs
         )
-        assertEquals(DataStatus.STALE, staleSnap.factors.first { it.number == 10 }.dataStatus)
+        // Freshness-hardened computeSectorScanner excludes stale (>15m) quotes from aggregation, so Factor #10 is safely UNAVAILABLE.
+        assertEquals(DataStatus.UNAVAILABLE, staleSnap.factors.first { it.number == 10 }.dataStatus)
+
+        // When pre-built SectorMetrics carrying >15m-old LIVE quotes reach MarketDecisionEngine directly, Factor #10 downgrades them to STALE.
+        val staleSectorsDirect = sectors.map { sm ->
+            sm.copy(
+                strongestStock = sm.strongestStock?.copy(dataStatus = DataStatus.LIVE, lastUpdatedEpochMs = openMarketMs - 30L * 60L * 1000L),
+                weakestStock = sm.weakestStock?.copy(dataStatus = DataStatus.LIVE, lastUpdatedEpochMs = openMarketMs - 30L * 60L * 1000L)
+            )
+        }
+        val directStaleSnap = MarketDecisionEngine.computeDecisionSnapshot(
+            indices = emptyMap(),
+            indexDailyBars = emptyMap(),
+            macroQuotes = emptyList(),
+            fiiDiiFlow = null,
+            niftyDerivatives = null,
+            bankNiftyDerivatives = null,
+            breadthByUniverse = emptyMap(),
+            sectorMetrics = staleSectorsDirect,
+            officialNews = emptyList(),
+            nowEpochMs = openMarketMs
+        )
+        assertEquals(DataStatus.STALE, directStaleSnap.factors.first { it.number == 10 }.dataStatus)
     }
 
     @Test
