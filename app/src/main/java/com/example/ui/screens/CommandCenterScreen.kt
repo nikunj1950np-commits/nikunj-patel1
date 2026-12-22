@@ -204,9 +204,6 @@ fun CommandCenterScreen(
                 CommandRowCard("NIFTY 50", cc?.niftyTrendText ?: "Loading...", TelemetryCyan) {
                     onOpenIndexConstituents(IndexListCategory.NIFTY_50)
                 }
-                CommandRowCard("BANK NIFTY", cc?.bankNiftyTrendText ?: "Loading...", TelemetryCyan) {
-                    onOpenIndexConstituents(IndexListCategory.BANK_NIFTY)
-                }
                 CommandRowCard("SENSEX 30", cc?.sensexTrendText ?: "Loading...", TelemetryCyan) {
                     onOpenIndexConstituents(IndexListCategory.SENSEX_30)
                 }

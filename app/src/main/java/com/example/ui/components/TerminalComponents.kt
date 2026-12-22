@@ -143,7 +143,9 @@ fun DataStatusBadge(
             Text(
                 text = if (isHindi) status.labelHi else status.labelEn,
                 style = MaterialTheme.typography.labelSmall,
-                color = fg
+                color = fg,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

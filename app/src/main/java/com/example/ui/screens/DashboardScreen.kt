@@ -212,14 +212,14 @@ fun DashboardScreen(
             )
         }
 
-        // A. MARKET OVERVIEW (NIFTY 50, SENSEX 30, BANK NIFTY, NIFTY 500)
+        // A. MARKET OVERVIEW (NIFTY 50, SENSEX 30)
         item {
-            SectionHeader(
-                title = if (isHindi) "A. मार्केट ओवरव्यू" else "A. MARKET OVERVIEW",
-                subtitle = if (isHindi) "1. कोर भारतीय सूचकांक • निफ्टी 50 • बैंक निफ्टी • सेंसेक्स" else "1. Core Indian Indices • NIFTY 50 • BANK NIFTY • SENSEX"
-            )
-            Spacer(Modifier.height(8.dp))
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionHeader(
+                    title = if (isHindi) "A. मार्केट ओवरव्यू" else "A. MARKET OVERVIEW",
+                    subtitle = if (isHindi) "1. कोर भारतीय सूचकांक • निफ्टी 50 • सेंसेक्स 30" else "1. Core Indices • NIFTY 50 & SENSEX 30"
+                )
+                Spacer(Modifier.height(4.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -243,64 +243,41 @@ fun DashboardScreen(
                             .testTag("index_card_sensex30")
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    IndexTerminalTile(
-                        quote = primaryIndices.getOrNull(2),
-                        fallbackName = "Bank Nifty",
-                        isHindi = isHindi,
-                        onClick = { onOpenIndexConstituents(IndexListCategory.BANK_NIFTY) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("index_card_banknifty")
-                    )
-                    IndexTerminalTile(
-                        quote = primaryIndices.getOrNull(3),
-                        fallbackName = "Nifty 500",
-                        isHindi = isHindi,
-                        onClick = { onOpenIndexConstituents(IndexListCategory.NIFTY_500) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("index_card_nifty500")
-                    )
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            // Quick-access index constituent lists: Nifty Next 50, Midcap 100, Nifty IT
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                items(
-                    listOf(
-                        IndexListCategory.NIFTY_NEXT_50,
-                        IndexListCategory.NIFTY_MIDCAP_100,
-                        IndexListCategory.NIFTY_IT
-                    )
-                ) { extraCat ->
-                    FilterChip(
-                        selected = false,
-                        onClick = { onOpenIndexConstituents(extraCat) },
-                        label = {
-                            Text(
-                                text = "${if (isHindi) extraCat.titleHi else extraCat.titleEn} Stocks →",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TelemetryCyan
-                            )
-                        },
-                        colors = FilterChipDefaults.filterChipColors(containerColor = CarbonSurface),
-                        border = FilterChipDefaults.filterChipBorder(
-                            enabled = true,
+                Spacer(Modifier.height(4.dp))
+                // Quick-access index constituent lists: Nifty Next 50, Midcap 100, Nifty IT
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(
+                        listOf(
+                            IndexListCategory.NIFTY_NEXT_50,
+                            IndexListCategory.NIFTY_MIDCAP_100,
+                            IndexListCategory.NIFTY_IT
+                        )
+                    ) { extraCat ->
+                        FilterChip(
                             selected = false,
-                            borderColor = TelemetryCyan.copy(alpha = 0.4f)
-                        ),
-                        modifier = Modifier.testTag("quick_index_${extraCat.id}")
-                    )
+                            onClick = { onOpenIndexConstituents(extraCat) },
+                            label = {
+                                Text(
+                                    text = "${if (isHindi) extraCat.titleHi else extraCat.titleEn} Stocks →",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TelemetryCyan
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(containerColor = CarbonSurface),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = false,
+                                borderColor = TelemetryCyan.copy(alpha = 0.4f)
+                            ),
+                            modifier = Modifier.testTag("quick_index_${extraCat.id}")
+                        )
+                    }
                 }
-            }
-            Spacer(Modifier.height(8.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(state.macroQuotes, key = { it.id }) { macro ->
-                    MacroStripChip(macro, isHindi)
+                Spacer(Modifier.height(4.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(state.macroQuotes, key = { it.id }) { macro ->
+                        MacroStripChip(macro, isHindi)
+                    }
                 }
             }
         }
@@ -337,6 +314,33 @@ fun DashboardScreen(
                 onOpenOptionsChain = onOpenOptionsChain,
                 onOpenSectorScanner = { onNavigateToTab(1) }
             )
+            Spacer(Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf(MarketUniverse.NIFTY_50, MarketUniverse.SENSEX_30, MarketUniverse.NIFTY_500).forEach { universe ->
+                    val selected = state.selectedUniverse == universe
+                    Surface(
+                        color = if (selected) TelemetryCyanBg else CarbonSurface,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, if (selected) TelemetryCyan else HairlineBorder),
+                        modifier = Modifier
+                            .clickable { onSelectUniverse(universe) }
+                            .testTag("universe_chip_${universe.name}")
+                    ) {
+                        Text(
+                            text = universe.titleEn,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (selected) TelemetryCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
             if (state.marketAssessment.condition == MarketCondition.DIVERGENCE) {
                 Spacer(Modifier.height(8.dp))
                 DivergenceAlertBanner(state.marketAssessment, isHindi)
@@ -1520,9 +1524,13 @@ private fun QuickMarketInfoGrid(
                         Text(
                             text = if (isHindi) "मार्केट ब्रेड्थ" else "Market Breadth",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         if (selectedBreadth != null) {
+                            Spacer(Modifier.width(4.dp))
                             DataStatusBadge(selectedBreadth.dataStatus, isHindi)
                         }
                     }
@@ -1612,8 +1620,12 @@ private fun QuickMarketInfoGrid(
                         Text(
                             text = if (isHindi) "FII / DII कैश" else "FII / DII Cash",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        Spacer(Modifier.width(4.dp))
                         DataStatusBadge(fiiDii?.dataStatus ?: DataStatus.EOD, isHindi)
                     }
                     Spacer(Modifier.height(4.dp))
@@ -1654,8 +1666,12 @@ private fun QuickMarketInfoGrid(
                         Text(
                             text = if (isHindi) "ऑप्शन चेन (PCR)" else "Options (PCR)",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        Spacer(Modifier.width(4.dp))
                         DataStatusBadge(optionsTile.status, isHindi)
                     }
                     Spacer(Modifier.height(4.dp))
@@ -1711,7 +1727,10 @@ private fun QuickMarketInfoGrid(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontFamily = FontFamily.Monospace,
                                 color = BullishEmerald,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                         }
                         laggingSector?.let {
@@ -1720,7 +1739,10 @@ private fun QuickMarketInfoGrid(
                                 style = MaterialTheme.typography.labelMedium,
                                 fontFamily = FontFamily.Monospace,
                                 color = BearishCrimson,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                         }
                     }
@@ -2306,7 +2328,7 @@ fun NiftyOptionSignalCard(
                     }
 
                     val niftyDisplayLtp = state.upstoxNiftyLtp ?: state.indices["^NSEI"]?.price
-                    val bankNiftyDisplayLtp = state.upstoxBankNiftyLtp ?: state.indices["^NSEBANK"]?.price
+                    val sensexDisplayLtp = state.upstoxSensexLtp ?: state.indices["^BSESN"]?.price
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -2321,9 +2343,9 @@ fun NiftyOptionSignalCard(
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("BANK NIFTY LTP", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text("SENSEX LTP", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                text = formatInrPrice(bankNiftyDisplayLtp),
+                                text = formatInrPrice(sensexDisplayLtp),
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface

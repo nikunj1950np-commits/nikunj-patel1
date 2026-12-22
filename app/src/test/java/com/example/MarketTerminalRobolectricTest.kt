@@ -87,7 +87,7 @@ class MarketTerminalRobolectricTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithText("UPSTOX NOT CONFIGURED").assertIsDisplayed()
-        composeTestRule.onNodeWithText("1. Core Indian Indices").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1. Core Indices • NIFTY 50 & SENSEX 30").assertIsDisplayed()
         composeTestRule.onNodeWithTag("refresh_market_button").assertIsDisplayed()
     }
 
@@ -109,14 +109,14 @@ class MarketTerminalRobolectricTest {
                 dayHigh = 1230.0,
                 dayLow = 1190.0,
                 technicals = StockTechnicals(1205.0, 1201.0, 1210.0, 44.0, -1.2, -0.5, -0.7, 1.4),
-                dataStatus = DataStatus.DELAYED,
+                dataStatus = DataStatus.LIVE,
                 source = "NSE Exchange Feed",
                 lastUpdatedEpochMs = System.currentTimeMillis()
             )
         }.toMap()
 
         val idxMap = mapOf(
-            "^NSEI" to IndexQuote("^NSEI", "Nifty 50", "निफ्टी 50", 24800.0, 90.0, 0.36, 24710.0, 24850.0, 24700.0, DataStatus.DELAYED, "Upstox V3 / NSE Feed", System.currentTimeMillis())
+            "^NSEI" to IndexQuote("^NSEI", "Nifty 50", "निफ्टी 50", 24800.0, 90.0, 0.36, 24710.0, 24850.0, 24700.0, DataStatus.LIVE, "Upstox V3 / NSE Feed", System.currentTimeMillis())
         )
         val breadth = MarketAnalyticsEngine.computeUniverseBreadth(MarketUniverse.NIFTY_50, niftyQuotes, idxMap)
         val divergence = MarketAnalyticsEngine.assessMarketStrengthAndDivergence(0.36, breadth)
@@ -164,7 +164,7 @@ class MarketTerminalRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("1. प्रमुख भारतीय इंडेक्स").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1. कोर भारतीय सूचकांक • निफ्टी 50 • सेंसेक्स 30").assertIsDisplayed()
         composeTestRule.onNodeWithTag("dashboard_lazy_column")
             .performScrollToNode(hasTestTag("divergence_alert_banner"))
         composeTestRule.onNodeWithTag("divergence_alert_banner").assertIsDisplayed()

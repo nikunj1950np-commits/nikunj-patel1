@@ -128,7 +128,7 @@ fun TradeConfirmationAndOptionsScreen(
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         Text(
-                            text = if (activeTab == 0) "3-Stage Multi-Indicator Guard • Never 1-Indicator" else "NIFTY • BANK NIFTY • SENSEX OI, PCR, Max Pain & Buildup",
+                            text = if (activeTab == 0) "3-Stage Multi-Indicator Guard • Never 1-Indicator" else "NIFTY 50 & SENSEX OI, PCR, Max Pain & Buildup",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -167,7 +167,7 @@ fun TradeConfirmationAndOptionsScreen(
                 )
             }
             if (state.tradeConfirmations.isEmpty()) {
-                item { EmptyTerminalHint("Computing 10-factor trade confirmation matrix for NIFTY 50, BANK NIFTY & SENSEX...") }
+                item { EmptyTerminalHint("Computing 10-factor trade confirmation matrix for NIFTY 50 & SENSEX...") }
             } else {
                 items(state.tradeConfirmations, key = { it.instrument }) { result ->
                     TradeConfirmationCard(result, isHindi)
@@ -179,7 +179,7 @@ fun TradeConfirmationAndOptionsScreen(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    listOf("NIFTY", "BANK NIFTY", "FINNIFTY", "SENSEX").forEachIndexed { idx, label ->
+                    listOf("NIFTY 50", "SENSEX").forEachIndexed { idx, label ->
                         FilterChip(
                             selected = selectedChainIdx == idx,
                             onClick = { selectedChainIdx = idx },
@@ -193,8 +193,6 @@ fun TradeConfirmationAndOptionsScreen(
 
             val chain: DerivativesChainSnapshot? = when (selectedChainIdx) {
                 0 -> state.niftyDerivatives
-                1 -> state.bankNiftyDerivatives
-                2 -> state.finniftyDerivatives
                 else -> state.sensexDerivatives ?: DerivativesChainSnapshot(
                     indexName = "SENSEX",
                     futuresOi = null,
@@ -214,35 +212,10 @@ fun TradeConfirmationAndOptionsScreen(
 
             val phase60Analysis: NiftyBankNiftyOptionsAnalysis? = when (selectedChainIdx) {
                 0 -> state.niftyOptionsIntelligence
-                1 -> state.bankNiftyOptionsIntelligence
-                3 -> state.sensexOptionsIntelligence
-                else -> null
+                else -> state.sensexOptionsIntelligence
             }
 
-            if (selectedChainIdx == 2) {
-                item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = SlateCard),
-                        border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.5f)),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().testTag("finnifty_sensex_unsupported_card")
-                    ) {
-                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(
-                                text = "FINNIFTY Options Intelligence: Unavailable",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = SaffronAmber,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Upstox V3 live option chain and options intelligence are scoped to NIFTY 50, BANK NIFTY, and SENSEX. FINNIFTY options intelligence is not enabled in this release.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            } else if (phase60Analysis != null) {
+            if (phase60Analysis != null) {
                 if (phase60Analysis.availableExpiries.isNotEmpty()) {
                     item {
                         Row(
@@ -743,14 +716,16 @@ private fun OptionStrikeRowCard(row: OptionChainStrikeRow) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(
                         text = row.ceGreeks?.let { g ->
-                            "CE Δ ${String.format(Locale.US, "%+.2f", g.delta)} Θ ${String.format(Locale.US, "%+.1f", g.thetaPerDay)}"
+                            val prefix = if (g.isCalculated) "Calc " else ""
+                            "CE ${prefix}Δ ${String.format(Locale.US, "%+.2f", g.delta)} Θ ${String.format(Locale.US, "%+.1f", g.thetaPerDay)} ρ ${String.format(Locale.US, "%+.2f", g.rhoPer1PctRate)}"
                         } ?: "CE: —",
                         style = MaterialTheme.typography.labelSmall,
                         color = SaffronAmber
                     )
                     Text(
                         text = row.peGreeks?.let { g ->
-                            "PE Δ ${String.format(Locale.US, "%+.2f", g.delta)} Θ ${String.format(Locale.US, "%+.1f", g.thetaPerDay)}"
+                            val prefix = if (g.isCalculated) "Calc " else ""
+                            "PE ${prefix}Δ ${String.format(Locale.US, "%+.2f", g.delta)} Θ ${String.format(Locale.US, "%+.1f", g.thetaPerDay)} ρ ${String.format(Locale.US, "%+.2f", g.rhoPer1PctRate)}"
                         } ?: "PE: —",
                         style = MaterialTheme.typography.labelSmall,
                         color = SaffronAmber

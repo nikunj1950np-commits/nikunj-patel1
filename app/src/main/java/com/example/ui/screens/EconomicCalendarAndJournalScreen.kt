@@ -401,7 +401,7 @@ fun EconomicCalendarAndJournalScreen(
                             OutlinedTextField(
                                 value = aInstrument,
                                 onValueChange = { aInstrument = it.uppercase() },
-                                label = { Text("Instrument (NIFTY 50, BANK NIFTY, SENSEX, RELIANCE)") },
+                                label = { Text("Instrument (NIFTY 50, SENSEX, RELIANCE)") },
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("alert_instrument_input")
                             )
@@ -445,7 +445,7 @@ fun EconomicCalendarAndJournalScreen(
                 }
 
                 if (smartAlerts.isEmpty()) {
-                    item { EmptyTerminalHint("No smart alerts configured yet. Add alerts for NIFTY, BANK NIFTY, SENSEX, or individual NSE stocks above.") }
+                    item { EmptyTerminalHint("No smart alerts configured yet. Add alerts for NIFTY 50, SENSEX, or individual NSE stocks above.") }
                 } else {
                     items(smartAlerts, key = { it.id }) { alert ->
                         Card(

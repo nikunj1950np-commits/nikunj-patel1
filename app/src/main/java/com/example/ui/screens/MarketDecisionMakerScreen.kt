@@ -211,7 +211,10 @@ fun MarketDecisionMakerScreen(
                                 subtitle = if (isHindi) "सख्त पुष्टि नियम • बिना पुष्टि के WAIT को प्राथमिकता" else "Strict confirmation rules • Never invents option strikes/premiums"
                             )
                         }
-                        items(decision.tradingDecisions, key = { it.instrument }) { sig ->
+                        val scopedDecisions = decision.tradingDecisions.filterNot {
+                            it.instrument.equals("BANK NIFTY", ignoreCase = true)
+                        }
+                        items(scopedDecisions, key = { it.instrument }) { sig ->
                             TradingDecisionSignalCard(sig, isHindi)
                         }
                     }
@@ -236,7 +239,7 @@ fun MarketDecisionMakerScreen(
                             )
                             Spacer(Modifier.height(8.dp))
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf("NIFTY 50", "BANK NIFTY", "SENSEX").forEach { inst ->
+                                listOf("NIFTY 50", "SENSEX").forEach { inst ->
                                     FilterChip(
                                         selected = selectedBacktestInst == inst,
                                         onClick = { selectedBacktestInst = inst },
@@ -489,7 +492,6 @@ private fun OutlookAndLevelsCard(decision: MarketDecisionSnapshot, isHindi: Bool
             )
             OutlookRow("Expected NIFTY Opening Bias", decision.expectedNiftyOpeningBias)
             OutlookRow("Intraday Market Direction", decision.intradayMarketDirection)
-            OutlookRow("BANK NIFTY Outlook", decision.bankNiftyOutlook)
             OutlookRow("SENSEX Outlook", decision.sensexOutlook)
 
             HorizontalDivider(color = HairlineBorder)
@@ -801,10 +803,14 @@ private fun MarketFactorRowCard(factor: MarketFactorItem, isHindi: Boolean) {
             // Freshness & Availability Telemetry Strip
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
                     Box(
                         modifier = Modifier
                             .size(6.dp)
@@ -812,17 +818,28 @@ private fun MarketFactorRowCard(factor: MarketFactorItem, isHindi: Boolean) {
                             .background(if (factor.isAvailable) BullishEmerald else SaffronAmber)
                     )
                     Text(
-                        text = if (factor.isAvailable) "Active Evidence" else "Withheld / EOD",
+                        text = if (factor.isAvailable) "Active Evidence" else "Withheld / ${factor.dataStatus.labelEn}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (factor.isAvailable) BullishEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (factor.isAvailable) BullishEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
+                Spacer(Modifier.weight(1f))
                 Text(
                     text = if (factor.lastUpdatedEpochMs > 0L) {
-                        "Updated: ${formatIstTimestamp(factor.lastUpdatedEpochMs).substringAfterLast(", ")}"
+                        val formatted = formatIstTimestamp(factor.lastUpdatedEpochMs)
+                        val timePart = formatted.substringAfterLast(", ")
+                        if (timePart.startsWith("12:00 AM")) {
+                            "D1 Date: ${formatted.substringBeforeLast(", ")}"
+                        } else {
+                            "Updated: $formatted"
+                        }
                     } else "Timestamp unavailable",
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 

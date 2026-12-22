@@ -302,12 +302,11 @@ private data class TerminalTab(
 )
 
 private val terminalTabs = listOf(
-    TerminalTab(0, "Dashboard", "डैशबोर्ड", Icons.Default.Dashboard, "nav_terminal"),
+    TerminalTab(0, "Dash", "डैश", Icons.Default.Dashboard, "nav_terminal"),
     TerminalTab(1, "Markets", "मार्केट्स", Icons.Default.Analytics, "nav_breadth"),
-    TerminalTab(2, "Options", "ऑप्शंस", Icons.Default.CandlestickChart, "nav_options"),
-    TerminalTab(3, "AI Intel", "AI इंटेल", Icons.Default.Public, "nav_intel"),
-    TerminalTab(4, "Portfolio", "पोर्टफोलियो", Icons.Default.Bookmark, "nav_watchlist"),
-    TerminalTab(5, "Live Tips", "लाइव टिप्स", Icons.Default.TrendingUp, "nav_tips")
+    TerminalTab(2, "Options", "ऑप्शन", Icons.Default.CandlestickChart, "nav_options"),
+    TerminalTab(3, "Intel", "इंटेल", Icons.Default.Public, "nav_intel"),
+    TerminalTab(4, "Portfolio", "पोर्ट", Icons.Default.Bookmark, "nav_watchlist")
 )
 
 private sealed interface TerminalOverlay {

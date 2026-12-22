@@ -198,8 +198,30 @@ object NseUniverseRegistry {
         }
     }
 
-    fun symbolsForUniverse(universe: MarketUniverse): List<String> =
-        allStocks.filter { universe in it.universes }.map { it.symbol }.distinct()
+    fun clearDynamicConstituents(category: IndexListCategory) {
+        dynamicConstituentOverrides.remove(category)
+    }
+
+    private fun indexCategoryForUniverse(universe: MarketUniverse): IndexListCategory? = when (universe) {
+        MarketUniverse.NIFTY_50 -> IndexListCategory.NIFTY_50
+        MarketUniverse.SENSEX_30 -> IndexListCategory.SENSEX_30
+        MarketUniverse.BANK_NIFTY -> IndexListCategory.BANK_NIFTY
+        MarketUniverse.FINNIFTY -> IndexListCategory.FINNIFTY
+        MarketUniverse.NIFTY_NEXT_50 -> IndexListCategory.NIFTY_NEXT_50
+        MarketUniverse.NIFTY_100 -> IndexListCategory.NIFTY_100
+        MarketUniverse.NIFTY_200 -> IndexListCategory.NIFTY_200
+        MarketUniverse.NIFTY_500 -> IndexListCategory.NIFTY_500
+        MarketUniverse.NIFTY_MIDCAP_100 -> IndexListCategory.NIFTY_MIDCAP_100
+        MarketUniverse.NIFTY_SMALLCAP_100 -> IndexListCategory.NIFTY_SMALLCAP_100
+        MarketUniverse.NSE_ALL_ELIGIBLE -> IndexListCategory.NSE_ALL_ELIGIBLE
+    }
+
+    fun symbolsForUniverse(universe: MarketUniverse): List<String> {
+        indexCategoryForUniverse(universe)?.let { cat ->
+            dynamicConstituentOverrides[cat]?.let { if (it.isNotEmpty()) return it }
+        }
+        return allStocks.filter { universe in it.universes }.map { it.symbol }.distinct()
+    }
 
     fun symbolsForSector(sector: NseSector): List<String> =
         allStocks.filter { sector in it.sectors }.map { it.symbol }.distinct()

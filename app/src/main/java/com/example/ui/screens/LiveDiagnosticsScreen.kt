@@ -20,10 +20,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.remote.upstox.UpstoxConnectionState
 import com.example.data.remote.upstox.CandleSeriesStatus
 import com.example.data.remote.upstox.UpstoxSubscriptionPriority
+import com.example.domain.model.DataStatus
 import com.example.ui.components.formatIstTimestamp
 import com.example.ui.viewmodel.TerminalUiState
 import com.example.ui.theme.*
@@ -158,7 +161,9 @@ fun LiveDiagnosticsScreen(
                             }
                         )
                         DiagRow("Last Tick Timestamp", if (state.upstoxLastTickMs > 0L) SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date(state.upstoxLastTickMs)) else "None")
-                        DiagRow("Tick Age", state.upstoxTickAgeSeconds?.let { "${it}s" } ?: "N/A")
+                        val computedTickAgeSec = state.upstoxTickAgeSeconds
+                            ?: if (state.upstoxLastTickMs > 0L) ((System.currentTimeMillis() - state.upstoxLastTickMs) / 1000L).coerceAtLeast(0L) else null
+                        DiagRow("Tick Age", computedTickAgeSec?.let { "${it}s" } ?: "N/A")
                         DiagRow("Decoded Ticks", state.upstoxDecodedTickCount.toString())
                         DiagRow("Reconnect Attempts", state.upstoxReconnectAttempts.toString())
                         DiagRow("Last Connection Error", state.upstoxLastError ?: "None (Clean)")
@@ -203,40 +208,53 @@ fun LiveDiagnosticsScreen(
                             state.indices["^BSESN"]?.price != null
                         Text(
                             text = if (showSensex) {
-                                "2. Index Live Data (NIFTY 50, BANK NIFTY & SENSEX)"
+                                "2. Index Live Data (NIFTY 50 & SENSEX)"
                             } else {
-                                "2. Index Live Data (NIFTY 50 & BANK NIFTY)"
+                                "2. Index Live Data (NIFTY 50)"
                             },
                             style = MaterialTheme.typography.titleSmall,
                             color = TelemetryCyan,
                             fontWeight = FontWeight.Bold
                         )
-                        Divider(color = HairlineBorder)
+                        HorizontalDivider(color = HairlineBorder)
+
+                        val wsLiveFresh = (state.upstoxConnectionState == UpstoxConnectionState.LIVE ||
+                            state.upstoxConnectionState == UpstoxConnectionState.CONNECTED) &&
+                            state.upstoxLastTickMs > 0L &&
+                            (System.currentTimeMillis() - state.upstoxLastTickMs) <= 60_000L
 
                         val niftyQ = state.indices["^NSEI"]
-                        val bankQ = state.indices["^NSEBANK"]
                         val niftyLtp = state.upstoxNiftyLtp ?: niftyQ?.price
-                        val bankLtp = state.upstoxBankNiftyLtp ?: bankQ?.price
+                        val niftyStatusLabel = when {
+                            niftyQ?.dataStatus == DataStatus.LIVE && wsLiveFresh -> "WS LIVE"
+                            niftyQ?.dataStatus == DataStatus.LIVE && !wsLiveFresh -> "STALE"
+                            niftyQ?.dataStatus != null && niftyQ.dataStatus != DataStatus.UNAVAILABLE -> niftyQ.dataStatus.labelEn
+                            niftyLtp != null && wsLiveFresh -> "WS LIVE"
+                            niftyLtp != null -> "REST / STALE"
+                            else -> "UNAVAILABLE"
+                        }
 
                         IndexLiveRow(
                             name = "NIFTY 50",
                             ltp = niftyLtp,
                             pctChange = niftyQ?.changePercent,
-                            source = "${niftyQ?.source ?: "UPSTOX V3"} (${niftyQ?.dataStatus?.labelEn ?: "UNAVAILABLE"})"
-                        )
-                        IndexLiveRow(
-                            name = "BANK NIFTY",
-                            ltp = bankLtp,
-                            pctChange = bankQ?.changePercent,
-                            source = "${bankQ?.source ?: "UPSTOX V3"} (${bankQ?.dataStatus?.labelEn ?: "UNAVAILABLE"})"
+                            source = "${niftyQ?.source ?: "UPSTOX V3"} ($niftyStatusLabel)"
                         )
                         if (showSensex) {
                             val sensexQ = state.indices["^BSESN"]
+                            val sensexStatusLabel = when {
+                                sensexQ?.dataStatus == DataStatus.LIVE && wsLiveFresh -> "WS LIVE"
+                                sensexQ?.dataStatus == DataStatus.LIVE && !wsLiveFresh -> "STALE"
+                                sensexQ?.dataStatus != null && sensexQ.dataStatus != DataStatus.UNAVAILABLE -> sensexQ.dataStatus.labelEn
+                                sensexQ?.price != null && wsLiveFresh -> "WS LIVE"
+                                sensexQ?.price != null -> "REST / STALE"
+                                else -> "UNAVAILABLE"
+                            }
                             IndexLiveRow(
                                 name = "SENSEX",
                                 ltp = sensexQ?.price,
                                 pctChange = sensexQ?.changePercent,
-                                source = "${sensexQ?.source ?: "UPSTOX V3"} (${sensexQ?.dataStatus?.labelEn ?: "UNAVAILABLE"})"
+                                source = "${sensexQ?.source ?: "UPSTOX V3"} ($sensexStatusLabel)"
                             )
                         }
                     }
@@ -297,14 +315,26 @@ fun LiveDiagnosticsScreen(
 
                         val deriv = state.niftyDerivatives
                         val niftyOpt = state.niftyOptionsIntelligence
-                        val bankOpt = state.bankNiftyOptionsIntelligence
+                        val effectiveOptStatus = niftyOpt?.dataStatus ?: deriv?.dataStatus ?: DataStatus.UNAVAILABLE
+                        val pcrValue = niftyOpt?.pcr ?: deriv?.pcr
+                        val maxPainValue = niftyOpt?.maxPainStrike ?: deriv?.maxPainStrike
+                        val pcrText = pcrValue?.takeIf { it.isFinite() }?.let { String.format(Locale.US, "%.2f", it) } ?: "N/A"
+                        val maxPainText = maxPainValue?.takeIf { it.isFinite() }?.let { String.format(Locale.US, "%.0f", it) } ?: "N/A"
+                        val rawNote = niftyOpt?.blockingReasons?.firstOrNull() ?: deriv?.statusNote
+                        val reconciledNote = when {
+                            effectiveOptStatus == DataStatus.REST_SNAPSHOT &&
+                                (rawNote.isNullOrBlank() || rawNote.contains("UNAVAILABLE", ignoreCase = true) || rawNote.contains("missing", ignoreCase = true)) ->
+                                "REST snapshot via Upstox V2 Option Chain (not WS LIVE)"
+                            effectiveOptStatus == DataStatus.LIVE ->
+                                "Live feed via Upstox V2 Option Chain"
+                            else -> rawNote ?: "Official Upstox V2 Option Chain"
+                        }
                         DiagRow("Underlying", deriv?.indexName ?: "NIFTY 50")
-                        DiagRow("Data Status", niftyOpt?.dataStatus?.labelEn ?: deriv?.dataStatus?.labelEn ?: "UNAVAILABLE")
+                        DiagRow("Data Status", effectiveOptStatus.labelEn)
                         DiagRow("NIFTY Expiry / API", "${niftyOpt?.expiryDate?.ifBlank { "—" } ?: deriv?.expiryDate ?: "—"} (${niftyOpt?.diagnostics?.apiStatus ?: "NOT_FETCHED"})")
-                        DiagRow("NIFTY PCR / Max Pain", "${niftyOpt?.pcr ?: deriv?.pcr ?: "N/A"} / ${niftyOpt?.maxPainStrike ?: deriv?.maxPainStrike ?: "N/A"}")
+                        DiagRow("NIFTY PCR / Max Pain", "$pcrText / $maxPainText")
                         DiagRow("NIFTY Setup", "${niftyOpt?.marketDirection?.labelEn ?: "—"} → ${niftyOpt?.setupAction?.labelEn ?: "WAIT"}")
-                        DiagRow("BANK NIFTY Expiry / PCR", "${bankOpt?.expiryDate?.ifBlank { "—" } ?: "—"} / ${bankOpt?.pcr ?: state.bankNiftyDerivatives?.pcr ?: "N/A"}")
-                        DiagRow("Source Note", deriv?.statusNote ?: "Official Upstox V2 Option Chain")
+                        DiagRow("Source Note", reconciledNote)
                     }
                 }
             }
@@ -488,37 +518,43 @@ fun LiveDiagnosticsScreen(
                         )
                         Divider(color = HairlineBorder)
 
-                        val wsConnected = state.upstoxConnectionState == com.example.data.remote.upstox.UpstoxConnectionState.LIVE ||
-                            state.upstoxConnectionState == com.example.data.remote.upstox.UpstoxConnectionState.CONNECTED
+                        val wsConnected = state.upstoxConnectionState == UpstoxConnectionState.LIVE ||
+                            state.upstoxConnectionState == UpstoxConnectionState.CONNECTED
+                        val tickAgeMs = if (state.upstoxLastTickMs > 0L) (System.currentTimeMillis() - state.upstoxLastTickMs).coerceAtLeast(0L) else Long.MAX_VALUE
                         val activeKeys = state.upstoxSubscriptionDiagnostics.activeByKey
 
                         val niftyKey = "NSE_INDEX|Nifty 50"
                         val niftySub = activeKeys[niftyKey]?.name ?: "NOT_SUBSCRIBED"
-                        val niftyFresh = if (wsConnected && state.upstoxLastTickMs > 0L) "LIVE" else "DISCONNECTED / STALE"
-                        DiagRow("NIFTY 50 (Index)", "Sub: $niftySub | Freshness: $niftyFresh")
-
-                        val bankKey = "NSE_INDEX|Nifty Bank"
-                        val bankSub = activeKeys[bankKey]?.name ?: "NOT_SUBSCRIBED"
-                        val bankFresh = if (wsConnected && state.upstoxLastTickMs > 0L) "LIVE" else "DISCONNECTED / STALE"
-                        DiagRow("BANK NIFTY (Index)", "Sub: $bankSub | Freshness: $bankFresh")
+                        val niftyFresh = when {
+                            wsConnected && tickAgeMs <= 60_000L -> "WS LIVE (${tickAgeMs / 1000L}s ago)"
+                            wsConnected && state.upstoxLastTickMs > 0L -> "STALE (${tickAgeMs / 1000L}s ago)"
+                            else -> state.indices["^NSEI"]?.dataStatus?.labelEn ?: "UNAVAILABLE"
+                        }
+                        DiagRow("NIFTY 50 (Index)", "Sub: $niftySub | $niftyFresh")
 
                         val sensexKey = "BSE_INDEX|SENSEX"
                         val sensexSub = activeKeys[sensexKey]?.name ?: "NOT_SUBSCRIBED"
-                        DiagRow("SENSEX (BSE)", "Sub: $sensexSub | Freshness: ${if (wsConnected) "SUBSCRIBED" else "UNAVAILABLE"}")
-
-                        val finKey = "NSE_INDEX|Nifty Fin Service"
-                        val finSub = activeKeys[finKey]?.name ?: "NOT_SUBSCRIBED"
-                        DiagRow("FINNIFTY (NSE)", "Sub: $finSub | Freshness: ${if (wsConnected) "SUBSCRIBED" else "UNAVAILABLE"}")
+                        val sensexFresh = when {
+                            wsConnected && sensexSub != "NOT_SUBSCRIBED" && tickAgeMs <= 60_000L -> "SUBSCRIBED"
+                            else -> state.indices["^BSESN"]?.dataStatus?.labelEn ?: "UNAVAILABLE"
+                        }
+                        DiagRow("SENSEX (BSE)", "Sub: $sensexSub | $sensexFresh")
 
                         val vixKey = "NSE_INDEX|India VIX"
                         val vixSub = activeKeys[vixKey]?.name ?: "NOT_SUBSCRIBED"
-                        DiagRow("INDIA VIX", "Sub: $vixSub | Freshness: ${if (wsConnected) "SUBSCRIBED" else "UNAVAILABLE"}")
+                        val vixFresh = if (wsConnected && vixSub != "NOT_SUBSCRIBED") "SUBSCRIBED" else "UNAVAILABLE"
+                        DiagRow("INDIA VIX", "Sub: $vixSub | $vixFresh")
 
                         val eqCount = state.upstoxRegistrySync.nseEqCount
-                        DiagRow("NSE Equities Registry", "$eqCount symbols loaded • REST Quotes: ${state.upstoxRestQuoteCount} active")
+                        DiagRow("NSE Equities Registry", "$eqCount symbols • REST: ${state.upstoxRestQuoteCount} quotes")
 
-                        DiagRow("Historical Candle Service", "Upstox V3 REST • Status: ACTIVE")
-                        DiagRow("Option-Chain REST Service", "Upstox V2 REST • Status: ACTIVE")
+                        val histStatus = if (state.upstoxTokenConfigured && state.upstoxNifty15mClosedCount > 0) "READY" else if (state.upstoxTokenConfigured) "IDLE / SYNCING" else "TOKEN REQUIRED"
+                        DiagRow("Historical Candle API", "Upstox V3 REST • $histStatus")
+
+                        val optStatus = state.niftyOptionsIntelligence?.dataStatus?.labelEn
+                            ?: state.niftyDerivatives?.dataStatus?.labelEn
+                            ?: "UNAVAILABLE"
+                        DiagRow("Option-Chain REST API", "Upstox V2 REST • $optStatus")
                     }
                 }
             }
@@ -529,20 +565,26 @@ fun LiveDiagnosticsScreen(
 @Composable
 private fun DiagRow(label: String, value: String) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.Top
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(0.42f)
         )
+        Spacer(Modifier.width(8.dp))
         Text(
             text = value,
             style = MaterialTheme.typography.bodySmall,
             fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.End,
+            modifier = Modifier.weight(0.58f)
         )
     }
 }
@@ -557,23 +599,40 @@ private fun IndexLiveRow(name: String, ltp: Double?, pctChange: Double?, source:
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Column {
-            Text(text = name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
-            Text(text = "Source: $source", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = name,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "Source: $source",
+                style = MaterialTheme.typography.labelSmall,
+                color = TelemetryCyan,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
+        Spacer(Modifier.width(8.dp))
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 text = ltp?.let { String.format(Locale.US, "₹%,.2f", it) } ?: "—",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false
             )
             val pct = pctChange ?: 0.0
             Text(
                 text = String.format(Locale.US, "%+.2f%%", pct),
                 style = MaterialTheme.typography.labelSmall,
                 color = if (pct >= 0) BullishEmerald else BearishCrimson,
-                fontWeight = FontWeight.Bold
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
             )
         }
     }

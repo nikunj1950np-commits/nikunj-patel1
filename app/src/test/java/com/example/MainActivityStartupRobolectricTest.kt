@@ -64,7 +64,7 @@ class MainActivityStartupRobolectricTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithTag("nav_terminal").assertIsDisplayed()
-        composeRule.onNodeWithTag("nav_tips").assertIsDisplayed()
+        composeRule.onNodeWithTag("nav_watchlist").assertIsDisplayed()
         assertFalse(composeRule.activity.isFinishing)
     }
 }

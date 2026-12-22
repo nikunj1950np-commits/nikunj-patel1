@@ -781,6 +781,9 @@ object NiftyOptionSignalEngine {
                         else -> "EXIT CE: Confirmed opposite momentum / 15m-3m setup invalidated"
                     }
                     invalidationReasons += exitAlertReason
+                    effectiveAction = NiftySignalAction.EXIT
+                    effectiveTier = NiftySignalTier.NO_TRADE
+                    effectiveEntryStatus = exitAlertReason
                 }
             } else if (previousSignal.action == NiftySignalAction.BUY_PE) {
                 val optLtp = selectedOptionCandidate?.takeIf {
@@ -809,6 +812,9 @@ object NiftyOptionSignalEngine {
                         else -> "EXIT PE: Confirmed opposite momentum / 15m-3m setup invalidated"
                     }
                     invalidationReasons += exitAlertReason
+                    effectiveAction = NiftySignalAction.EXIT
+                    effectiveTier = NiftySignalTier.NO_TRADE
+                    effectiveEntryStatus = exitAlertReason
                 }
             }
         }

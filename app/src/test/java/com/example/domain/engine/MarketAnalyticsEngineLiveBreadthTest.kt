@@ -92,40 +92,58 @@ class MarketAnalyticsEngineLiveBreadthTest {
 
     @Test
     fun `test Nifty 500 exact 80 percent coverage boundary`() {
-        val symbols = NseUniverseRegistry.symbolsForUniverse(MarketUniverse.NIFTY_500)
-        val now = System.currentTimeMillis()
-        // 400 out of 500 = 80%
-        val quotes = symbols.take(400).associateWith { sym ->
-            testStockQuote(sym, updatedMs = now)
-        }
-        val summary = MarketAnalyticsEngine.computeUniverseBreadth(
-            universe = MarketUniverse.NIFTY_500,
-            deduplicatedQuotes = quotes,
-            indexQuotes = emptyMap(),
-            nowEpochMs = now
+        val synthetic500 = (1..500).map { "TESTN500_$it.NS" }
+        NseUniverseRegistry.updateDynamicConstituents(
+            com.example.domain.model.IndexListCategory.NIFTY_500,
+            synthetic500
         )
-        assertEquals(80.0, summary.coveragePct, 0.01)
-        assertTrue(summary.isCompleteCoverage)
-        assertEquals(DataStatus.LIVE, summary.dataStatus)
+        try {
+            val symbols = NseUniverseRegistry.symbolsForUniverse(MarketUniverse.NIFTY_500)
+            val now = System.currentTimeMillis()
+            // 400 out of 500 = 80%
+            val quotes = symbols.take(400).associateWith { sym ->
+                testStockQuote(sym, updatedMs = now)
+            }
+            val summary = MarketAnalyticsEngine.computeUniverseBreadth(
+                universe = MarketUniverse.NIFTY_500,
+                deduplicatedQuotes = quotes,
+                indexQuotes = emptyMap(),
+                nowEpochMs = now
+            )
+            assertEquals(80.0, summary.coveragePct, 0.01)
+            assertTrue(summary.isCompleteCoverage)
+            assertEquals(DataStatus.LIVE, summary.dataStatus)
+        } finally {
+            NseUniverseRegistry.clearDynamicConstituents(com.example.domain.model.IndexListCategory.NIFTY_500)
+        }
     }
 
     @Test
     fun `test Nifty 500 below 80 percent coverage marks unavailable`() {
-        val symbols = NseUniverseRegistry.symbolsForUniverse(MarketUniverse.NIFTY_500)
-        val now = System.currentTimeMillis()
-        // 399 out of 500 = 79.8% < 80%
-        val quotes = symbols.take(399).associateWith { sym ->
-            testStockQuote(sym, updatedMs = now)
-        }
-        val summary = MarketAnalyticsEngine.computeUniverseBreadth(
-            universe = MarketUniverse.NIFTY_500,
-            deduplicatedQuotes = quotes,
-            indexQuotes = emptyMap(),
-            nowEpochMs = now
+        val synthetic500 = (1..500).map { "TESTN500_$it.NS" }
+        NseUniverseRegistry.updateDynamicConstituents(
+            com.example.domain.model.IndexListCategory.NIFTY_500,
+            synthetic500
         )
-        assertTrue(summary.coveragePct < 80.0)
-        assertFalse(summary.isCompleteCoverage)
-        assertEquals(DataStatus.UNAVAILABLE, summary.dataStatus)
+        try {
+            val symbols = NseUniverseRegistry.symbolsForUniverse(MarketUniverse.NIFTY_500)
+            val now = System.currentTimeMillis()
+            // 399 out of 500 = 79.8% < 80%
+            val quotes = symbols.take(399).associateWith { sym ->
+                testStockQuote(sym, updatedMs = now)
+            }
+            val summary = MarketAnalyticsEngine.computeUniverseBreadth(
+                universe = MarketUniverse.NIFTY_500,
+                deduplicatedQuotes = quotes,
+                indexQuotes = emptyMap(),
+                nowEpochMs = now
+            )
+            assertTrue(summary.coveragePct < 80.0)
+            assertFalse(summary.isCompleteCoverage)
+            assertEquals(DataStatus.UNAVAILABLE, summary.dataStatus)
+        } finally {
+            NseUniverseRegistry.clearDynamicConstituents(com.example.domain.model.IndexListCategory.NIFTY_500)
+        }
     }
 
     @Test

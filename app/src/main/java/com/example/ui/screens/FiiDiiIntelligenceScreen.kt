@@ -341,7 +341,7 @@ fun FiiDiiIntelligenceScreen(
                         when (val s = state.fiiDiiInterpretationState) {
                             is AsyncPanelState.Idle -> {
                                 Text(
-                                    text = "Tap Analyze to interpret FII buying/selling stance, DII domestic support, net institutional sentiment, and NIFTY / BANK NIFTY / SENSEX impact.",
+                                    text = "Tap Analyze to interpret FII buying/selling stance, DII domestic support, net institutional sentiment, and NIFTY 50 / SENSEX impact.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

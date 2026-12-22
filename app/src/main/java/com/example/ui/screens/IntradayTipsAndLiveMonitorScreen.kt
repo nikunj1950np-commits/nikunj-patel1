@@ -294,7 +294,7 @@ fun IntradayTipsAndLiveMonitorScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "Scans NIFTY 50, BANK NIFTY, SENSEX, FINNIFTY, MIDCAP NIFTY & NSE F&O stocks on 1m/3m/5m/15m OHLCV candles using EMA 9/21/50/200, VWAP, RSI 14, MACD, ATR, RVOL, S/R, Candle Patterns & Breakout/Retest/Trap detection. Delayed/stale feeds never issue live BUY/SELL.",
+                                text = "Scans NIFTY 50, SENSEX & NSE F&O stocks on 1m/3m/5m/15m OHLCV candles using EMA 9/21/50/200, VWAP, RSI 14, MACD, ATR, RVOL, S/R, Candle Patterns & Breakout/Retest/Trap detection. Delayed/stale feeds never issue live BUY/SELL.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

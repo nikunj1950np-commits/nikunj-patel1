@@ -28,7 +28,7 @@ class MarketIntelligenceEngineTest {
         pctChange: Double,
         volume: Long = 1_500_000L,
         price: Double = 1000.0,
-        status: DataStatus = DataStatus.DELAYED,
+        status: DataStatus = DataStatus.LIVE,
         technicals: StockTechnicals = StockTechnicals(
             vwap = 990.0,
             ema9 = 995.0,
@@ -96,7 +96,7 @@ class MarketIntelligenceEngineTest {
         }.toMap()
 
         val indexQuotes = mapOf(
-            "^NSEI" to IndexQuote("^NSEI", "Nifty 50", "निफ्टी 50", 24500.0, 150.0, 0.62, 24350.0, 24550.0, 24380.0, DataStatus.DELAYED, "Test", System.currentTimeMillis())
+            "^NSEI" to IndexQuote("^NSEI", "Nifty 50", "निफ्टी 50", 24500.0, 150.0, 0.62, 24350.0, 24550.0, 24380.0, DataStatus.LIVE, "Test", System.currentTimeMillis())
         )
 
         MarketUniverse.entries.forEach { universe ->

@@ -418,7 +418,7 @@ class MarketTerminalViewModel(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val root = firestoreError ?: error
-                    Log.w(TAG, "Watchlist stream error", root)
+                    safeLogW("Watchlist stream error", root)
                     emit(AsyncPanelState.Error(root.message ?: "Failed to sync watchlist"))
                 }
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AsyncPanelState.Loading)
@@ -439,7 +439,7 @@ class MarketTerminalViewModel(
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
                     val root = firestoreError ?: error
-                    Log.w(TAG, "Saved reports stream error", root)
+                    safeLogW("Saved reports stream error", root)
                     emit(AsyncPanelState.Error(root.message ?: "Failed to load saved reports"))
                 }
                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), AsyncPanelState.Loading)
@@ -737,12 +737,12 @@ class MarketTerminalViewModel(
                                             )
                                         }
                                     } else if (res.apiStatus != com.example.data.remote.upstox.UpstoxHistoricalApiStatus.SUCCESS) {
-                                        Log.w(TAG, "Core index warm-up status=${res.apiStatus} for $instKey $tf: ${res.errorMessage ?: "no data"}")
+                                        safeLogW("Core index warm-up status=${res.apiStatus} for $instKey $tf: ${res.errorMessage ?: "no data"}")
                                     }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
-                                    Log.w(TAG, "Core index warm-up failed for $instKey $tf: ${e.message}")
+                                    safeLogW("Core index warm-up failed for $instKey $tf: ${e.message}")
                                 }
                             }
                             coreWarmupInFlightJobs[pairKey] = job
@@ -1622,7 +1622,7 @@ class MarketTerminalViewModel(
                     }
                 }
             }.onFailure { e ->
-                Log.w(TAG, "Controlled Upstox master startup sync skipped: ${e.message}")
+                safeLogW("Controlled Upstox master startup sync skipped: ${e.message}")
             }
         }
     }
@@ -1822,7 +1822,7 @@ class MarketTerminalViewModel(
                 evaluateNiftyOptionSignal(context)
                 refreshUpstoxOptionsIntelligenceInternal(forceRefresh = true)
             } catch (e: Exception) {
-                Log.w(TAG, "Manual Nifty option signal refresh failed: ${e.message}")
+                safeLogW("Manual Nifty option signal refresh failed: ${e.message}")
             }
         }
     }
@@ -1994,7 +1994,7 @@ class MarketTerminalViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Phase 6.0 option chain refresh failed: ${e.message}")
+            safeLogW("Phase 6.0 option chain refresh failed: ${e.message}")
             _uiState.update {
                 it.copy(
                     isRefreshingOptionsIntelligence = false,
@@ -2364,7 +2364,7 @@ class MarketTerminalViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Cached breadth hydration skipped: ${e.message}")
+                safeLogW("Cached breadth hydration skipped: ${e.message}")
             }
         }
     }
@@ -2379,7 +2379,7 @@ class MarketTerminalViewModel(
                         .filterIsInstance<FirebaseFirestoreException>()
                         .firstOrNull()
                     if (firestoreError == null && error is CancellationException) throw error
-                    Log.w(TAG, "Preferences observation warning", firestoreError ?: error)
+                    safeLogW("Preferences observation warning", firestoreError ?: error)
                 }
                 .collect { prefs ->
                     if (prefs != null) {
@@ -2660,7 +2660,7 @@ class MarketTerminalViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Active trade fast poll failed: ${e.message}")
+                safeLogW("Active trade fast poll failed: ${e.message}")
                 _uiState.update {
                     it.copy(
                         isRefreshingActiveTrades = false,
@@ -2775,7 +2775,7 @@ class MarketTerminalViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Core breadth auto-retry failed: ${e.message}")
+                safeLogW("Core breadth auto-retry failed: ${e.message}")
                 _uiState.update {
                     it.copy(
                         isRefreshingMarket = false,
@@ -2986,7 +2986,7 @@ class MarketTerminalViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Market refresh failed", e)
+                safeLogE("Market refresh failed", e)
                 val msg = e.localizedMessage ?: ""
                 val isRateLimit = msg.contains("429") || msg.contains("403") || msg.contains("Rate limit")
                 _uiState.update {
@@ -3061,7 +3061,7 @@ class MarketTerminalViewModel(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Log.w(TAG, "Upstox D1 historical fetch failed for $appSym ($instrumentKey): ${e.message}")
+                        safeLogW("Upstox D1 historical fetch failed for $appSym ($instrumentKey): ${e.message}")
                         null
                     }
                 }
@@ -3337,7 +3337,7 @@ class MarketTerminalViewModel(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Upstox option chain pre-sync skipped: ${e.message}")
+            safeLogW("Upstox option chain pre-sync skipped: ${e.message}")
             null
         }
         val stateBeforeBundle = _uiState.value
@@ -3701,7 +3701,7 @@ class MarketTerminalViewModel(
                 try {
                     evaluateNiftyOptionSignal(context)
                 } catch (e: Exception) {
-                    Log.w(TAG, "Nifty option signal evaluation skipped: ${e.message}")
+                    safeLogW("Nifty option signal evaluation skipped: ${e.message}")
                 }
     }
 
@@ -3839,7 +3839,7 @@ class MarketTerminalViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "News refresh failed", e)
+                safeLogE("News refresh failed", e)
                 _uiState.update {
                     it.copy(
                         isRefreshingNews = false,
@@ -4047,7 +4047,7 @@ class MarketTerminalViewModel(
                 try {
                     historyDao.insertDailyReportHistory(report.toHistoryEntity())
                 } catch (e: Exception) {
-                    Log.w(TAG, "Failed to persist local report history", e)
+                    safeLogW("Failed to persist local report history", e)
                 }
                 _uiState.update { it.copy(dailyReportState = AsyncPanelState.Success(report)) }
             }.onFailure { err ->
@@ -4570,7 +4570,7 @@ class MarketTerminalViewModel(
                 throw e
             } catch (e: Exception) {
                 if (isCurrentChartJob() && (!isIndianSymbol || chartSessionGen == coreWarmupSessionGeneration.get())) {
-                    Log.e(TAG, "Stock deep analysis failed for $symbol", e)
+                    safeLogE("Stock deep analysis failed for $symbol", e)
                     _uiState.update {
                         it.copy(stockAnalysisState = AsyncPanelState.Error(e.localizedMessage ?: "Failed to analyze $symbol."))
                     }
@@ -4797,7 +4797,7 @@ class MarketTerminalViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Tips multi-timeframe chart refresh failed: ${e.message}")
+                safeLogW("Tips multi-timeframe chart refresh failed: ${e.message}")
                 _uiState.update { it.copy(isLoadingTipsCharts = false) }
             } finally {
                 tipsChartsMutex.unlock()
@@ -4940,7 +4940,7 @@ class MarketTerminalViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(TAG, "Phase 5.9 intraday opportunity scan failed: ${e.message}")
+                safeLogW("Phase 5.9 intraday opportunity scan failed: ${e.message}")
             } finally {
                 _uiState.update { it.copy(isScanningIntradayOpportunities = false) }
                 opportunityScanMutex.unlock()
@@ -6976,5 +6976,21 @@ class MarketTerminalViewModel(
             connState = upstoxClient.connectionState.value,
             nowMs = System.currentTimeMillis()
         )
+    }
+
+    private fun safeLogW(message: String, tr: Throwable? = null) {
+        try {
+            if (tr != null) Log.w(TAG, message, tr) else Log.w(TAG, message)
+        } catch (_: RuntimeException) {
+            // Ignored in JVM unit tests where android.util.Log is not mocked
+        }
+    }
+
+    private fun safeLogE(message: String, tr: Throwable? = null) {
+        try {
+            if (tr != null) Log.e(TAG, message, tr) else Log.e(TAG, message)
+        } catch (_: RuntimeException) {
+            // Ignored in JVM unit tests where android.util.Log is not mocked
+        }
     }
 }

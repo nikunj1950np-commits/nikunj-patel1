@@ -997,7 +997,7 @@ fun WatchlistAndSettingsScreen(
                                 )
                             }
                             Text(
-                                text = "Data Source: UPSTOX V3 • Hardware-backed Android KeyStore AES-256-GCM storage. Zero tokens compiled into APK or logs. Read-only V3 WebSocket ticks (NIFTY 50, BANK NIFTY & SENSEX).",
+                                text = "Data Source: UPSTOX V3 • Hardware-backed Android KeyStore AES-256-GCM storage. Zero tokens compiled into APK or logs. Read-only V3 WebSocket ticks (NIFTY 50 & SENSEX).",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1155,13 +1155,19 @@ fun WatchlistAndSettingsScreen(
                                             text = "Upstox NSE/BSE Instrument Master",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = TelemetryCyan,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
+                                        Spacer(Modifier.width(8.dp))
                                         Text(
                                             text = if (reg.totalCount > 0) "${reg.totalCount} Instruments" else "Not Synced",
-                                            style = MaterialTheme.typography.labelSmall,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
                                             color = if (reg.totalCount > 0) BullishEmerald else SaffronAmber,
                                             fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
                                             modifier = Modifier.testTag("upstox_registry_total_badge")
                                         )
                                     }

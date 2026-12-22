@@ -379,8 +379,8 @@ class Phase1To3ComprehensiveRobolectricTest {
             ceGreeks = gCall,
             peGreeks = gPut
         )
-        val finChain = DerivativesChainSnapshot(
-            indexName = "FINNIFTY",
+        val sensexChain = DerivativesChainSnapshot(
+            indexName = "SENSEX",
             futuresOi = null,
             futuresOiChangePct = null,
             pcr = 1.16,
@@ -390,9 +390,9 @@ class Phase1To3ComprehensiveRobolectricTest {
             callWritingChange = 10_000L,
             putWritingChange = 25_000L,
             dataStatus = DataStatus.LIVE,
-            source = "NSE India Official Option Chain",
+            source = "BSE India Official Option Chain",
             lastUpdatedEpochMs = 1_764_220_000_000L,
-            statusNote = "NSE FINNIFTY live chain test",
+            statusNote = "BSE SENSEX live chain test",
             strikeRows = listOf(strikeRow)
         )
 
@@ -401,7 +401,7 @@ class Phase1To3ComprehensiveRobolectricTest {
                 TradeConfirmationAndOptionsScreen(
                     state = TerminalUiState(
                         language = AppLanguage.EN,
-                        finniftyDerivatives = finChain
+                        sensexDerivatives = sensexChain
                     ),
                     initialTab = 1,
                     onBack = {},
@@ -412,20 +412,18 @@ class Phase1To3ComprehensiveRobolectricTest {
         }
         composeTestRule.waitForIdle()
 
-        // All 4 index chain tabs must exist including FINNIFTY (scroll right for SENSEX on compact viewport)
+        // Both NIFTY 50 and SENSEX option chain tabs must exist
         composeTestRule.onNodeWithTag("chain_tab_0").assertIsDisplayed()
         composeTestRule.onNodeWithTag("chain_tab_1").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("chain_tab_2").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("chain_tab_3").performScrollTo().assertIsDisplayed()
 
-        // Clicking FINNIFTY renders PCR & Black-Scholes Rho
-        composeTestRule.onNodeWithTag("chain_tab_2").performScrollTo().performClick()
+        // Clicking SENSEX renders option chain & Black-Scholes Greeks
+        composeTestRule.onNodeWithTag("chain_tab_1").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("FINNIFTY Option Chain", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("SENSEX Option Chain", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("trade_confirm_options_lazy_column")
             .performScrollToNode(hasText("CE Calc Δ", substring = true))
         composeTestRule.onNodeWithText("CE Calc Δ", substring = true).assertIsDisplayed()
-        assertTrue(composeTestRule.onAllNodesWithText("ρ", substring = true).fetchSemanticsNodes().size >= 2)
+        assertTrue(composeTestRule.onAllNodesWithText("ρ", substring = true).fetchSemanticsNodes().size >= 1)
     }
 
     @Test
