@@ -380,6 +380,27 @@ interface UpstoxInstrumentDao {
     @Query(
         """
         SELECT * FROM upstox_instruments
+        WHERE segment = 'NSE_FO'
+          AND UPPER(instrumentType) IN ('FUTIDX', 'FUT')
+          AND expiry IS NOT NULL
+          AND expiry >= :minExpiryEpochMs
+          AND (
+              (UPPER(tradingSymbol) LIKE 'NIFTY%'
+               AND UPPER(tradingSymbol) NOT LIKE 'NIFTYNXT%'
+               AND UPPER(tradingSymbol) NOT LIKE 'NIFTYMID%'
+               AND UPPER(tradingSymbol) NOT LIKE 'NIFTYFIN%'
+               AND UPPER(tradingSymbol) NOT LIKE 'NIFTYBANK%')
+              OR UPPER(name) = 'NIFTY'
+          )
+        ORDER BY expiry ASC
+        LIMIT 5
+        """
+    )
+    suspend fun findNiftyIndexFutures(minExpiryEpochMs: Long): List<UpstoxInstrumentEntity>
+
+    @Query(
+        """
+        SELECT * FROM upstox_instruments
         WHERE UPPER(tradingSymbol) LIKE UPPER(:containsPattern)
            OR UPPER(name) LIKE UPPER(:containsPattern)
            OR UPPER(instrumentKey) LIKE UPPER(:containsPattern)

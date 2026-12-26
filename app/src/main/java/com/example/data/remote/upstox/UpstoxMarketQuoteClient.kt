@@ -305,11 +305,17 @@ class UpstoxMarketQuoteClient(
                         )
                     }
                 }
-                401, 403 -> {
+                401 -> {
                     // Immediate stop on invalid/expired token — never retry or expose token.
                     return SingleBatchOutcome(
                         authFailed = true,
-                        errorMessage = "Upstox REST authentication failed (HTTP ${response.code}). Verify Analytics Token."
+                        errorMessage = "HTTP 401: Upstox Analytics Token expired or invalid — re-authenticate in Account & Security."
+                    )
+                }
+                403 -> {
+                    return SingleBatchOutcome(
+                        authFailed = true,
+                        errorMessage = "HTTP 403: Upstox scope missing or access forbidden for Market Quote."
                     )
                 }
                 429 -> {

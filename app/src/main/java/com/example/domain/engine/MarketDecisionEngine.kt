@@ -458,9 +458,18 @@ object MarketDecisionEngine {
             futOi == null -> Triple(
                 FactorImpact.NEUTRAL,
                 0.0,
-                niftyDerivValidation?.failureReasonEn?.let { "$it — requires LIVE Upstox F&O feed (≤15m)." }
-                    ?: niftyDerivatives?.statusNote
-                    ?: "Requires Upstox F&O / Broker WebSocket feed."
+                when {
+                    niftyDerivatives?.dataStatus == DataStatus.REST_SNAPSHOT && niftyDerivatives.futuresOi == null ->
+                        "NIFTY 50 Futures OI feed not wired (Upstox Option Chain returns options only). ${niftyDerivatives.statusNote}"
+                    niftyDerivatives?.dataStatus == DataStatus.REST_SNAPSHOT ->
+                        "REST_SNAPSHOT withheld from live scoring (requires LIVE WS feed ≤15m). ${niftyDerivatives.statusNote}"
+                    niftyDerivatives != null && niftyDerivatives.futuresOi == null && niftyDerivatives.pcr != null ->
+                        "NIFTY 50 Futures OI feed not wired (options chain present without futures OI)."
+                    else ->
+                        niftyDerivValidation?.failureReasonEn?.let { "$it — requires LIVE Upstox F&O feed (≤15m)." }
+                            ?: niftyDerivatives?.statusNote
+                            ?: "Requires Upstox F&O / Broker WebSocket feed."
+                }
             )
             futOiChg != null && niftyChg != null && niftyChg > 0.15 && futOiChg > 1.0 ->
                 Triple(FactorImpact.POSITIVE, 0.65, "Long Buildup (Price UP + OI UP)")
@@ -472,11 +481,20 @@ object MarketDecisionEngine {
                 Triple(FactorImpact.NEGATIVE, -0.30, "Long Unwinding (Price DOWN + OI DOWN)")
             else -> Triple(FactorImpact.NEUTRAL, 0.0, futSourceDeriv?.statusNote ?: "Neutral Futures OI positioning.")
         }
+        val restOrEodDeriv = niftyDerivatives?.takeIf {
+            it.dataStatus == DataStatus.REST_SNAPSHOT || it.dataStatus == DataStatus.EOD
+        }
+        val futDisplayValue = when {
+            futOi != null -> "OI $futOi (${fmtSignedPct(futOiChg)})"
+            restOrEodDeriv?.futuresOi != null ->
+                "OI ${restOrEodDeriv.futuresOi} (${fmtSignedPct(restOrEodDeriv.futuresOiChangePct)}) (${restOrEodDeriv.dataStatus.name})"
+            else -> "DATA NOT AVAILABLE"
+        }
         list += MarketFactorItem(
             number = 6, id = "FUTURES_OI",
             titleEn = "NIFTY 50 Futures OI", titleHi = "निफ्टी 50 फ्यूचर्स OI",
             groupId = "DERIVATIVES",
-            currentValue = futOi?.let { "OI $it (${fmtSignedPct(futOiChg)})" } ?: "DATA NOT AVAILABLE",
+            currentValue = futDisplayValue,
             previousValue = "—",
             direction = directionFromPct(futOiChg),
             dataSource = futSourceDeriv?.source ?: niftyDerivatives?.source ?: "Upstox V2 Derivatives",
@@ -499,11 +517,17 @@ object MarketDecisionEngine {
                 else -> 0.0
             }
         } ?: 0.0
+        val pcrDisplayValue = when {
+            pcr != null -> "PCR ${fmt2(pcr)} | Max Pain ${maxPain?.let { fmt0(it) } ?: "—"}"
+            restOrEodDeriv?.pcr != null ->
+                "PCR ${fmt2(restOrEodDeriv.pcr)} | Max Pain ${restOrEodDeriv.maxPainStrike?.let { fmt0(it) } ?: "—"} (${restOrEodDeriv.dataStatus.name})"
+            else -> "DATA NOT AVAILABLE"
+        }
         list += MarketFactorItem(
             number = 7, id = "OPTION_CHAIN_PCR",
             titleEn = "Option Chain, PCR & Max Pain", titleHi = "ऑप्शन चेन, PCR और मैक्स पेन",
             groupId = "DERIVATIVES",
-            currentValue = if (pcr != null) "PCR ${fmt2(pcr)} | Max Pain ${maxPain?.let { fmt0(it) } ?: "—"}" else "DATA NOT AVAILABLE",
+            currentValue = pcrDisplayValue,
             previousValue = "—",
             direction = when {
                 pcr == null -> MovementDirection.UNKNOWN
@@ -525,9 +549,14 @@ object MarketDecisionEngine {
             detailNote = if (pcr != null) {
                 activeNiftyDeriv.statusNote
             } else {
-                niftyDerivValidation?.failureReasonEn?.let { "$it — requires fresh LIVE option chain (≤15m)." }
-                    ?: niftyDerivatives?.statusNote
-                    ?: "Upstox Option Chain unavailable or token required."
+                when {
+                    niftyDerivatives?.dataStatus == DataStatus.REST_SNAPSHOT ->
+                        "REST_SNAPSHOT withheld from live scoring (requires LIVE WS feed ≤15m). ${niftyDerivatives.statusNote}"
+                    else ->
+                        niftyDerivValidation?.failureReasonEn?.let { "$it — requires fresh LIVE option chain (≤15m)." }
+                            ?: niftyDerivatives?.statusNote
+                            ?: "Upstox Option Chain unavailable or token required."
+                }
             }
         )
 
@@ -540,11 +569,17 @@ object MarketDecisionEngine {
             val denom = (abs(putWrite) + abs(callWrite)).coerceAtLeast(1L).toDouble()
             (diff / denom).coerceIn(-1.0, 1.0)
         } else 0.0
+        val writingDisplayValue = when {
+            writingAvail -> "CE Δ$callWrite | PE Δ$putWrite"
+            restOrEodDeriv?.callWritingChange != null && restOrEodDeriv.putWritingChange != null ->
+                "CE Δ${restOrEodDeriv.callWritingChange} | PE Δ${restOrEodDeriv.putWritingChange} (${restOrEodDeriv.dataStatus.name})"
+            else -> "DATA NOT AVAILABLE"
+        }
         list += MarketFactorItem(
             number = 8, id = "CALL_PUT_WRITING",
             titleEn = "Call Writing vs Put Writing", titleHi = "कॉल राइटिंग बनाम पुट राइटिंग",
             groupId = "DERIVATIVES",
-            currentValue = if (writingAvail) "CE Δ$callWrite | PE Δ$putWrite" else "DATA NOT AVAILABLE",
+            currentValue = writingDisplayValue,
             previousValue = if (writingAvail) {
                 activeNiftyDeriv?.highestCallOiStrike?.let { "Res ${fmt0(it)} / Sup ${fmt0(activeNiftyDeriv.highestPutOiStrike ?: 0.0)}" } ?: "—"
             } else "—",
@@ -568,9 +603,14 @@ object MarketDecisionEngine {
             detailNote = if (writingAvail) {
                 "Stronger Put writing signals floor support; Call writing caps upside."
             } else {
-                niftyDerivValidation?.failureReasonEn?.let { "$it — requires fresh LIVE option chain (≤15m)." }
-                    ?: niftyDerivatives?.statusNote
-                    ?: "Requires fresh Upstox Option Chain feed."
+                when {
+                    niftyDerivatives?.dataStatus == DataStatus.REST_SNAPSHOT ->
+                        "REST_SNAPSHOT withheld from live scoring (requires LIVE WS feed ≤15m). ${niftyDerivatives.statusNote}"
+                    else ->
+                        niftyDerivValidation?.failureReasonEn?.let { "$it — requires fresh LIVE option chain (≤15m)." }
+                            ?: niftyDerivatives?.statusNote
+                            ?: "Requires fresh Upstox Option Chain feed."
+                }
             }
         )
 
@@ -584,11 +624,17 @@ object MarketDecisionEngine {
         val breadthScore = if (breadthAvail) {
             ((b50!!.advancingPct - b50.decliningPct) / 60.0).coerceIn(-1.0, 1.0)
         } else 0.0
+        val breadthDisplayValue = when {
+            breadthAvail -> "N50 ${b50!!.advancing}↑/${b50.declining}↓ | S30 ${bS?.advancing ?: 0}↑/${bS?.declining ?: 0}↓"
+            b50 != null && b50.trackedCount > 0 ->
+                "Coverage ${b50.trackedCount}/${b50.officialCount} (${fmt1(b50.coveragePct)}%)"
+            else -> "DATA NOT AVAILABLE"
+        }
         list += MarketFactorItem(
             number = 9, id = "MARKET_BREADTH",
             titleEn = "NIFTY 50, SENSEX & NIFTY 500 Breadth", titleHi = "निफ्टी 50, सेंसेक्स और 500 ब्रेड्थ",
             groupId = "MARKET_BREADTH",
-            currentValue = if (breadthAvail) "N50 ${b50!!.advancing}↑/${b50.declining}↓ | S30 ${bS?.advancing ?: 0}↑/${bS?.declining ?: 0}↓" else "DATA NOT AVAILABLE",
+            currentValue = breadthDisplayValue,
             previousValue = b500?.takeIf { it.trackedCount > 0 }?.let { "N500 A/D ${fmt2(it.adRatio)} (${fmt1(it.advancingPct)}% UP)" } ?: "—",
             direction = when {
                 !breadthAvail -> MovementDirection.UNKNOWN
@@ -867,15 +913,18 @@ object MarketDecisionEngine {
         }
 
         // 14. EMA 9, EMA 21, RSI 14, MACD & VWAP (on NIFTY 50)
-        val techAvail = niftyTech.isComplete
-        val techScore = computeTechScore(niftyQuote?.price, niftyTech)
-        val hasNiftyVolume = niftyBars.any { it.volume > 0L }
-        val niftyVwap = if (hasNiftyVolume) TechnicalIndicatorEngine.calculateVwap(niftyBars.takeLast(10)) else null
-        val (techStatus, techUpdatedMs, techSource) = if (techAvail) {
+        val techComplete = niftyTech.isComplete
+        val (techStatus, techUpdatedMs, techSource) = if (techComplete) {
             resolveIndexBarBackedStatusAndTs()
         } else {
             Triple(DataStatus.UNAVAILABLE, 0L, "Upstox V3 D1 Candles Unavailable")
         }
+        val techAvail = techComplete &&
+            techStatus != DataStatus.UNAVAILABLE &&
+            techStatus != DataStatus.STALE
+        val techScore = if (techAvail) computeTechScore(niftyQuote?.price, niftyTech) else 0.0
+        val hasNiftyVolume = niftyBars.any { it.volume > 0L }
+        val niftyVwap = if (techAvail && hasNiftyVolume) TechnicalIndicatorEngine.calculateVwap(niftyBars.takeLast(10)) else null
         list += MarketFactorItem(
             number = 14, id = "INDEX_TECHNICALS",
             titleEn = if (niftyVwap != null) "EMA 9/21, RSI 14, MACD & VWAP" else "EMA 9/21, RSI 14 & MACD (no vol VWAP)",
@@ -919,7 +968,15 @@ object MarketDecisionEngine {
         )
 
         // 15. Volume Breakout, Price Action, Support & Resistance
-        val paAvail = quoteValid && niftyLevels.first.isNotEmpty() && niftyLevels.second.isNotEmpty()
+        val paBaseValid = quoteValid && niftyLevels.first.isNotEmpty() && niftyLevels.second.isNotEmpty()
+        val (paStatus, paUpdatedMs, paSource) = if (paBaseValid) {
+            resolveIndexBarBackedStatusAndTs()
+        } else {
+            Triple(DataStatus.UNAVAILABLE, 0L, "Upstox V3 D1 Candles Unavailable")
+        }
+        val paAvail = paBaseValid &&
+            paStatus != DataStatus.UNAVAILABLE &&
+            paStatus != DataStatus.STALE
         val paAnalysis = if (paAvail) {
             TechnicalIndicatorEngine.analyzePriceActionPatterns(
                 bars = niftyBars,
@@ -943,11 +1000,6 @@ object MarketDecisionEngine {
             }
             (baseRangeScore + patternBonus).coerceIn(-1.0, 1.0)
         } else 0.0
-        val (paStatus, paUpdatedMs, paSource) = if (paAvail) {
-            resolveIndexBarBackedStatusAndTs()
-        } else {
-            Triple(DataStatus.UNAVAILABLE, 0L, "Upstox V3 D1 Candles Unavailable")
-        }
         list += MarketFactorItem(
             number = 15, id = "PRICE_ACTION_SR",
             titleEn = if (hasNiftyVolume) "Volume, Price Action, Support & Resistance" else "Price Action, Support & Resistance (no vol)",

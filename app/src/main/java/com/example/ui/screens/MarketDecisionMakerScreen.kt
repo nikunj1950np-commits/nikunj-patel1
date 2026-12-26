@@ -189,7 +189,7 @@ fun MarketDecisionMakerScreen(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (decision == null) {
@@ -329,28 +329,24 @@ private fun ProbabilityDashboardCard(decision: MarketDecisionSnapshot, isHindi: 
                 border = BorderStroke(1.dp, directionColor.copy(alpha = 0.45f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = directionLabel,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = directionColor,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = decision.intradayMarketDirection,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = directionLabel,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = directionColor,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = decision.intradayMarketDirection,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2
+                    )
                     Surface(
                         color = if (hasValidData) BullishEmeraldBg else SaffronAmberBg,
                         shape = RoundedCornerShape(8.dp),
@@ -361,6 +357,8 @@ private fun ProbabilityDashboardCard(decision: MarketDecisionSnapshot, isHindi: 
                             style = MaterialTheme.typography.labelSmall,
                             color = if (hasValidData) BullishEmerald else SaffronAmber,
                             fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
@@ -384,7 +382,7 @@ private fun ProbabilityDashboardCard(decision: MarketDecisionSnapshot, isHindi: 
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Box(modifier = Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(if (missingCount > 0) SaffronAmber else NeutralSlate))
                     Text(
-                        text = "$missingCount Missing or EOD",
+                        text = "$missingCount Withheld / Unavail",
                         style = MaterialTheme.typography.labelSmall,
                         color = if (missingCount > 0) SaffronAmber else MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -497,23 +495,27 @@ private fun OutlookAndLevelsCard(decision: MarketDecisionSnapshot, isHindi: Bool
             HorizontalDivider(color = HairlineBorder)
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("Strongest 3 Sectors", style = MaterialTheme.typography.labelSmall, color = BullishEmerald, fontWeight = FontWeight.Bold)
                     decision.strongestThreeSectors.forEach { s ->
                         Text(
                             text = "• ${s.sector.shortName} (${formatSignedPct(s.pctChange)})",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("Weakest 3 Sectors", style = MaterialTheme.typography.labelSmall, color = BearishCrimson, fontWeight = FontWeight.Bold)
                     decision.weakestThreeSectors.forEach { s ->
                         Text(
                             text = "• ${s.sector.shortName} (${formatSignedPct(s.pctChange)})",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -726,7 +728,7 @@ private fun MarketFactorRowCard(factor: MarketFactorItem, isHindi: Boolean) {
             // Header Row: Factor Number, Title & Status Badge
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
@@ -739,7 +741,9 @@ private fun MarketFactorRowCard(factor: MarketFactorItem, isHindi: Boolean) {
                             text = " #${factor.number} ",
                             style = MaterialTheme.typography.labelSmall,
                             color = TelemetryCyan,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     Spacer(Modifier.width(8.dp))
@@ -800,16 +804,14 @@ private fun MarketFactorRowCard(factor: MarketFactorItem, isHindi: Boolean) {
                 }
             }
 
-            // Freshness & Availability Telemetry Strip
-            Row(
+            // Freshness & Availability Telemetry Strip (two-line layout prevents clipping on 320-360dp widths)
+            Column(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    modifier = Modifier.weight(1f, fill = false)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Box(
                         modifier = Modifier
@@ -818,14 +820,17 @@ private fun MarketFactorRowCard(factor: MarketFactorItem, isHindi: Boolean) {
                             .background(if (factor.isAvailable) BullishEmerald else SaffronAmber)
                     )
                     Text(
-                        text = if (factor.isAvailable) "Active Evidence" else "Withheld / ${factor.dataStatus.labelEn}",
+                        text = if (factor.isAvailable) {
+                            "Active / ${factor.dataStatus.labelEn}"
+                        } else {
+                            "Withheld / ${factor.dataStatus.labelEn}"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (factor.isAvailable) BullishEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
                     )
                 }
-                Spacer(Modifier.weight(1f))
                 Text(
                     text = if (factor.lastUpdatedEpochMs > 0L) {
                         val formatted = formatIstTimestamp(factor.lastUpdatedEpochMs)

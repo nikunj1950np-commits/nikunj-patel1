@@ -106,20 +106,32 @@ class OfficialNewsRssService(
         )
     )
 
+    private data class SingleFeedOutcome(
+        val items: List<OfficialNewsItem>,
+        val error: String? = null
+    )
+
     suspend fun fetchAllOfficialNews(): NewsFeedResult = withContext(Dispatchers.IO) {
         val perFeed = coroutineScope {
             feedSpecs.map { spec ->
                 async { fetchSingleFeed(spec) }
             }.awaitAll()
         }
-        val activeSources = perFeed.count { it.isNotEmpty() }
-        val merged = perFeed.flatten()
+        val activeSources = perFeed.count { it.items.isNotEmpty() }
+        val errors = perFeed.mapNotNull { it.error }
+        val merged = perFeed.flatMap { it.items }
             .distinctBy { it.title.lowercase().take(70) }
             .sortedByDescending { it.publishedEpochMs }
 
-        val err = if (merged.isEmpty()) {
-            "Could not reach live official RSS feeds. Check network connectivity and refresh."
-        } else null
+        val err = when {
+            merged.isEmpty() && errors.isNotEmpty() ->
+                "Official RSS feeds unavailable: ${errors.take(4).joinToString("; ")}"
+            merged.isEmpty() ->
+                "Could not reach live official RSS feeds. Check network connectivity and refresh."
+            errors.isNotEmpty() ->
+                "${errors.size}/${feedSpecs.size} feeds reported errors: ${errors.take(3).joinToString("; ")}"
+            else -> null
+        }
 
         NewsFeedResult(
             items = merged,
@@ -129,7 +141,7 @@ class OfficialNewsRssService(
         )
     }
 
-    private fun fetchSingleFeed(spec: FeedSpec): List<OfficialNewsItem> {
+    private fun fetchSingleFeed(spec: FeedSpec): SingleFeedOutcome {
         return try {
             val req = Request.Builder()
                 .url(spec.url)
@@ -138,13 +150,28 @@ class OfficialNewsRssService(
                 .build()
 
             httpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return emptyList()
-                val xml = resp.body?.string() ?: return emptyList()
-                parseRssOrAtom(xml, spec)
+                if (!resp.isSuccessful) {
+                    return SingleFeedOutcome(emptyList(), "${spec.name}: HTTP ${resp.code}")
+                }
+                val xml = resp.body?.string()
+                    ?: return SingleFeedOutcome(emptyList(), "${spec.name}: empty body")
+                val parsed = parseRssOrAtom(xml, spec)
+                SingleFeedOutcome(
+                    items = parsed,
+                    error = if (parsed.isEmpty()) "${spec.name}: 0 valid items" else null
+                )
             }
         } catch (e: Exception) {
-            Log.w(TAG, "RSS feed failed for ${spec.name}: ${e.message}")
-            emptyList()
+            safeLogW("RSS feed failed for ${spec.name}: ${e.message}")
+            SingleFeedOutcome(emptyList(), "${spec.name}: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun safeLogW(msg: String) {
+        try {
+            Log.w(TAG, msg)
+        } catch (_: Throwable) {
+            // Pure JVM unit test safety
         }
     }
 

@@ -282,12 +282,22 @@ class UpstoxInstrumentMasterManager(
             seg != UpstoxInstrumentMasterParser.SEGMENT_BSE_FO
         ) return false
         val type = entity.instrumentType.uppercase(Locale.US)
-        if (type != "CE" && type != "PE") return true
         val sym = entity.tradingSymbol.uppercase(Locale.US)
         val nm = entity.name.uppercase(Locale.US)
-        val isAllowedNifty = (sym.startsWith("NIFTY") && !sym.startsWith("NIFTYNXT")) || nm == "NIFTY"
+        val isAllowedNifty = (sym.startsWith("NIFTY") &&
+            !sym.startsWith("NIFTYNXT") &&
+            !sym.startsWith("NIFTYMID") &&
+            !sym.startsWith("NIFTYFIN") &&
+            !sym.startsWith("NIFTYBANK")) || nm == "NIFTY"
         val isAllowedSensex = sym.startsWith("SENSEX") || nm == "SENSEX"
-        return !(isAllowedNifty || isAllowedSensex)
+        // Allow NIFTY 50 & SENSEX CE/PE options plus NIFTY 50 current-month FUTIDX/FUT for Factor #6 OI only.
+        if (type == "CE" || type == "PE") {
+            return !(isAllowedNifty || isAllowedSensex)
+        }
+        if ((type == "FUTIDX" || type == "FUT") && seg == UpstoxInstrumentMasterParser.SEGMENT_NSE_FO) {
+            return !isAllowedNifty
+        }
+        return true
     }
 
     private suspend fun fetchAndParseMaster(
@@ -439,6 +449,28 @@ class UpstoxInstrumentMasterManager(
     suspend fun getNseEquityKeyMap(limit: Int = 2000): Map<String, UpstoxInstrumentEntity> =
         withContext(Dispatchers.IO) {
             dao.getNseEquities(limit).associateBy { "${it.tradingSymbol.uppercase(Locale.US)}.NS" }
+        }
+
+    /**
+     * Dynamically resolves the nearest unexpired NSE_FO NIFTY 50 futures contract
+     * using IST 15:30 market-close rollover. Never hardcodes an expiry date or key.
+     */
+    suspend fun resolveNearestNiftyFutures(nowMs: Long = clock()): UpstoxInstrumentEntity? =
+        withContext(Dispatchers.IO) {
+            val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("Asia/Kolkata")).apply {
+                timeInMillis = nowMs
+            }
+            val minuteOfDay = cal.get(java.util.Calendar.HOUR_OF_DAY) * 60 + cal.get(java.util.Calendar.MINUTE)
+            val afterClose = minuteOfDay >= (15 * 60 + 30)
+            cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
+            cal.set(java.util.Calendar.MINUTE, 0)
+            cal.set(java.util.Calendar.SECOND, 0)
+            cal.set(java.util.Calendar.MILLISECOND, 0)
+            if (afterClose) {
+                cal.add(java.util.Calendar.DAY_OF_MONTH, 1)
+            }
+            val minExpiryEpochMs = cal.timeInMillis
+            dao.findNiftyIndexFutures(minExpiryEpochMs).firstOrNull()
         }
 
     companion object {

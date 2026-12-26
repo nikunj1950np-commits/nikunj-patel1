@@ -15,12 +15,16 @@ import org.junit.Test
 
 class MarketAnalyticsEngineLiveBreadthTest {
 
+    private val openMarketIstMs: Long = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US).apply {
+        timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+    }.parse("2026-12-24 10:15")!!.time
+
     private fun testStockQuote(
         symbol: String,
         price: Double = 100.0,
         changePct: Double = 1.0,
         status: DataStatus = DataStatus.LIVE,
-        updatedMs: Long = System.currentTimeMillis()
+        updatedMs: Long = openMarketIstMs
     ): StockQuote {
         val prev = price * 0.99
         return StockQuote(
@@ -55,7 +59,7 @@ class MarketAnalyticsEngineLiveBreadthTest {
     @Test
     fun `test Nifty 50 exact 90 percent coverage boundary`() {
         val symbols = NseUniverseRegistry.symbolsForUniverse(MarketUniverse.NIFTY_50)
-        val now = System.currentTimeMillis()
+        val now = openMarketIstMs
         // 45 out of 50 = 90%
         val quotes = symbols.take(45).associateWith { sym ->
             testStockQuote(sym, updatedMs = now)
@@ -99,7 +103,7 @@ class MarketAnalyticsEngineLiveBreadthTest {
         )
         try {
             val symbols = NseUniverseRegistry.symbolsForUniverse(MarketUniverse.NIFTY_500)
-            val now = System.currentTimeMillis()
+            val now = openMarketIstMs
             // 400 out of 500 = 80%
             val quotes = symbols.take(400).associateWith { sym ->
                 testStockQuote(sym, updatedMs = now)

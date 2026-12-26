@@ -75,6 +75,18 @@ class Phase55UpstoxInstrumentMasterTest {
             }
         }
 
+        override suspend fun findNiftyIndexFutures(minExpiryEpochMs: Long): List<UpstoxInstrumentEntity> =
+            store.values.filter {
+                it.segment == "NSE_FO" &&
+                    (it.instrumentType.equals("FUTIDX", true) || it.instrumentType.equals("FUT", true)) &&
+                    (it.expiry ?: 0L) >= minExpiryEpochMs &&
+                    it.tradingSymbol.uppercase(Locale.US).startsWith("NIFTY") &&
+                    !it.tradingSymbol.uppercase(Locale.US).startsWith("NIFTYNXT") &&
+                    !it.tradingSymbol.uppercase(Locale.US).startsWith("NIFTYMID") &&
+                    !it.tradingSymbol.uppercase(Locale.US).startsWith("NIFTYFIN") &&
+                    !it.tradingSymbol.uppercase(Locale.US).startsWith("NIFTYBANK")
+            }.sortedBy { it.expiry ?: Long.MAX_VALUE }.take(5)
+
         override suspend fun getNseEquities(limit: Int): List<UpstoxInstrumentEntity> =
             store.values
                 .filter { it.segment == "NSE_EQ" }

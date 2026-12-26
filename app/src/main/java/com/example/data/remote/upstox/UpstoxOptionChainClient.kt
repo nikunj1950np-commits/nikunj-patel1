@@ -20,6 +20,7 @@ import okhttp3.Request
 import okio.Buffer
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
@@ -217,9 +218,11 @@ class UpstoxOptionChainClient(
 
         val contracts = parseContractsPayload(exec.bodyBytes)
         val todayIst = istDateFormat().format(Date(nowMs))
+        val expiryCutoffIst = istExpiryCutoffDate(nowMs)
         val allExpiries = contracts.map { it.expiry }.filter { it.isNotBlank() }.distinct().sorted()
         // MA-04: Never fall back to expired contracts when no active/upcoming expiry exists.
-        val upcomingExpiries = allExpiries.filter { it >= todayIst }
+        // At/after 15:30 IST market close, roll over to the next unexpired expiry date.
+        val upcomingExpiries = allExpiries.filter { it >= expiryCutoffIst }
         val lotSize = contracts.firstOrNull { it.lotSize > 0 }?.lotSize
 
         val result = UpstoxOptionContractsResult(
@@ -230,8 +233,8 @@ class UpstoxOptionChainClient(
             lotSize = lotSize,
             fetchedAtMs = nowProviderMs(),
             errorMessage = when {
-                contracts.isEmpty() -> "No active option contracts returned for $instrumentKey."
-                upcomingExpiries.isEmpty() -> "No unexpired option contracts available for $instrumentKey."
+                contracts.isEmpty() -> "HTTP 200 empty option contracts list returned for $instrumentKey."
+                upcomingExpiries.isEmpty() -> "Empty unexpired expiry list for $instrumentKey (raw expiries: ${allExpiries.size}, today IST: $todayIst)."
                 else -> null
             }
         )
@@ -288,10 +291,10 @@ class UpstoxOptionChainClient(
             )
         }
 
-        val todayIst = istDateFormat().format(Date(nowMs))
+        val expiryCutoffIst = istExpiryCutoffDate(nowMs)
         // MA-04: Only accept a caller-specified expiry if it is unexpired AND verified in availableExpiries.
         val resolvedExpiry = expiryDate?.trim()?.takeIf {
-            it.isNotBlank() && it >= todayIst && it in contractsRes.availableExpiries
+            it.isNotBlank() && it >= expiryCutoffIst && it in contractsRes.availableExpiries
         } ?: contractsRes.availableExpiries.firstOrNull().orEmpty()
 
         if (resolvedExpiry.isBlank()) {
@@ -420,10 +423,16 @@ class UpstoxOptionChainClient(
 
                 okHttpClient.newCall(request).execute().use { response ->
                     val code = response.code
-                    if (code == 401 || code == 403) {
+                    if (code == 401) {
                         return HttpExecResult(
                             status = UpstoxOptionApiStatus.UNAUTHORIZED,
-                            errorMessage = "Upstox option API authorization failed (HTTP $code). Verify token."
+                            errorMessage = "HTTP 401: Upstox token expired or invalid — re-authenticate in Account & Security."
+                        )
+                    }
+                    if (code == 403) {
+                        return HttpExecResult(
+                            status = UpstoxOptionApiStatus.UNAUTHORIZED,
+                            errorMessage = "HTTP 403: Upstox scope missing or access forbidden — verify Analytics Token permissions."
                         )
                     }
                     if (code == 429) {
@@ -752,6 +761,17 @@ class UpstoxOptionChainClient(
             return SimpleDateFormat("yyyy-MM-dd", Locale.US).apply {
                 timeZone = TimeZone.getTimeZone("Asia/Kolkata")
             }
+        }
+
+        internal fun istExpiryCutoffDate(nowMs: Long): String {
+            val cal = Calendar.getInstance(TimeZone.getTimeZone("Asia/Kolkata")).apply {
+                timeInMillis = nowMs
+            }
+            val minuteOfDay = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)
+            if (minuteOfDay >= 15 * 60 + 30) {
+                cal.add(Calendar.DAY_OF_YEAR, 1)
+            }
+            return istDateFormat().format(cal.time)
         }
 
         private fun safeLogW(msg: String) {

@@ -248,6 +248,17 @@ class Bug06LifecycleAndConcurrencyTest {
             val upper = symbols.map { it.uppercase() }.toSet()
             return entities.filter { it.segment == "NSE_EQ" && it.tradingSymbol.uppercase() in upper }
         }
+        override suspend fun findNiftyIndexFutures(minExpiryEpochMs: Long): List<UpstoxInstrumentEntity> =
+            entities.filter {
+                it.segment == "NSE_FO" &&
+                    (it.instrumentType.equals("FUTIDX", true) || it.instrumentType.equals("FUT", true)) &&
+                    (it.expiry ?: 0L) >= minExpiryEpochMs &&
+                    it.tradingSymbol.uppercase().startsWith("NIFTY") &&
+                    !it.tradingSymbol.uppercase().startsWith("NIFTYNXT") &&
+                    !it.tradingSymbol.uppercase().startsWith("NIFTYMID") &&
+                    !it.tradingSymbol.uppercase().startsWith("NIFTYFIN") &&
+                    !it.tradingSymbol.uppercase().startsWith("NIFTYBANK")
+            }.sortedBy { it.expiry ?: Long.MAX_VALUE }.take(5)
         override suspend fun getNseEquities(limit: Int): List<UpstoxInstrumentEntity> =
             entities.filter { it.segment == "NSE_EQ" }.take(limit)
         override suspend fun searchInstruments(rawQuery: String, prefixPattern: String, containsPattern: String, limit: Int): List<UpstoxInstrumentEntity> =
