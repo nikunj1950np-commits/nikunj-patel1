@@ -1,5 +1,6 @@
 package com.example.domain.engine
 
+import com.example.domain.config.ClockSkew
 import com.example.domain.model.DataStatus
 import com.example.domain.model.DerivativesChainSnapshot
 import com.example.domain.model.FactorImpact
@@ -298,7 +299,7 @@ object MarketDecisionEngine {
             fiiDiiFlow?.dataStatus?.takeIf { it != DataStatus.LIVE } ?: DataStatus.EOD
         }
         val fiiUpdatedMs = if (fiiAvail) {
-            fiiDiiFlow?.lastUpdatedEpochMs?.takeIf { it in 1L..nowEpochMs } ?: 0L
+            fiiDiiFlow?.lastUpdatedEpochMs?.takeIf { it in 1L..(nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS) } ?: 0L
         } else 0L
         list += MarketFactorItem(
             number = 1, id = "FII_CASH",
@@ -337,7 +338,7 @@ object MarketDecisionEngine {
             fiiDiiFlow?.dataStatus?.takeIf { it != DataStatus.LIVE } ?: DataStatus.EOD
         }
         val diiUpdatedMs = if (diiAvail) {
-            fiiDiiFlow?.lastUpdatedEpochMs?.takeIf { it in 1L..nowEpochMs } ?: 0L
+            fiiDiiFlow?.lastUpdatedEpochMs?.takeIf { it in 1L..(nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS) } ?: 0L
         } else 0L
         list += MarketFactorItem(
             number = 2, id = "DII_CASH",
@@ -672,8 +673,8 @@ object MarketDecisionEngine {
         val sectorUpdatedMs = if (!secAvail) {
             0L
         } else {
-            sectorSampleQuotes.mapNotNull { it.lastUpdatedEpochMs.takeIf { ts -> ts in 1L..nowEpochMs } }.maxOrNull()
-                ?: b50?.lastUpdatedEpochMs?.takeIf { it in 1L..nowEpochMs }
+            sectorSampleQuotes.mapNotNull { it.lastUpdatedEpochMs.takeIf { ts -> ts in 1L..(nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS) } }.maxOrNull()
+                ?: b50?.lastUpdatedEpochMs?.takeIf { it in 1L..(nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS) }
                 ?: 0L
         }
         val sectorStatus = if (!secAvail) {
@@ -818,7 +819,7 @@ object MarketDecisionEngine {
         val usableNews = datedValidNews.filter { (_, status) -> status != DataStatus.STALE }
         val newsAvail = usableNews.isNotEmpty()
         val latestDatedEntry = datedValidNews.maxByOrNull { (item, _) -> item.publishedEpochMs }
-        val newsUpdatedMs = latestDatedEntry?.first?.publishedEpochMs?.takeIf { it in 1L..nowEpochMs } ?: 0L
+        val newsUpdatedMs = latestDatedEntry?.first?.publishedEpochMs?.takeIf { it in 1L..(nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS) } ?: 0L
         val newsStatus = when {
             usableNews.isNotEmpty() -> usableNews.maxByOrNull { (item, _) -> item.publishedEpochMs }!!.second
             datedValidNews.isNotEmpty() -> latestDatedEntry!!.second
@@ -868,7 +869,7 @@ object MarketDecisionEngine {
         // Common Spot & D1 Historical Bar Freshness Inspection for Factors #14 & #15
         val quoteValid = niftyQuote?.price != null && niftyQuote.dataStatus != DataStatus.UNAVAILABLE
         val quoteUpdatedMs = if (quoteValid) {
-            niftyQuote?.lastUpdatedEpochMs?.takeIf { it in 1L..nowEpochMs } ?: 0L
+            niftyQuote?.lastUpdatedEpochMs?.takeIf { it in 1L..(nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS) } ?: 0L
         } else 0L
         val sanitizedQuoteStatus = if (!quoteValid) {
             DataStatus.UNAVAILABLE
@@ -884,10 +885,10 @@ object MarketDecisionEngine {
         }
         val barExplicitStatus = indexDailyBarsStatus["^NSEI"]
         val barDerivedTsMs = niftyBars.lastOrNull()?.timestampSec?.let { ts -> if (ts > 0L) ts * 1000L else 0L } ?: 0L
-        val barsUpdatedMs = indexDailyBarsUpdatedMs["^NSEI"]?.takeIf { it in 1L..nowEpochMs }
-            ?: barDerivedTsMs.takeIf { it in 1L..nowEpochMs }
+        val barsUpdatedMs = indexDailyBarsUpdatedMs["^NSEI"]?.takeIf { it in 1L..(nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS) }
+            ?: barDerivedTsMs.takeIf { it in 1L..(nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS) }
             ?: 0L
-        val barsWithinSwingWindow = barsUpdatedMs in 1L..nowEpochMs &&
+        val barsWithinSwingWindow = barsUpdatedMs in 1L..(nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS) &&
             (nowEpochMs - barsUpdatedMs) <= MarketSessionEngine.SWING_MAX_STALENESS_MS &&
             barExplicitStatus != DataStatus.STALE &&
             barExplicitStatus != DataStatus.UNAVAILABLE
@@ -904,7 +905,7 @@ object MarketDecisionEngine {
             } else {
                 val effectiveStatus = barExplicitStatus?.takeIf { it != DataStatus.LIVE }
                     ?: when {
-                        barsUpdatedMs in 1L..nowEpochMs && (nowEpochMs - barsUpdatedMs) <= MarketSessionEngine.SWING_MAX_STALENESS_MS -> DataStatus.EOD
+                        barsUpdatedMs in 1L..(nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS) && (nowEpochMs - barsUpdatedMs) <= MarketSessionEngine.SWING_MAX_STALENESS_MS -> DataStatus.EOD
                         barsUpdatedMs > 0L -> DataStatus.HISTORICAL
                         else -> DataStatus.UNAVAILABLE
                     }
@@ -1466,7 +1467,7 @@ object MarketDecisionEngine {
             )
         }
 
-        if (rawTs <= 0L || rawTs > nowEpochMs) {
+        if (rawTs <= 0L || rawTs > nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS) {
             return ResolvedIndiaVix(
                 price = null,
                 changePercent = null,

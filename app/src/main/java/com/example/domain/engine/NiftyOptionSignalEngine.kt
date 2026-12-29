@@ -1,5 +1,6 @@
 package com.example.domain.engine
 
+import com.example.domain.config.ClockSkew
 import com.example.data.remote.upstox.AggregatedTimeframeSnapshot
 import com.example.data.remote.upstox.CandleOrigin
 import com.example.data.remote.upstox.CandleSeriesStatus
@@ -516,7 +517,7 @@ object NiftyOptionSignalEngine {
         }
 
         val isMissingClockOrTickTs = nowEpochMs <= 0L || lastUpdatedEpochMs <= 0L
-        val isFutureTickTs = !isMissingClockOrTickTs && lastUpdatedEpochMs > nowEpochMs
+        val isFutureTickTs = !isMissingClockOrTickTs && lastUpdatedEpochMs > nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS
         if (isMissingClockOrTickTs || isFutureTickTs) {
             val reason = if (isFutureTickTs) {
                 "Future LIVE feed timestamp ($lastUpdatedEpochMs > $nowEpochMs) rejected — signals blocked."
@@ -1406,12 +1407,12 @@ object NiftyOptionSignalEngine {
         // Item 3: Strict live WebSocket option premium gate for NEW BUY entries.
         val isWsLive = candidate.dataStatus == DataStatus.LIVE
         val tickTs = candidate.exchangeTimestampMs
-        val isTickFresh = tickTs > 0L && tickTs <= nowEpochMs && (nowEpochMs - tickTs) <= OPTION_TICK_MAX_AGE_MS
+        val isTickFresh = tickTs > 0L && tickTs <= nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS && (nowEpochMs - tickTs) <= OPTION_TICK_MAX_AGE_MS
         if (!isWsLive || !isTickFresh) {
             val detail = when {
                 !isWsLive -> "status=${candidate.dataStatus}"
                 tickTs <= 0L -> "missing tick timestamp"
-                tickTs > nowEpochMs -> "future tick timestamp rejected"
+                tickTs > nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS -> "future tick timestamp rejected"
                 else -> "tick age ${(nowEpochMs - tickTs)}ms > ${OPTION_TICK_MAX_AGE_MS}ms"
             }
             return OptionValidationOutcome(

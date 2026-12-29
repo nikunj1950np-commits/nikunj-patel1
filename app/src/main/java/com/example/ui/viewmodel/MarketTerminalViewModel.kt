@@ -1,5 +1,6 @@
 package com.example.ui.viewmodel
 
+import com.example.domain.config.ClockSkew
 import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
@@ -3203,10 +3204,10 @@ class MarketTerminalViewModel(
                 if (prov.isNotEmpty()) {
                     barsOut[appSym] = prov
                     val provTs = prov.lastOrNull()?.timestampSec?.takeIf { it > 0L }?.times(1000L) ?: 0L
-                    statusOut[appSym] = if (provTs in 1L..nowMs && (nowMs - provTs) <= MarketSessionEngine.SWING_MAX_STALENESS_MS) {
+                    statusOut[appSym] = if (provTs in 1L..(nowMs + ClockSkew.MAX_FUTURE_SKEW_MS) && (nowMs - provTs) <= MarketSessionEngine.SWING_MAX_STALENESS_MS) {
                         DataStatus.DELAYED
                     } else DataStatus.STALE
-                    updatedMsOut[appSym] = provTs.takeIf { it in 1L..nowMs } ?: 0L
+                    updatedMsOut[appSym] = provTs.takeIf { it in 1L..(nowMs + ClockSkew.MAX_FUTURE_SKEW_MS) } ?: 0L
                 } else {
                     statusOut[appSym] = DataStatus.UNAVAILABLE
                     updatedMsOut[appSym] = 0L
@@ -3239,8 +3240,8 @@ class MarketTerminalViewModel(
             if (res != null && res.apiStatus == com.example.data.remote.upstox.UpstoxHistoricalApiStatus.SUCCESS && res.bars.isNotEmpty()) {
                 barsOut[appSym] = res.bars
                 val barDerivedTs = res.bars.lastOrNull()?.timestampSec?.takeIf { it > 0L }?.times(1000L) ?: 0L
-                val latestTs = res.lastHistoricalCandleTimestampMs?.takeIf { it in 1L..nowMs }
-                    ?: barDerivedTs.takeIf { it in 1L..nowMs }
+                val latestTs = res.lastHistoricalCandleTimestampMs?.takeIf { it in 1L..(nowMs + ClockSkew.MAX_FUTURE_SKEW_MS) }
+                    ?: barDerivedTs.takeIf { it in 1L..(nowMs + ClockSkew.MAX_FUTURE_SKEW_MS) }
                     ?: 0L
                 val effectiveStatus = when {
                     latestTs <= 0L -> DataStatus.UNAVAILABLE
@@ -3250,25 +3251,25 @@ class MarketTerminalViewModel(
                     else -> DataStatus.HISTORICAL
                 }
                 statusOut[appSym] = effectiveStatus
-                updatedMsOut[appSym] = latestTs.takeIf { it in 1L..nowMs }
-                    ?: res.fetchedAtMs.takeIf { it in 1L..nowMs }
+                updatedMsOut[appSym] = latestTs.takeIf { it in 1L..(nowMs + ClockSkew.MAX_FUTURE_SKEW_MS) }
+                    ?: res.fetchedAtMs.takeIf { it in 1L..(nowMs + ClockSkew.MAX_FUTURE_SKEW_MS) }
                     ?: 0L
             } else {
                 val prov = providerBars[appSym].orEmpty()
                 if (prov.isNotEmpty()) {
                     barsOut[appSym] = prov
                     val provTs = prov.lastOrNull()?.timestampSec?.takeIf { it > 0L }?.times(1000L) ?: 0L
-                    statusOut[appSym] = if (provTs in 1L..nowMs && (nowMs - provTs) <= MarketSessionEngine.SWING_MAX_STALENESS_MS) {
+                    statusOut[appSym] = if (provTs in 1L..(nowMs + ClockSkew.MAX_FUTURE_SKEW_MS) && (nowMs - provTs) <= MarketSessionEngine.SWING_MAX_STALENESS_MS) {
                         DataStatus.DELAYED
                     } else DataStatus.STALE
-                    updatedMsOut[appSym] = provTs.takeIf { it in 1L..nowMs } ?: 0L
+                    updatedMsOut[appSym] = provTs.takeIf { it in 1L..(nowMs + ClockSkew.MAX_FUTURE_SKEW_MS) } ?: 0L
                 } else if (res?.authFailed != true && !existingBars[appSym].isNullOrEmpty()) {
                     val cached = existingBars[appSym]!!
                     barsOut[appSym] = cached
-                    val prevTs = existingUpdatedMs[appSym]?.takeIf { it in 1L..nowMs }
-                        ?: cached.lastOrNull()?.timestampSec?.takeIf { it > 0L }?.times(1000L)?.takeIf { it in 1L..nowMs }
+                    val prevTs = existingUpdatedMs[appSym]?.takeIf { it in 1L..(nowMs + ClockSkew.MAX_FUTURE_SKEW_MS) }
+                        ?: cached.lastOrNull()?.timestampSec?.takeIf { it > 0L }?.times(1000L)?.takeIf { it in 1L..(nowMs + ClockSkew.MAX_FUTURE_SKEW_MS) }
                         ?: 0L
-                    statusOut[appSym] = if (prevTs in 1L..nowMs && (nowMs - prevTs) <= MarketSessionEngine.SWING_MAX_STALENESS_MS) {
+                    statusOut[appSym] = if (prevTs in 1L..(nowMs + ClockSkew.MAX_FUTURE_SKEW_MS) && (nowMs - prevTs) <= MarketSessionEngine.SWING_MAX_STALENESS_MS) {
                         existingStatus[appSym]?.takeIf { it != DataStatus.LIVE } ?: DataStatus.HISTORICAL
                     } else {
                         DataStatus.STALE
@@ -5218,7 +5219,7 @@ class MarketTerminalViewModel(
             if (quoteStatus == DataStatus.UNAVAILABLE || quoteStatus == DataStatus.DEMO || quoteStatus == DataStatus.STALE) {
                 return@forEach
             }
-            if (quoteTs <= 0L || quoteTs > nowMs ||
+            if (quoteTs <= 0L || quoteTs > nowMs + ClockSkew.MAX_FUTURE_SKEW_MS ||
                 (nowMs - quoteTs) > MarketSessionEngine.SIGNAL_MAX_STALENESS_MS
             ) {
                 return@forEach
@@ -5912,7 +5913,7 @@ class MarketTerminalViewModel(
             if (baseConnStatus != DataStatus.LIVE) {
                 return baseConnStatus
             }
-            if (tickTimestampMs == null || tickTimestampMs <= 0L || tickTimestampMs > nowMs) {
+            if (tickTimestampMs == null || tickTimestampMs <= 0L || tickTimestampMs > nowMs + ClockSkew.MAX_FUTURE_SKEW_MS) {
                 return DataStatus.UNAVAILABLE
             }
             val ageMs = (nowMs - tickTimestampMs).coerceAtLeast(0L)
@@ -6773,7 +6774,7 @@ class MarketTerminalViewModel(
             }
 
             val ts = snapshot.lastUpdatedEpochMs
-            if (ts <= 0L || ts > nowEpochMs) {
+            if (ts <= 0L || ts > nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS) {
                 return clearedCopy(
                     DataStatus.UNAVAILABLE,
                     "Option chain timestamp missing or invalid — marked UNAVAILABLE for safety."
