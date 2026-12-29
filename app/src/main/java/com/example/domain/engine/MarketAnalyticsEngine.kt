@@ -15,6 +15,7 @@ import com.example.domain.model.SectorTrend
 import com.example.domain.model.SignalAction
 import com.example.domain.model.StockFilterType
 import com.example.domain.model.StockQuote
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.max
@@ -182,9 +183,9 @@ object MarketAnalyticsEngine {
 
         val adv = breadth.advancingPct
         val dec = breadth.decliningPct
-        val niftyStr = String.format("%+.2f%%", niftyChangePct)
-        val advStr = String.format("%.1f%%", adv)
-        val decStr = String.format("%.1f%%", dec)
+        val niftyStr = String.format(Locale.US, "%+.2f%%", niftyChangePct)
+        val advStr = String.format(Locale.US, "%.1f%%", adv)
+        val decStr = String.format(Locale.US, "%.1f%%", dec)
 
         return when {
             niftyChangePct > 0.0 && dec > 60.0 -> MarketStrengthAssessment(
@@ -330,14 +331,14 @@ object MarketAnalyticsEngine {
             openingLeaderSector != null && openingLeaderSector != currentLeader ->
                 "Session leadership rotated from ${openingLeaderSector.titleEn} to ${currentLeader.titleEn}."
             else ->
-                "${currentLeader.titleEn} leads current session relative strength (${String.format("%+.2f%%", strongestFive.first().pctChange)})."
+                "${currentLeader.titleEn} leads current session relative strength (${String.format(Locale.US, "%+.2f%%", strongestFive.first().pctChange)})."
         }
         val leadershipHi = when {
             currentLeader == null -> "सेक्टर लीडरशिप ट्रैकिंग के लिए डेटा की प्रतीक्षा है।"
             openingLeaderSector != null && openingLeaderSector != currentLeader ->
                 "सत्र नेतृत्व ${openingLeaderSector.titleHi} से बदलकर ${currentLeader.titleHi} पर आ गया है।"
             else ->
-                "${currentLeader.titleHi} वर्तमान सत्र में सबसे मजबूत सेक्टर है (${String.format("%+.2f%%", strongestFive.first().pctChange)})।"
+                "${currentLeader.titleHi} वर्तमान सत्र में सबसे मजबूत सेक्टर है (${String.format(Locale.US, "%+.2f%%", strongestFive.first().pctChange)})।"
         }
 
         return SectorRotationSummary(
@@ -452,10 +453,10 @@ object MarketAnalyticsEngine {
             val vwap = tech.vwap!!
             if (stock.price > vwap) {
                 bullScore += 18
-                reasons.add("Above VWAP (₹${String.format("%.1f", vwap)})")
+                reasons.add("Above VWAP (₹${String.format(Locale.US, "%.1f", vwap)})")
             } else {
                 bearScore += 18
-                reasons.add("Below VWAP (₹${String.format("%.1f", vwap)})")
+                reasons.add("Below VWAP (₹${String.format(Locale.US, "%.1f", vwap)})")
             }
 
             // 2. EMA 9 vs EMA 21
@@ -498,7 +499,7 @@ object MarketAnalyticsEngine {
             val rvol = tech.relativeVolume ?: 1.0
             if (rvol >= 1.3) {
                 if (stock.changePercent > 0) bullScore += 14 else if (stock.changePercent < 0) bearScore += 14
-                reasons.add("Volume Breakout (${String.format("%.1fx", rvol)} RVOL)")
+                reasons.add("Volume Breakout (${String.format(Locale.US, "%.1fx", rvol)} RVOL)")
             }
 
             // 6. Sector & Market Breadth Alignment

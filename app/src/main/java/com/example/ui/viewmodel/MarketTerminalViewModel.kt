@@ -627,6 +627,8 @@ class MarketTerminalViewModel(
     private val foregroundLock = Any()
     @Volatile
     private var isForeground = true
+    @Volatile
+    private var isViewModelCleared = false
     private var lastMarketRefreshMs: Long = 0L
     private val refreshMutex = Mutex()
     @Volatile
@@ -687,6 +689,7 @@ class MarketTerminalViewModel(
                         val existingJob = coreWarmupInFlightJobs[pairKey]
                         if (existingJob?.isActive != true) {
                             val warmupGen = coreWarmupSessionGeneration.get()
+                            val expectedHistCacheGen = upstoxHistoricalClient.currentCacheGeneration()
                             coreWarmupLastAttemptMs[pairKey] = nowMs
                             val job = viewModelScope.launch(Dispatchers.IO) {
                                 try {
@@ -701,7 +704,8 @@ class MarketTerminalViewModel(
                                     val res = upstoxHistoricalClient.fetchStockChartCandles(
                                         instrumentKey = instKey,
                                         timeframe = tf,
-                                        forceRefresh = forceHeal
+                                        forceRefresh = forceHeal,
+                                        expectedCacheGeneration = expectedHistCacheGen
                                     )
                                     if (!shouldSeedWarmupCandlesForSession(
                                             capturedGen = warmupGen,
@@ -768,7 +772,9 @@ class MarketTerminalViewModel(
     }
 
     internal fun registerCoreWarmupJobForTest(pairKey: Pair<String, Int>, job: Job, attemptMs: Long) {
-        coreWarmupInFlightJobs[pairKey] = job
+        coreWarmupInFlightJobs.put(pairKey, job)?.let { previous ->
+            if (previous !== job) previous.cancel()
+        }
         coreWarmupLastAttemptMs[pairKey] = attemptMs
     }
 
@@ -1067,10 +1073,14 @@ class MarketTerminalViewModel(
         }
         viewModelScope.launch {
             upstoxClient.latestTicks.collect { ticks ->
-                if (ticks.isEmpty()) return@collect
+                if (ticks.isEmpty() || isViewModelCleared) return@collect
+                val tickGen = coreWarmupSessionGeneration.get()
                 val nowMs = System.currentTimeMillis()
                 val upstoxConn = upstoxClient.connectionState.value
                 _uiState.update { st ->
+                    if (isViewModelCleared || coreWarmupSessionGeneration.get() != tickGen || !upstoxTokenStorage.isTokenConfigured()) {
+                        return@update st
+                    }
                     val updatedIndices = st.indices.toMutableMap()
                     var niftyLtp = st.upstoxNiftyLtp
                     var bankNiftyLtp = st.upstoxBankNiftyLtp
@@ -1717,6 +1727,7 @@ class MarketTerminalViewModel(
             .take(MAX_BREADTH_SUBSCRIPTIONS)
 
         syncSubscriptionsJob?.cancel()
+        if (isViewModelCleared || !viewModelScope.isActive) return
         syncSubscriptionsJob = viewModelScope.launch {
             val scannerKeys = scannerSymbols.mapNotNull { resolveUpstoxKeyForAppSymbol(it) }
             val breadthKeys = breadthUniverseSymbols.mapNotNull { resolveUpstoxKeyForAppSymbol(it) }
@@ -2406,6 +2417,7 @@ class MarketTerminalViewModel(
     }
 
     override fun onCleared() {
+        isViewModelCleared = true
         super.onCleared()
         optionsChainRequestGeneration.incrementAndGet()
         latestRequestedOptionsSymbol = null
@@ -2428,6 +2440,15 @@ class MarketTerminalViewModel(
         globalSearchJob?.cancel()
         globalSearchJob = null
         upstoxClient.shutdown()
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun awaitScopeCompletionForTest(timeoutMs: Long = 2_000L) {
+        val job = viewModelScope.coroutineContext[Job] ?: return
+        if (job.isCompleted) return
+        val latch = java.util.concurrent.CountDownLatch(1)
+        job.invokeOnCompletion { latch.countDown() }
+        latch.await(timeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)
     }
 
     private fun observeIiflTelemetry() {
@@ -2941,6 +2962,7 @@ class MarketTerminalViewModel(
     }
 
     private fun scheduleControlledRetryIfOffline(context: Context?) {
+        if (isViewModelCleared || !viewModelScope.isActive) return
         if (marketRetryAttempt >= MAX_BACKOFF_RETRIES) return
         marketBackoffRetryJob?.cancel()
         val attemptNum = marketRetryAttempt + 1
@@ -2956,6 +2978,7 @@ class MarketTerminalViewModel(
                 statusDetail = "${it.statusDetail} (Auto-retry $attemptNum/$MAX_BACKOFF_RETRIES in ${delayMs / 1000}s)"
             )
         }
+        if (isViewModelCleared || !viewModelScope.isActive) return
         marketBackoffRetryJob = viewModelScope.launch {
             delay(delayMs)
             refreshMarketDataInternal(context, isRetry = true)
@@ -2967,6 +2990,7 @@ class MarketTerminalViewModel(
     }
 
     private fun refreshMarketDataInternal(context: Context? = null, isRetry: Boolean = false) {
+        if (isViewModelCleared || !viewModelScope.isActive) return
         if (!isRetry) {
             resetMarketRetryBackoff()
         }
@@ -3836,6 +3860,7 @@ class MarketTerminalViewModel(
                         userMessage = upstoxOptionsBatch?.optionErrorMsg ?: it.userMessage
                     )
                 }
+                if (isViewModelCleared) return
                 if (bundle.connectionStatus == ApiConnectionStatus.OFFLINE) {
                     scheduleControlledRetryIfOffline(context)
                 } else {

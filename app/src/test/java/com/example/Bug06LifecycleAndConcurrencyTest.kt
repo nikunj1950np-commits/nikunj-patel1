@@ -713,6 +713,8 @@ class Bug06LifecycleAndConcurrencyTest {
 
                 store.clear()
                 runCurrent()
+                vm.awaitScopeCompletionForTest()
+                runCurrent()
             }
         } finally {
             Dispatchers.resetMain()
@@ -890,6 +892,8 @@ class Bug06LifecycleAndConcurrencyTest {
 
                 store.clear()
                 runCurrent()
+                vm.awaitScopeCompletionForTest()
+                runCurrent()
             }
         } finally {
             Dispatchers.resetMain()
@@ -1030,6 +1034,8 @@ class Bug06LifecycleAndConcurrencyTest {
                     assertEquals("Out-of-scope stock scanner must make zero secondary M15 calls", 0, secondaryM15Calls.get())
                 } finally {
                     store.clear()
+                    runCurrent()
+                    vm.awaitScopeCompletionForTest()
                     runCurrent()
                 }
             }

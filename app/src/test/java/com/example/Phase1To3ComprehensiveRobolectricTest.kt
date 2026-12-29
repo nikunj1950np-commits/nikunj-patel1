@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.os.Looper
+import androidx.lifecycle.ViewModelStore
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -611,6 +612,7 @@ class Phase1To3ComprehensiveRobolectricTest {
             }
         }
 
+        val store = ViewModelStore()
         val vm = MarketTerminalViewModel(
             currentUserId = null,
             cloudRepository = null,
@@ -618,6 +620,7 @@ class Phase1To3ComprehensiveRobolectricTest {
             marketProvider = failingProvider,
             newsService = OfficialNewsRssService()
         )
+        store.put("vm", vm)
         try {
             // Pump Robolectric main looper & IO executor briefly until init refresh handles IOException
             repeat(15) {
@@ -631,6 +634,8 @@ class Phase1To3ComprehensiveRobolectricTest {
             assertTrue("Offline stock quotes must remain empty (never fabricated)", s.allStockQuotes.isEmpty())
             assertTrue("Controlled retry backoff should schedule attempt >= 1", s.retryAttempt >= 1)
         } finally {
+            store.clear()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
             db.close()
         }
     }

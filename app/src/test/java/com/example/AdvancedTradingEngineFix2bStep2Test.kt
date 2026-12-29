@@ -446,6 +446,43 @@ class AdvancedTradingEngineFix2bStep2Test {
             intradayBarsBySymbol = emptyMap()
         )
         assertTrue("Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false", missingTips.isEmpty())
+
+        // Option (a): directly verify pure validation + stock-tip guardrail logic with FeatureFlags OFF
+        val tfMin = AdvancedTradingEngine.resolveTimeframeMinutes(ChartTimeframe.M15)
+        val shortValidation = AdvancedTradingEngine.validateBarsForTimeframe(
+            short15Bars, tfMin, ChartTimeframe.M15.label, nowMs
+        )
+        assertFalse(shortValidation.isValid)
+        assertEquals("INSUFFICIENT_CONFIRMED_BARS", shortValidation.failureCode)
+        val shortDirectTip = AdvancedTradingEngine.evaluateStockTip(
+            stock = bullStock,
+            marketBreadth = null,
+            nowEpochMs = nowMs,
+            confirmedBars = shortValidation.confirmedBars,
+            timeframeLabel = ChartTimeframe.M15.label,
+            timeframeMinutes = tfMin,
+            barValidation = shortValidation
+        )
+        assertBlockedTipConsistent(shortDirectTip)
+        assertTrue(shortDirectTip.conflictingIndicators.any { it.contains("INSUFFICIENT_CONFIRMED_BARS") })
+
+        val missingValidation = AdvancedTradingEngine.validateBarsForTimeframe(
+            emptyList(), tfMin, ChartTimeframe.M15.label, nowMs
+        )
+        assertFalse(missingValidation.isValid)
+        assertEquals("INTRADAY_BARS_MISSING", missingValidation.failureCode)
+        val missingDirectTip = AdvancedTradingEngine.evaluateStockTip(
+            stock = bullStock,
+            marketBreadth = null,
+            nowEpochMs = nowMs,
+            confirmedBars = missingValidation.confirmedBars,
+            timeframeLabel = ChartTimeframe.M15.label,
+            timeframeMinutes = tfMin,
+            barValidation = missingValidation
+        )
+        assertBlockedTipConsistent(missingDirectTip)
+        assertEquals(IntradayTipAction.NO_TRADE, missingDirectTip.action)
+        assertTrue(missingDirectTip.conflictingIndicators.any { it.contains("INTRADAY_BARS_MISSING") })
     }
 
     @Test
@@ -514,6 +551,67 @@ class AdvancedTradingEngineFix2bStep2Test {
             intradayBarsBySymbol = mapOf("RELIANCE.NS" to fullBars)
         )
         assertTrue(formingTips.isEmpty())
+
+        // Option (a): directly verify pure validation + stock-tip guardrail logic with FeatureFlags OFF
+        val m5Min = AdvancedTradingEngine.resolveTimeframeMinutes(ChartTimeframe.M5)
+        val corruptValidation = AdvancedTradingEngine.validateBarsForTimeframe(
+            corruptBars, m5Min, ChartTimeframe.M5.label, nowMs
+        )
+        assertFalse(corruptValidation.isValid)
+        assertEquals("INVALID_OHLC_DATA", corruptValidation.failureCode)
+        val corruptDirectTip = AdvancedTradingEngine.evaluateStockTip(
+            stock = liveStockQuote("RELIANCE.NS", spot, nowMs),
+            marketBreadth = null,
+            nowEpochMs = nowMs,
+            confirmedBars = corruptValidation.confirmedBars,
+            timeframeLabel = ChartTimeframe.M5.label,
+            timeframeMinutes = m5Min,
+            barValidation = corruptValidation
+        )
+        assertBlockedTipConsistent(corruptDirectTip)
+        assertEquals(IntradayTipAction.NO_TRADE, corruptDirectTip.action)
+        assertTrue(corruptDirectTip.conflictingIndicators.any { it.contains("INVALID_OHLC_DATA") })
+
+        val m15Min = AdvancedTradingEngine.resolveTimeframeMinutes(ChartTimeframe.M15)
+        val wrongTfValidation = AdvancedTradingEngine.validateBarsForTimeframe(
+            fullBars, m15Min, ChartTimeframe.M15.label, nowMs
+        )
+        assertFalse(wrongTfValidation.isValid)
+        assertEquals("WRONG_TIMEFRAME", wrongTfValidation.failureCode)
+        val wrongTfDirectTip = AdvancedTradingEngine.evaluateStockTip(
+            stock = liveStockQuote("RELIANCE.NS", spot, nowMs),
+            marketBreadth = null,
+            nowEpochMs = nowMs,
+            confirmedBars = wrongTfValidation.confirmedBars,
+            timeframeLabel = ChartTimeframe.M15.label,
+            timeframeMinutes = m15Min,
+            barValidation = wrongTfValidation
+        )
+        assertBlockedTipConsistent(wrongTfDirectTip)
+        assertTrue(wrongTfDirectTip.conflictingIndicators.any { it.contains("WRONG_TIMEFRAME") })
+
+        val formingValidation = AdvancedTradingEngine.validateBarsForTimeframe(
+            fullBars, m5Min, ChartTimeframe.M5.label, earlyNowMs
+        )
+        assertFalse(formingValidation.isValid)
+        assertTrue(formingValidation.confirmedBars.isEmpty())
+        val formingDirectTip = AdvancedTradingEngine.evaluateStockTip(
+            stock = liveStockQuote("RELIANCE.NS", spot, earlyNowMs),
+            marketBreadth = null,
+            nowEpochMs = earlyNowMs,
+            confirmedBars = formingValidation.confirmedBars,
+            timeframeLabel = ChartTimeframe.M5.label,
+            timeframeMinutes = m5Min,
+            barValidation = formingValidation
+        )
+        assertBlockedTipConsistent(formingDirectTip)
+        assertTrue(
+            "Expected forming/no-closed-bar failure code, got: ${formingValidation.failureCode}",
+            formingValidation.failureCode == "FORMING_CANDLE_EXCLUDED" ||
+                formingValidation.failureCode == "INSUFFICIENT_CONFIRMED_BARS" ||
+                formingValidation.failureCode == "NO_CLOSED_BARS" ||
+                formingValidation.failureCode == "INTRADAY_BARS_MISSING"
+        )
     }
 
     // =========================================================================
@@ -547,6 +645,24 @@ class AdvancedTradingEngineFix2bStep2Test {
         assertNull(tips.firstOrNull { it.symbol == "RELIANCE.NS" })
         assertTrue("Expected VWAP UNAVAILABLE in index snapshot", niftyTip.indicatorSnapshotSummary.contains("VWAP UNAVAILABLE"))
         assertTrue(niftyTip.conflictingIndicators.any { it.contains("VWAP UNAVAILABLE") })
+
+        // Option (a): directly verify zero-volume equity VWAP UNAVAILABLE guardrail with FeatureFlags OFF
+        val m5Min = AdvancedTradingEngine.resolveTimeframeMinutes(ChartTimeframe.M5)
+        val zeroVolValidation = AdvancedTradingEngine.validateBarsForTimeframe(
+            zeroVolBars, m5Min, ChartTimeframe.M5.label, nowMs
+        )
+        val stockZeroVolTip = AdvancedTradingEngine.evaluateStockTip(
+            stock = liveStockQuote("RELIANCE.NS", spot, nowMs),
+            marketBreadth = bullBreadth(nowMs),
+            nowEpochMs = nowMs,
+            confirmedBars = zeroVolValidation.confirmedBars,
+            timeframeLabel = ChartTimeframe.M5.label,
+            timeframeMinutes = m5Min,
+            barValidation = zeroVolValidation
+        )
+        assertBlockedTipConsistent(stockZeroVolTip)
+        assertTrue("Expected VWAP UNAVAILABLE in equity snapshot", stockZeroVolTip.indicatorSnapshotSummary.contains("VWAP UNAVAILABLE"))
+        assertTrue(stockZeroVolTip.conflictingIndicators.any { it.contains("VWAP UNAVAILABLE") })
     }
 
     @Test

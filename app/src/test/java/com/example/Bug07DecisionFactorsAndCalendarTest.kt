@@ -539,10 +539,17 @@ class Bug07DecisionFactorsAndCalendarTest {
         assertEquals("Timestamp unavailable", jobsUndated.dateTimeIst)
     }
 
+    private fun clearAndAwait(store: ViewModelStore) {
+        val vms = store.keys().mapNotNull { store[it] as? MarketTerminalViewModel }
+        store.clear()
+        vms.forEach { it.awaitScopeCompletionForTest() }
+    }
+
     @Test
     fun `7 ViewModel fetches genuine Upstox D1 bars for NIFTY BANKNIFTY SENSEX and keeps WAIT without LIVE spot`() = runBlocking {
         val mainDispatcher = UnconfinedTestDispatcher()
         Dispatchers.setMain(mainDispatcher)
+        val store = ViewModelStore()
         try {
             val nowMs = System.currentTimeMillis()
             val requestedKeys = CopyOnWriteArrayList<String>()
@@ -619,7 +626,6 @@ class Bug07DecisionFactorsAndCalendarTest {
                 upstoxHistoricalClient = histClient,
                 upstoxOptionChainClient = UpstoxOptionChainClient(tokenStorage = tokenStorage, okHttpClient = offlineHttp, backoffDelayFn = {})
             )
-            val store = ViewModelStore()
             store.put("vm", vm)
 
             vm.refreshMarketData()
@@ -661,8 +667,8 @@ class Bug07DecisionFactorsAndCalendarTest {
             // Trading safety gate preserved: non-LIVE spot must STILL yield WAIT
             assertTrue(decision.tradingDecisions.all { it.action == OptionDecisionAction.WAIT })
 
-            store.clear()
         } finally {
+            clearAndAwait(store)
             Dispatchers.resetMain()
         }
     }
@@ -671,6 +677,7 @@ class Bug07DecisionFactorsAndCalendarTest {
     fun `8 ViewModel leaves indexDailyBars absent and factors 14-15 UNAVAILABLE when Upstox D1 fails or token missing`() = runBlocking {
         val mainDispatcher = UnconfinedTestDispatcher()
         Dispatchers.setMain(mainDispatcher)
+        val store = ViewModelStore()
         try {
             val nowMs = System.currentTimeMillis()
             val tokenStorage = InMemoryUpstoxTokenStorage(null) // unconfigured token
@@ -716,7 +723,6 @@ class Bug07DecisionFactorsAndCalendarTest {
                 upstoxHistoricalClient = UpstoxHistoricalClient(tokenStorage = tokenStorage, okHttpClient = offlineHttp, backoffDelayFn = {}),
                 upstoxOptionChainClient = UpstoxOptionChainClient(tokenStorage = tokenStorage, okHttpClient = offlineHttp, backoffDelayFn = {})
             )
-            val store = ViewModelStore()
             store.put("vm", vm)
 
             vm.refreshMarketData()
@@ -743,8 +749,8 @@ class Bug07DecisionFactorsAndCalendarTest {
             assertEquals(DataStatus.UNAVAILABLE, f15.dataStatus)
             assertEquals(0L, f15.lastUpdatedEpochMs)
 
-            store.clear()
         } finally {
+            clearAndAwait(store)
             Dispatchers.resetMain()
         }
     }

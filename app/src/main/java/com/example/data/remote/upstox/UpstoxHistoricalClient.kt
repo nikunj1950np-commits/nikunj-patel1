@@ -120,6 +120,8 @@ class UpstoxHistoricalClient(
     }
     private val inFlightRequests = ConcurrentHashMap<InFlightRequestKey, CompletableDeferred<UpstoxCandleFetchResult>>()
 
+    fun currentCacheGeneration(): Long = synchronized(cacheLock) { cacheGeneration }
+
     fun clearCache() {
         synchronized(cacheLock) {
             cacheGeneration++
@@ -195,7 +197,8 @@ class UpstoxHistoricalClient(
     suspend fun fetchStockChartCandles(
         instrumentKey: String,
         timeframe: ChartTimeframe,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        expectedCacheGeneration: Long? = null
     ): UpstoxCandleFetchResult = withContext(Dispatchers.IO) {
         val nowMs = nowProviderMs()
         val spec = timeframeSpec(timeframe)
@@ -215,21 +218,40 @@ class UpstoxHistoricalClient(
             )
         }
 
-        val token = tokenStorage.getAnalyticsToken()
-        if (token.isNullOrBlank()) {
-            return@withContext UpstoxCandleFetchResult(
-                instrumentKey = instrumentKey,
-                timeframe = timeframe,
-                apiStatus = UpstoxHistoricalApiStatus.UNCONFIGURED,
-                candles = emptyList(),
-                bars = emptyList(),
-                fetchedAtMs = nowMs,
-                historicalCandleCount = 0,
-                intradayCandleCount = 0,
-                lastHistoricalCandleTimestampMs = null,
-                missingIntervalCount = 0,
-                errorMessage = "Upstox Analytics Token not configured"
-            )
+        val (token, requestCacheGen) = synchronized(cacheLock) {
+            val capturedGen = cacheGeneration
+            if (expectedCacheGeneration != null && capturedGen != expectedCacheGeneration) {
+                return@withContext UpstoxCandleFetchResult(
+                    instrumentKey = instrumentKey,
+                    timeframe = timeframe,
+                    apiStatus = UpstoxHistoricalApiStatus.UNCONFIGURED,
+                    candles = emptyList(),
+                    bars = emptyList(),
+                    fetchedAtMs = nowMs,
+                    historicalCandleCount = 0,
+                    intradayCandleCount = 0,
+                    lastHistoricalCandleTimestampMs = null,
+                    missingIntervalCount = 0,
+                    errorMessage = "Session changed before historical fetch started"
+                )
+            }
+            val capturedToken = tokenStorage.getAnalyticsToken()
+            if (capturedToken.isNullOrBlank()) {
+                return@withContext UpstoxCandleFetchResult(
+                    instrumentKey = instrumentKey,
+                    timeframe = timeframe,
+                    apiStatus = UpstoxHistoricalApiStatus.UNCONFIGURED,
+                    candles = emptyList(),
+                    bars = emptyList(),
+                    fetchedAtMs = nowMs,
+                    historicalCandleCount = 0,
+                    intradayCandleCount = 0,
+                    lastHistoricalCandleTimestampMs = null,
+                    missingIntervalCount = 0,
+                    errorMessage = "Upstox Analytics Token not configured"
+                )
+            }
+            capturedToken to capturedGen
         }
 
         val istDateFmt = newIstDateFormat("yyyy-MM-dd")
@@ -243,14 +265,13 @@ class UpstoxHistoricalClient(
             SWING_CACHE_TTL_MS
         }
 
-        val requestCacheGen: Long = synchronized(cacheLock) {
-            if (!forceRefresh) {
+        synchronized(cacheLock) {
+            if (cacheGeneration == requestCacheGen && !forceRefresh) {
                 val cached = lruCache[cacheKey]
                 if (cached != null && (nowMs - cached.cachedAtMs) <= ttlMs) {
                     return@withContext cached.result.copy(fromCache = true)
                 }
             }
-            cacheGeneration
         }
 
         // In-flight deduplication scoped per (cacheKey, cacheGeneration) so old requests never collide with new sessions
@@ -275,7 +296,7 @@ class UpstoxHistoricalClient(
             currentCoroutineContext().ensureActive()
             if (fetched.apiStatus == UpstoxHistoricalApiStatus.SUCCESS || fetched.candles.isNotEmpty()) {
                 synchronized(cacheLock) {
-                    if (cacheGeneration == requestCacheGen && tokenStorage.isTokenConfigured()) {
+                    if (cacheGeneration == requestCacheGen && tokenStorage.getAnalyticsToken() == token) {
                         lruCache[cacheKey] = CachedFetchEntry(nowMs, fetched)
                     }
                 }

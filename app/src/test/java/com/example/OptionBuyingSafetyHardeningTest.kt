@@ -9,11 +9,15 @@ import com.example.domain.engine.OhlcvBar
 import com.example.domain.engine.SensexOptionSignalEngine
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.DataStatus
+import com.example.domain.model.DerivativesChainSnapshot
 import com.example.domain.model.IndexQuote
 import com.example.domain.model.IntradayTipAction
+import com.example.domain.model.MarketBreadthSummary
+import com.example.domain.model.MarketUniverse
 import com.example.domain.model.NiftySignalAction
 import com.example.domain.model.NiftySignalTier
 import com.example.domain.model.OptionBuildupType
+import com.example.domain.model.OptionChainStrikeRow
 import com.example.domain.model.OptionContractCandidate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -145,26 +149,33 @@ class OptionBuyingSafetyHardeningTest {
         assertEquals(NiftySignalAction.WAIT, result.action)
         assertEquals(NiftySignalTier.WAIT, result.tier)
         assertNull(result.entryPrice)
+        assertTrue(result.invalidationReasons.any { it.contains("bid", ignoreCase = true) })
     }
 
     @Test
     fun nullAsk_failsClosedToWait() {
         val result = evalNiftyWithCandidate(validNiftyCeCandidate(bid = 119.5, ask = null))
         assertEquals(NiftySignalAction.WAIT, result.action)
+        assertEquals(NiftySignalTier.WAIT, result.tier)
         assertNull(result.entryPrice)
+        assertTrue(result.invalidationReasons.any { it.contains("ask", ignoreCase = true) })
     }
 
     @Test
     fun zeroBid_failsClosedToWait() {
         val result = evalNiftyWithCandidate(validNiftyCeCandidate(bid = 0.0, ask = 120.5))
         assertEquals(NiftySignalAction.WAIT, result.action)
+        assertEquals(NiftySignalTier.WAIT, result.tier)
         assertNull(result.entryPrice)
+        assertTrue(result.invalidationReasons.any { it.contains("bid", ignoreCase = true) })
     }
 
     @Test
     fun spreadAboveCap_failsClosedToWait() {
         val result = evalNiftyWithCandidate(validNiftyCeCandidate(ltp = 100.0, bid = 95.0, ask = 105.0))
         assertEquals(NiftySignalAction.WAIT, result.action)
+        assertEquals(NiftySignalTier.WAIT, result.tier)
+        assertNull(result.entryPrice)
         assertTrue(result.invalidationReasons.any { it.contains("spread", ignoreCase = true) })
     }
 
@@ -172,6 +183,9 @@ class OptionBuyingSafetyHardeningTest {
     fun restOnlyOptionPremium_downgradesToWaitWithPremiumNotLive() {
         val result = evalNiftyWithCandidate(validNiftyCeCandidate(dataStatus = DataStatus.REST_SNAPSHOT))
         assertEquals(NiftySignalAction.WAIT, result.action)
+        assertEquals(NiftySignalTier.WAIT, result.tier)
+        assertNull(result.entryPrice)
+        assertFalse(result.isLiveFreshData)
         assertEquals(DataStatus.REST_SNAPSHOT, result.dataStatus)
         assertTrue(result.entryStatus3m.contains("premium not live", ignoreCase = true))
     }
@@ -181,6 +195,8 @@ class OptionBuyingSafetyHardeningTest {
         val staleTs = nowMs - OptionTradingCostConfig.OPTION_TICK_MAX_AGE_MS - 1L
         val result = evalNiftyWithCandidate(validNiftyCeCandidate(exchangeTimestampMs = staleTs))
         assertEquals(NiftySignalAction.WAIT, result.action)
+        assertEquals(NiftySignalTier.WAIT, result.tier)
+        assertNull(result.entryPrice)
         assertTrue(result.entryStatus3m.contains("premium not live", ignoreCase = true))
     }
 
@@ -188,6 +204,8 @@ class OptionBuyingSafetyHardeningTest {
     fun expiredContract_failsClosedToWait() {
         val result = evalNiftyWithCandidate(validNiftyCeCandidate(expiryDate = "2026-11-26"))
         assertEquals(NiftySignalAction.WAIT, result.action)
+        assertEquals(NiftySignalTier.WAIT, result.tier)
+        assertNull(result.entryPrice)
         assertTrue(result.invalidationReasons.any { it.contains("expired", ignoreCase = true) })
     }
 
@@ -207,6 +225,8 @@ class OptionBuyingSafetyHardeningTest {
             optionCandidates = emptyList()
         )
         assertEquals(NiftySignalAction.NO_TRADE, result.action)
+        assertEquals(NiftySignalTier.NO_TRADE, result.tier)
+        assertNull(result.entryPrice)
         assertEquals(DataStatus.UNAVAILABLE, result.dataStatus)
     }
 
@@ -252,41 +272,144 @@ class OptionBuyingSafetyHardeningTest {
 
     @Test
     fun intradayTip_showsNoCeOrPeLabel_optionB() {
-        val bars15m = generateBullishBars(45, 24000.0, 15.0, 900L)
-        val lastBar = bars15m.last()
+        val tipNowMs = Calendar.getInstance(istTz).apply {
+            clear()
+            set(2026, Calendar.DECEMBER, 2, 13, 0, 0)
+        }.timeInMillis
+        val priorStartSec = Calendar.getInstance(istTz).apply {
+            clear()
+            set(2026, Calendar.DECEMBER, 1, 9, 15, 0)
+        }.timeInMillis / 1000L
+        val sessionStartSec = Calendar.getInstance(istTz).apply {
+            clear()
+            set(2026, Calendar.DECEMBER, 2, 9, 15, 0)
+        }.timeInMillis / 1000L
+
+        // Build 25 prior-session + 15 current-session 15m HH/HL bars ending cleanly before 13:00 IST
+        val totalSpan = 420.0
+        val priorUnits = List(25) { i -> if (i % 5 == 3) -0.8 else 1.5 }
+        val sessionUnits = listOf(
+            1.6, 1.8, -1.2, -1.0,
+            2.2, 2.2, 1.8, -1.2,
+            2.2, 2.2, -1.0,
+            2.5, 2.8, 3.0, 3.2
+        )
+        val allUnits = priorUnits + sessionUnits
+        val unitScale = totalSpan / allUnits.sum()
+        val bars15m = mutableListOf<OhlcvBar>()
+        var cur = 24050.0
+        allUnits.forEachIndexed { idx, u ->
+            val open = cur
+            val close = open + u * unitScale
+            val isPrior = idx < 25
+            val localIdx = if (isPrior) idx else idx - 25
+            val ts = (if (isPrior) priorStartSec else sessionStartSec) + localIdx * 900L
+            val highExtra = if (isPrior) 24470.0 * 0.0005 else 24470.0 * if (localIdx == 1 || localIdx == 6 || localIdx == 9) 0.0010 else 0.0003
+            val lowExtra = if (isPrior) 24470.0 * 0.0005 else 24470.0 * if (localIdx == 3 || localIdx == 7 || localIdx == 10) 0.0010 else 0.0003
+            bars15m += OhlcvBar(
+                timestampSec = ts,
+                open = open,
+                high = maxOf(open, close) + highExtra,
+                low = minOf(open, close) - lowExtra,
+                close = close,
+                volume = if (isPrior) 400_000L + localIdx * 5_000L else if (localIdx >= 11) 900_000L else 450_000L
+            )
+            cur = close
+        }
+
         val indexQuote = IndexQuote(
             symbol = "^NSEI",
             nameEn = "NIFTY 50",
             nameHi = "निफ्टी 50",
-            price = lastBar.close + 5.0,
-            previousClose = 24000.0,
-            change = (lastBar.close + 5.0) - 24000.0,
-            changePercent = 1.8,
-            dayHigh = lastBar.high + 10.0,
-            dayLow = 23990.0,
-            lastUpdatedEpochMs = nowMs - 1_000L,
+            price = 24500.0,
+            previousClose = 24320.0,
+            change = 180.0,
+            changePercent = 0.74,
+            dayHigh = 24550.0,
+            dayLow = 24350.0,
+            lastUpdatedEpochMs = tipNowMs,
             dataStatus = DataStatus.LIVE,
-            source = "TEST"
+            source = "Upstox V3 (NSE)"
+        )
+        val derivatives = DerivativesChainSnapshot(
+            indexName = "NIFTY",
+            futuresOi = 12_000_000L,
+            futuresOiChangePct = 3.5,
+            pcr = 1.25,
+            maxPainStrike = 24500.0,
+            highestCallOiStrike = 24800.0,
+            highestPutOiStrike = 24300.0,
+            callWritingChange = 500_000L,
+            putWritingChange = 1_200_000L,
+            dataStatus = DataStatus.LIVE,
+            source = "NSE",
+            lastUpdatedEpochMs = tipNowMs,
+            statusNote = "Live derivative session",
+            expiryDate = "2026-12-10",
+            underlyingPrice = 24500.0,
+            strikeRows = listOf(
+                OptionChainStrikeRow(
+                    strikePrice = 24500.0,
+                    ceLtp = 145.5,
+                    ceChange = 35.0,
+                    ceOi = 1_200_000L,
+                    ceChangeInOi = -50_000L,
+                    ceVolume = 800_000L,
+                    ceIv = 13.2,
+                    ceBuildup = OptionBuildupType.SHORT_COVERING,
+                    peLtp = 95.0,
+                    peChange = -25.0,
+                    peOi = 1_850_000L,
+                    peChangeInOi = 120_000L,
+                    peVolume = 950_000L,
+                    peIv = 14.1,
+                    peBuildup = OptionBuildupType.SHORT_BUILDUP,
+                    isAtm = true
+                )
+            )
+        )
+        val breadth = MarketBreadthSummary(
+            universe = MarketUniverse.NIFTY_50,
+            trackedCount = 50,
+            officialCount = 50,
+            advancing = 38,
+            declining = 10,
+            unchanged = 2,
+            advancingPct = 76.0,
+            decliningPct = 20.0,
+            adRatio = 3.8,
+            indexChangePercent = 0.74,
+            overallStrengthEn = "Bullish",
+            overallStrengthHi = "तेजी",
+            coverageNote = "Full official universe",
+            dataStatus = DataStatus.LIVE,
+            source = "NSE",
+            lastUpdatedEpochMs = tipNowMs
         )
         val tips = AdvancedTradingEngine.generateIntradayTips(
             indices = mapOf("^NSEI" to indexQuote),
             indexDailyBars = emptyMap(),
             stockQuotes = emptyMap(),
-            breadthByUniverse = emptyMap(),
-            niftyDerivatives = null,
+            breadthByUniverse = mapOf(MarketUniverse.NIFTY_50 to breadth),
+            niftyDerivatives = derivatives,
             bankNiftyDerivatives = null,
-            nowEpochMs = nowMs,
+            nowEpochMs = tipNowMs,
             timeframe = ChartTimeframe.M15,
             intradayBarsBySymbol = mapOf("^NSEI" to bars15m)
         )
         assertTrue(tips.isNotEmpty())
         val niftyTip = tips.first { it.symbol == "^NSEI" }
-        assertTrue(niftyTip.action != IntradayTipAction.BUY_CE && niftyTip.action != IntradayTipAction.BUY_PE)
+        assertEquals(IntradayTipAction.BULLISH_INDEX_BIAS, niftyTip.action)
         assertNull(niftyTip.recommendedStrike)
         assertNull(niftyTip.optionType)
         assertNull(niftyTip.optionPremium)
-        assertFalse(niftyTip.setupType.contains("BUY CE", ignoreCase = true))
-        assertFalse(niftyTip.setupType.contains("BUY PE", ignoreCase = true))
+        assertNull(niftyTip.optionExpiry)
+        assertNull(niftyTip.entryZoneLow)
+        assertNull(niftyTip.stopLoss)
+        assertNull(niftyTip.target1)
+        val cePeRegex = Regex("""\b(CE|PE)\b""", RegexOption.IGNORE_CASE)
+        assertFalse("setupType must not contain CE/PE label: ${niftyTip.setupType}", cePeRegex.containsMatchIn(niftyTip.setupType))
+        assertFalse("trendSummary must not contain CE/PE label: ${niftyTip.trendSummary}", cePeRegex.containsMatchIn(niftyTip.trendSummary))
     }
 
     @Test
@@ -296,6 +419,8 @@ class OptionBuyingSafetyHardeningTest {
             validNiftyCeCandidate(ltp = 10.0, bid = 9.9, ask = 10.1, lotSize = 25)
         )
         assertEquals(NiftySignalAction.NO_TRADE, result.action)
+        assertEquals(NiftySignalTier.NO_TRADE, result.tier)
+        assertNull(result.entryPrice)
         assertTrue(result.invalidationReasons.any { it.contains("R/R", ignoreCase = true) })
     }
 

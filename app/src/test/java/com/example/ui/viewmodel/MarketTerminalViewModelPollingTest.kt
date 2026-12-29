@@ -176,7 +176,6 @@ class MarketTerminalViewModelPollingTest {
                 runCurrent()
             }
         } finally {
-            gate.complete(Unit)
             Dispatchers.resetMain()
         }
     }

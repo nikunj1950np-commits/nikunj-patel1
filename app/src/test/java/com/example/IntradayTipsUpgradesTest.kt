@@ -289,6 +289,41 @@ class IntradayTipsUpgradesTest {
             "Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false",
             tips.isEmpty()
         )
+
+        // Option (a): directly verify pure stock-tip directional vs sideways WAIT logic with FeatureFlags OFF
+        val m15Min = AdvancedTradingEngine.resolveTimeframeMinutes(com.example.domain.model.ChartTimeframe.M15)
+        val m15Label = com.example.domain.model.ChartTimeframe.M15.label
+        val bullVal = AdvancedTradingEngine.validateBarsForTimeframe(bullReliance15mBars, m15Min, m15Label, now)
+        val bullTip = AdvancedTradingEngine.evaluateStockTip(
+            stock = bullStock,
+            marketBreadth = null,
+            nowEpochMs = now,
+            confirmedBars = bullVal.confirmedBars,
+            timeframeLabel = m15Label,
+            timeframeMinutes = m15Min,
+            barValidation = bullVal
+        )
+        assertEquals(IntradayTipAction.BUY_STOCK, bullTip.action)
+        assertNotNull(bullTip.entryZoneLow)
+        assertNotNull(bullTip.stopLoss)
+        assertNotNull(bullTip.target1)
+
+        val flatVal = AdvancedTradingEngine.validateBarsForTimeframe(flatTcs15mBars, m15Min, m15Label, now)
+        val flatTip = AdvancedTradingEngine.evaluateStockTip(
+            stock = flatStock,
+            marketBreadth = null,
+            nowEpochMs = now,
+            confirmedBars = flatVal.confirmedBars,
+            timeframeLabel = m15Label,
+            timeframeMinutes = m15Min,
+            barValidation = flatVal
+        )
+        assertTrue(
+            "Flat/sideways stock must remain WAIT or NO_TRADE, got ${flatTip.action}",
+            flatTip.action == IntradayTipAction.WAIT || flatTip.action == IntradayTipAction.NO_TRADE
+        )
+        assertNull(flatTip.entryZoneLow)
+        assertNull(flatTip.stopLoss)
     }
 
     @Test
@@ -431,6 +466,43 @@ class IntradayTipsUpgradesTest {
             "Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false",
             tips.isEmpty()
         )
+
+        // Option (a): directly verify 3m indicator snapshot + false-breakout trap rejection with FeatureFlags OFF
+        val m3Min = AdvancedTradingEngine.resolveTimeframeMinutes(com.example.domain.model.ChartTimeframe.M3)
+        val m3Label = com.example.domain.model.ChartTimeframe.M3.label
+        val bull3mVal = AdvancedTradingEngine.validateBarsForTimeframe(bars3m, m3Min, m3Label, now)
+        val bull3mTip = AdvancedTradingEngine.evaluateStockTip(
+            stock = bullStock,
+            marketBreadth = null,
+            nowEpochMs = now,
+            confirmedBars = bull3mVal.confirmedBars,
+            timeframeLabel = m3Label,
+            timeframeMinutes = m3Min,
+            barValidation = bull3mVal
+        )
+        assertEquals(IntradayTipAction.BUY_STOCK, bull3mTip.action)
+        assertTrue("Expected EMA9 in snapshot: ${bull3mTip.indicatorSnapshotSummary}", bull3mTip.indicatorSnapshotSummary.contains("EMA9"))
+        assertTrue("Expected VWAP in snapshot: ${bull3mTip.indicatorSnapshotSummary}", bull3mTip.indicatorSnapshotSummary.contains("VWAP ₹"))
+        assertTrue("Expected RSI in snapshot: ${bull3mTip.indicatorSnapshotSummary}", bull3mTip.indicatorSnapshotSummary.contains("RSI"))
+        assertTrue("Expected MACD in snapshot: ${bull3mTip.indicatorSnapshotSummary}", bull3mTip.indicatorSnapshotSummary.contains("MACD"))
+        assertTrue("Expected ATR in snapshot: ${bull3mTip.indicatorSnapshotSummary}", bull3mTip.indicatorSnapshotSummary.contains("ATR"))
+
+        val trap3mVal = AdvancedTradingEngine.validateBarsForTimeframe(trapBars, m3Min, m3Label, now)
+        val trap3mTip = AdvancedTradingEngine.evaluateStockTip(
+            stock = trapStock,
+            marketBreadth = null,
+            nowEpochMs = now,
+            confirmedBars = trap3mVal.confirmedBars,
+            timeframeLabel = m3Label,
+            timeframeMinutes = m3Min,
+            barValidation = trap3mVal
+        )
+        assertTrue(
+            "False breakout trap must be NO_TRADE or WAIT, got ${trap3mTip.action}",
+            trap3mTip.action == IntradayTipAction.NO_TRADE || trap3mTip.action == IntradayTipAction.WAIT
+        )
+        assertNull(trap3mTip.entryZoneLow)
+        assertNull(trap3mTip.stopLoss)
     }
 
     @Test
@@ -487,6 +559,53 @@ class IntradayTipsUpgradesTest {
             "Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false",
             tips.isEmpty()
         )
+
+        // Option (a): directly verify delayed, stale LIVE, and unavailable suppression with FeatureFlags OFF
+        val m15Min = AdvancedTradingEngine.resolveTimeframeMinutes(com.example.domain.model.ChartTimeframe.M15)
+        val m15Label = com.example.domain.model.ChartTimeframe.M15.label
+        val emptyVal = AdvancedTradingEngine.validateBarsForTimeframe(emptyList(), m15Min, m15Label, now)
+
+        val delayedTip = AdvancedTradingEngine.evaluateStockTip(
+            stock = delayedBull,
+            marketBreadth = null,
+            nowEpochMs = now,
+            confirmedBars = emptyVal.confirmedBars,
+            timeframeLabel = m15Label,
+            timeframeMinutes = m15Min,
+            barValidation = emptyVal
+        )
+        assertEquals(IntradayTipAction.WAIT, delayedTip.action)
+        assertTrue(delayedTip.isDataDelayedOrStale)
+        assertNull(delayedTip.entryZoneLow)
+        assertNull(delayedTip.stopLoss)
+
+        val staleLiveTip = AdvancedTradingEngine.evaluateStockTip(
+            stock = staleLiveBull,
+            marketBreadth = null,
+            nowEpochMs = now,
+            confirmedBars = emptyVal.confirmedBars,
+            timeframeLabel = m15Label,
+            timeframeMinutes = m15Min,
+            barValidation = emptyVal
+        )
+        assertEquals(IntradayTipAction.WAIT, staleLiveTip.action)
+        assertTrue(staleLiveTip.isDataDelayedOrStale)
+        assertNull(staleLiveTip.entryZoneLow)
+        assertNull(staleLiveTip.stopLoss)
+
+        val unavailableTip = AdvancedTradingEngine.evaluateStockTip(
+            stock = unavailableBull,
+            marketBreadth = null,
+            nowEpochMs = now,
+            confirmedBars = emptyVal.confirmedBars,
+            timeframeLabel = m15Label,
+            timeframeMinutes = m15Min,
+            barValidation = emptyVal
+        )
+        assertEquals(IntradayTipAction.NO_TRADE, unavailableTip.action)
+        assertTrue(unavailableTip.isDataDelayedOrStale)
+        assertNull(unavailableTip.entryZoneLow)
+        assertNull(unavailableTip.stopLoss)
     }
 
     @Test

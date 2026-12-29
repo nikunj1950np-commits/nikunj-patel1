@@ -599,6 +599,44 @@ class AdvancedTradingEngineFix2bStep2FinalHardeningTest {
             intradayBarsBySymbol = mapOf("RELIANCE.NS" to bearBars)
         )
         assertTrue("Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false", sellStockTips.isEmpty())
+
+        // Option (a): directly verify BUY_STOCK and SELL_STOCK retain legitimate candle summary with FeatureFlags OFF
+        val m5Min = AdvancedTradingEngine.resolveTimeframeMinutes(ChartTimeframe.M5)
+        val bullVal = AdvancedTradingEngine.validateBarsForTimeframe(bullBars, m5Min, ChartTimeframe.M5.label, bullNowMs)
+        val buyStockTip = AdvancedTradingEngine.evaluateStockTip(
+            stock = liveStockQuote("RELIANCE.NS", bullSpot, bullNowMs),
+            marketBreadth = bullBreadth(bullNowMs),
+            nowEpochMs = bullNowMs,
+            confirmedBars = bullVal.confirmedBars,
+            timeframeLabel = ChartTimeframe.M5.label,
+            timeframeMinutes = m5Min,
+            barValidation = bullVal
+        )
+        assertEquals(IntradayTipAction.BUY_STOCK, buyStockTip.action)
+        assertEquals(expectedBullSummary, buyStockTip.candlePatternSummary)
+
+        val (bearSup, bearRes) = MarketDecisionEngine.computeSupportResistanceLevels(bearBars, bearSpot)
+        val expectedBearSummary = TechnicalIndicatorEngine.analyzePriceActionPatterns(
+            bearBars, bearSpot, bearSup, bearRes
+        ).summary
+        val bearVal = AdvancedTradingEngine.validateBarsForTimeframe(bearBars, m5Min, ChartTimeframe.M5.label, bearNowMs)
+        val sellStockTip = AdvancedTradingEngine.evaluateStockTip(
+            stock = liveStockQuote(
+                symbol = "RELIANCE.NS",
+                price = bearSpot,
+                nowMs = bearNowMs,
+                previousClose = bearSpot * 1.015,
+                changePct = -1.45
+            ),
+            marketBreadth = bearBreadth(bearNowMs),
+            nowEpochMs = bearNowMs,
+            confirmedBars = bearVal.confirmedBars,
+            timeframeLabel = ChartTimeframe.M5.label,
+            timeframeMinutes = m5Min,
+            barValidation = bearVal
+        )
+        assertEquals(IntradayTipAction.SELL_STOCK, sellStockTip.action)
+        assertEquals(expectedBearSummary, sellStockTip.candlePatternSummary)
     }
 
     // 7. Null index spot produces NO_TRADE + UNAVAILABLE

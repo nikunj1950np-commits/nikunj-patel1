@@ -25,7 +25,9 @@ import com.example.ui.screens.WatchlistAndSettingsScreen
 import com.example.ui.theme.IndiaUsWatchTheme
 import com.example.ui.viewmodel.AsyncPanelState
 import com.example.ui.viewmodel.TerminalUiState
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -129,7 +131,9 @@ class IiflReadOnlyIntegrationTest {
             )
         )
         val repo = IiflReadOnlyRepository(settingsStore = store, baseOkHttpClient = fakeClient)
-        kotlinx.coroutines.delay(50L)
+        withTimeout(5_000L) {
+            repo.settings.first { it.backendBaseUrl.isNotBlank() }
+        }
 
         val health = repo.testBackendConnection()
         assertTrue(health is IiflResult.Success)

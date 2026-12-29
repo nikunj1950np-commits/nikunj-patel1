@@ -252,7 +252,8 @@ object AdvancedTradingEngine {
         null -> null
     }
 
-    private fun validateBarsForTimeframe(
+    @androidx.annotation.VisibleForTesting
+    internal fun validateBarsForTimeframe(
         intradayBars: List<OhlcvBar>,
         timeframeMinutes: Int?,
         timeframeLabel: String,
@@ -885,7 +886,8 @@ object AdvancedTradingEngine {
         )
     }
 
-    private fun evaluateStockTip(
+    @androidx.annotation.VisibleForTesting
+    internal fun evaluateStockTip(
         stock: StockQuote,
         marketBreadth: MarketBreadthSummary?,
         nowEpochMs: Long,

@@ -643,6 +643,12 @@ class Step1ASensexCoreSpotAndCandleTest {
         }
     }"""
 
+    private fun clearAndAwait(store: ViewModelStore) {
+        val vms = store.keys().mapNotNull { store[it] as? MarketTerminalViewModel }
+        store.clear()
+        vms.forEach { it.awaitScopeCompletionForTest() }
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `8 BUG-12A clearUpstoxAnalyticsToken cancels warmup jobs, clears registry cooldown cache, and resets SENSEX telemetry`() = runBlocking {
@@ -824,7 +830,7 @@ class Step1ASensexCoreSpotAndCandleTest {
             assertTrue("Expected cache miss after token clear to issue fresh HTTP request(s)", sensex3mCalls.get() > sensex3mCallsBeforeClear)
         } finally {
             jobScope.cancel()
-            store.clear()
+            clearAndAwait(store)
             Dispatchers.resetMain()
         }
     }
@@ -887,7 +893,7 @@ class Step1ASensexCoreSpotAndCandleTest {
                 ),
                 tickTs
             )
-            withTimeout(2_000L) {
+            withTimeout(10_000L) {
                 while (vmV3.uiState.value.indices["^BSESN"] == null) {
                     yield()
                 }
@@ -931,8 +937,8 @@ class Step1ASensexCoreSpotAndCandleTest {
             assertEquals("Yahoo Finance", afterExtClear?.source)
             assertEquals(81300.0, afterExtClear?.price ?: 0.0, 0.001)
         } finally {
-            storeV3.clear()
-            storeExt.clear()
+            clearAndAwait(storeV3)
+            clearAndAwait(storeExt)
             Dispatchers.resetMain()
         }
     }
@@ -1042,7 +1048,7 @@ class Step1ASensexCoreSpotAndCandleTest {
             assertEquals(0, vm.coreWarmupInFlightJobCountForTest())
             assertEquals(0, vm.coreWarmupLastAttemptMsCountForTest())
         } finally {
-            store.clear()
+            clearAndAwait(store)
             Dispatchers.resetMain()
         }
     }
@@ -1148,7 +1154,7 @@ class Step1ASensexCoreSpotAndCandleTest {
                 vm.uiState.value.stockAnalysisState is AsyncPanelState.Success
             )
         } finally {
-            store.clear()
+            clearAndAwait(store)
             Dispatchers.resetMain()
         }
     }
@@ -1202,7 +1208,7 @@ class Step1ASensexCoreSpotAndCandleTest {
             assertFalse(vm.uiState.value.upstoxTokenConfigured)
             assertEquals(genBefore + 1L, vm.currentCoreWarmupSessionGenerationForTest())
         } finally {
-            store.clear()
+            clearAndAwait(store)
             Dispatchers.resetMain()
         }
     }
@@ -1295,7 +1301,7 @@ class Step1ASensexCoreSpotAndCandleTest {
             releaseProvider.complete(Unit)
             Unit
         } finally {
-            store.clear()
+            clearAndAwait(store)
             Dispatchers.resetMain()
         }
     }
