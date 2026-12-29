@@ -75,7 +75,13 @@ jobs:
           fi
 
       - name: Prepare debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64_SECRET: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
+          if [ ! -f debug.keystore ] && [ -n "$DEBUG_KEYSTORE_BASE64_SECRET" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64_SECRET" | tr -d '\r\n ' | base64 -d > debug.keystore || rm -f debug.keystore
+            echo "Using debug keystore from GitHub Secret DEBUG_KEYSTORE_BASE64."
+          fi
           if [ ! -f debug.keystore ] && [ -s debug.keystore.base64 ]; then
             tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
           fi
