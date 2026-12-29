@@ -8,6 +8,7 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Co
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 
 class GoogleAuthFlowTest {
@@ -67,6 +68,11 @@ class GoogleAuthFlowTest {
         val json = gsFile.readText()
         assertTrue(json.contains("\"package_name\": \"com.aistudio.indiauswatch.k7m4px\""))
         assertTrue(json.contains("\"client_type\": 3"))
+
+        // The certificate hash is the developer's local debug keystore SHA-1, registered with Firebase.
+        // CI uses a placeholder config and a freshly generated keystore, so this check only applies locally.
+        Assume.assumeFalse("CI placeholder google-services.json has no registered certificate", json.contains("CI_PLACEHOLDER"))
+        Assume.assumeFalse("CI generates its own debug keystore", System.getenv("CI") == "true")
         assertTrue(json.contains("\"certificate_hash\": \"949962f2cbda973fc7d82c1e212a4f725abb3af9\""))
     }
 }
