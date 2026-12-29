@@ -255,6 +255,17 @@ fun TradeConfirmationAndOptionsScreen(
                     Phase60OptionsIntelligenceCard(phase60Analysis, isHindi)
                 }
 
+                // Risk Manager, Budget Manager, Entry/Exit Timer (advisory only)
+                item {
+                    TradePlannerCard(
+                        candidateLabel = phase60Analysis.recommendedCandidate?.tradingLabel,
+                        premium = phase60Analysis.recommendedCandidate?.ltp,
+                        premiumIsLive = chain?.dataStatus == DataStatus.LIVE,
+                        lotSize = phase60Analysis.lotSize,
+                        nowEpochMs = System.currentTimeMillis()
+                    )
+                }
+
                 // Section (5) CE Opportunities
                 item {
                     OptionCandidatesCard(
