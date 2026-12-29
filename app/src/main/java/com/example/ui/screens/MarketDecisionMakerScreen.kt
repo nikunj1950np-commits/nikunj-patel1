@@ -838,7 +838,7 @@ private fun MarketFactorRowCard(factor: MarketFactorItem, isHindi: Boolean) {
                         if (timePart.startsWith("12:00 AM")) {
                             "D1 Date: ${formatted.substringBeforeLast(", ")}"
                         } else {
-                            "Updated: $formatted"
+                            if (factor.id == "INDIA_US_NEWS") "Latest headline: $formatted" else "Updated: $formatted"
                         }
                     } else factor.detailNote.ifBlank { "No timestamp: source not connected" },
                     style = MaterialTheme.typography.labelSmall,

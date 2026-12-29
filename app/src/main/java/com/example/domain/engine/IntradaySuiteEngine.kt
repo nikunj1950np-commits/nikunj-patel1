@@ -543,7 +543,8 @@ object IntradaySuiteEngine {
     ): SectorRotationIntelligence {
         val niftyPct = niftyQuote?.changePercent
         val benchmark = niftyPct ?: 0.0
-        val ranked = sectorMetrics.map { sec ->
+        // Sectors without enough data are excluded, so a missing 0% never ranks as a real sector move.
+        val ranked = sectorMetrics.filter { it.hasSufficientData }.map { sec ->
             val rs = sec.pctChange - benchmark
             val topStr = sec.strongestStock?.let { "${it.shortSymbol} (${fmtSignedPct(it.changePercent)})" } ?: "—"
             val weakStr = sec.weakestStock?.let { "${it.shortSymbol} (${fmtSignedPct(it.changePercent)})" } ?: "—"

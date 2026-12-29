@@ -1882,6 +1882,12 @@ object AdvancedTradingEngine {
             new52WeekHighs = new52Highs,
             new52WeekLows = new52Lows,
             isBullishBreadth = adv >= dec,
+            isSufficientCoverage = officialCount > 0 &&
+                constituents.size * 100.0 / officialCount >= when (universe) {
+                    MarketUniverse.NIFTY_50 -> 90.0
+                    MarketUniverse.NIFTY_500 -> 80.0
+                    else -> 75.0
+                },
             strongestStocks = constituents.take(5),
             weakestStocks = constituents.takeLast(5).reversed(),
             constituents = constituents,

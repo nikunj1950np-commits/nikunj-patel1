@@ -304,7 +304,8 @@ object MarketAnalyticsEngine {
                 weakestStock = weakest,
                 trend = trend,
                 proxyMoneyFlowScore = proxyFlow,
-                strengthDeltaFromPrev = delta
+                strengthDeltaFromPrev = delta,
+                hasSufficientData = isSufficientSectorCoverage
             )
         }.sortedByDescending { it.pctChange }
     }
