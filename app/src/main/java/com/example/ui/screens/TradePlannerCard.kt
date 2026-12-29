@@ -6,7 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.weight
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -29,7 +29,6 @@ import com.example.ui.theme.BullishEmerald
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.SaffronAmber
 import java.util.Locale
-import androidx.compose.foundation.shape.RoundedCornerShape
 
 /**
  * Advisory trade planner for a NIFTY / SENSEX option BUY: position sizing (Risk Manager + Budget Manager)
