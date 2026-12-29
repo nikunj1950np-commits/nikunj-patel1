@@ -681,8 +681,8 @@ class Step1ASensexCoreSpotAndCandleTest {
                 timeframe = ChartTimeframe.M3,
                 forceRefresh = false
             )
-            assertEquals(UpstoxHistoricalApiStatus.SUCCESS, firstFetch.apiStatus)
-            assertFalse(firstFetch.fromCache)
+            assertEquals("L684", UpstoxHistoricalApiStatus.SUCCESS, firstFetch.apiStatus)
+            assertFalse("L685", firstFetch.fromCache)
             val callsAfterFirst = sensex3mCalls.get()
             assertTrue("Expected firstFetch to issue HTTP request(s)", callsAfterFirst > 0)
 
@@ -691,9 +691,9 @@ class Step1ASensexCoreSpotAndCandleTest {
                 timeframe = ChartTimeframe.M3,
                 forceRefresh = false
             )
-            assertEquals(UpstoxHistoricalApiStatus.SUCCESS, cachedFetch.apiStatus)
-            assertTrue(cachedFetch.fromCache)
-            assertEquals(callsAfterFirst, sensex3mCalls.get())
+            assertEquals("L694", UpstoxHistoricalApiStatus.SUCCESS, cachedFetch.apiStatus)
+            assertTrue("L695", cachedFetch.fromCache)
+            assertEquals("L696", callsAfterFirst, sensex3mCalls.get())
 
             val offlineHttp = mockHistoricalHttpClient { 404 to "{}" }
             val upstoxClient = UpstoxV3MarketDataClient(
@@ -735,8 +735,8 @@ class Step1ASensexCoreSpotAndCandleTest {
             }
             vm.registerCoreWarmupJobForTest(UpstoxInstrumentMapping.UPSTOX_KEY_SENSEX to 3, job3m, nowMs)
             vm.registerCoreWarmupJobForTest(UpstoxInstrumentMapping.UPSTOX_KEY_SENSEX to 15, job15m, nowMs)
-            assertTrue(vm.coreWarmupInFlightJobCountForTest() >= 2)
-            assertTrue(vm.coreWarmupLastAttemptMsCountForTest() >= 2)
+            assertTrue("L738", vm.coreWarmupInFlightJobCountForTest() >= 2)
+            assertTrue("L739", vm.coreWarmupLastAttemptMsCountForTest() >= 2)
             val genBefore = vm.currentCoreWarmupSessionGenerationForTest()
 
             // 3. Seed closed candles & push genuine SENSEX tick so telemetry fields are populated
@@ -825,8 +825,8 @@ class Step1ASensexCoreSpotAndCandleTest {
                 timeframe = ChartTimeframe.M3,
                 forceRefresh = false
             )
-            assertEquals(UpstoxHistoricalApiStatus.SUCCESS, afterClearFetch.apiStatus)
-            assertFalse(afterClearFetch.fromCache)
+            assertEquals("L828", UpstoxHistoricalApiStatus.SUCCESS, afterClearFetch.apiStatus)
+            assertFalse("L829", afterClearFetch.fromCache)
             assertTrue("Expected cache miss after token clear to issue fresh HTTP request(s)", sensex3mCalls.get() > sensex3mCallsBeforeClear)
         } finally {
             jobScope.cancel()
