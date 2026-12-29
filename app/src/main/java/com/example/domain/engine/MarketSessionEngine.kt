@@ -1,5 +1,6 @@
 package com.example.domain.engine
 
+import com.example.domain.config.ClockSkew
 import com.example.domain.model.DailyReportType
 import com.example.domain.model.DataStatus
 import com.example.domain.model.MarketSessionPhase
@@ -415,7 +416,7 @@ object MarketSessionEngine {
                 failureReasonHi = DataFreshnessFailure.MISSING_TIMESTAMP.reasonHi
             )
         }
-        if (dataTimestampEpochMs > nowEpochMs) {
+        if (dataTimestampEpochMs > nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS) {
             return DataValidationResult(
                 isValid = false,
                 effectiveStatus = dataStatus,
@@ -475,7 +476,7 @@ object MarketSessionEngine {
                 failureReasonHi = DataFreshnessFailure.MISSING_TIMESTAMP.reasonHi
             )
         }
-        if (dataTimestampEpochMs > nowEpochMs) {
+        if (dataTimestampEpochMs > nowEpochMs + ClockSkew.MAX_FUTURE_SKEW_MS) {
             return DataValidationResult(
                 isValid = false,
                 effectiveStatus = dataStatus,

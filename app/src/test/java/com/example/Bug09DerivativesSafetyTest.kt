@@ -5,6 +5,7 @@ import com.example.data.remote.upstox.UpstoxOptionChainResult
 import com.example.data.remote.upstox.UpstoxOptionLegData
 import com.example.data.remote.upstox.UpstoxOptionStrikeEntry
 import com.example.data.remote.upstox.toDerivativesChainSnapshot
+import com.example.domain.config.ClockSkew
 import com.example.domain.engine.AdvancedOptionsIntelligenceEngine
 import com.example.domain.engine.AdvancedTradingEngine
 import com.example.domain.engine.IntradaySuiteEngine
@@ -701,7 +702,7 @@ class Bug09DerivativesSafetyTest {
             DataStatus.STALE to (openMarketMs - 20_000L),
             DataStatus.UNAVAILABLE to (openMarketMs - 20_000L),
             DataStatus.LIVE to 0L,
-            DataStatus.LIVE to (openMarketMs + 1_000L),
+            DataStatus.LIVE to (openMarketMs + 5_000L),
             DataStatus.LIVE to (openMarketMs - (16 * 60_000L))
         )
 
@@ -715,10 +716,18 @@ class Bug09DerivativesSafetyTest {
             assertTrue("Alerts must be cleared for $status @ $ts", sanitized.unusualOiAlerts.isEmpty())
             if (status == DataStatus.LIVE && ts in 1L..openMarketMs) {
                 assertEquals(DataStatus.STALE, sanitized.dataStatus)
-            } else if (ts <= 0L || ts > openMarketMs) {
+            } else if (ts <= 0L || ts > openMarketMs + ClockSkew.MAX_FUTURE_SKEW_MS) {
                 assertEquals(DataStatus.UNAVAILABLE, sanitized.dataStatus)
             }
         }
+
+        // Server clock can run slightly ahead of the device (observed ~1.3s): a LIVE timestamp within
+        // ClockSkew.MAX_FUTURE_SKEW_MS ahead is real feed data and must be kept, not cleared.
+        val skewedLive = makeDerivativesSnapshot("NIFTY 50", DataStatus.LIVE, openMarketMs + 1_000L, pcr = 1.35)
+        val skewedSanitized = MarketTerminalViewModel.sanitizeDerivativesSnapshot(skewedLive, "NIFTY 50", openMarketMs)
+        assertNotNull(skewedSanitized)
+        assertEquals(DataStatus.LIVE, skewedSanitized!!.dataStatus)
+        assertEquals(1.35, skewedSanitized.pcr)
     }
 
     @Test
