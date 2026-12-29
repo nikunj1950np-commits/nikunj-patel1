@@ -351,6 +351,13 @@ class UpstoxMarketQuoteClient(
         }
     }
 
+    /**
+     * Blocking authenticated GET for other Upstox REST clients (for example the futures OI client).
+     * Callers must run it on Dispatchers.IO.
+     */
+    fun executeRawGet(url: String, bearerToken: String): UpstoxRestHttpResponse =
+        executeOkHttpGet(url, bearerToken)
+
     private fun executeOkHttpGet(url: String, bearerToken: String): UpstoxRestHttpResponse {
         val request = Request.Builder()
             .url(url)

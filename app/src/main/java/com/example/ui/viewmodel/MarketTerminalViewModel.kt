@@ -149,6 +149,9 @@ import com.example.data.remote.upstox.UpstoxTokenStorage
 import com.example.data.remote.upstox.UpstoxV3MarketDataClient
 import com.example.data.remote.upstox.toDerivativesChainSnapshot
 import com.example.data.remote.upstox.toDerivativesChainSnapshotWithLiveTicks
+import com.example.data.remote.upstox.UpstoxFuturesOiClient
+import com.example.data.remote.upstox.liveFuturesOiFromTick
+import com.example.data.remote.upstox.withLiveFuturesOi
 import com.example.domain.engine.NseUniverseRegistry
 import com.example.util.BreakingNewsNotifier
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -388,7 +391,12 @@ class MarketTerminalViewModel(
     private val upstoxInstrumentManager: UpstoxInstrumentMasterManager? = null,
     private val upstoxQuoteClient: UpstoxMarketQuoteClient = UpstoxMarketQuoteClient(tokenStorage = upstoxTokenStorage),
     private val upstoxHistoricalClient: UpstoxHistoricalClient = UpstoxHistoricalClient(tokenStorage = upstoxTokenStorage),
-    private val upstoxOptionChainClient: UpstoxOptionChainClient = UpstoxOptionChainClient(tokenStorage = upstoxTokenStorage)
+    private val upstoxOptionChainClient: UpstoxOptionChainClient = UpstoxOptionChainClient(tokenStorage = upstoxTokenStorage),
+    private val upstoxFuturesOiClient: UpstoxFuturesOiClient = UpstoxFuturesOiClient(
+        tokenStorage = upstoxTokenStorage,
+        contractResolver = { nowMs -> upstoxInstrumentManager?.resolveNearestNiftyFutures(nowMs) },
+        httpExecutor = { url, token -> upstoxQuoteClient.executeRawGet(url, token) }
+    )
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -1875,6 +1883,24 @@ class MarketTerminalViewModel(
         val niftyOptionKeys: Set<String> = emptySet()
     )
 
+    /** Nearest NIFTY futures (key, previous OI), cached per IST day: the exchange previous OI does not change intraday. */
+    private var niftyFuturesBaselineCache: Triple<String, String, Long>? = null
+
+    private suspend fun resolveNiftyFuturesBaseline(nowMs: Long): Pair<String, Long?>? {
+        val contract = upstoxInstrumentManager?.resolveNearestNiftyFutures(nowMs) ?: return null
+        val key = contract.instrumentKey.takeIf { it.startsWith("NSE_FO|") } ?: return null
+        val day = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            .apply { timeZone = TimeZone.getTimeZone("Asia/Kolkata") }
+            .format(Date(nowMs))
+        niftyFuturesBaselineCache?.let { (cachedDay, cachedKey, cachedPrevOi) ->
+            if (cachedDay == day && cachedKey == key) return key to cachedPrevOi
+        }
+        val rest = upstoxFuturesOiClient.fetchNearestNiftyFuturesOi()
+        val previousOi = rest.previousOi?.takeIf { rest.instrumentKey == key && it > 0L }
+        if (previousOi != null) niftyFuturesBaselineCache = Triple(day, key, previousOi)
+        return key to previousOi
+    }
+
     private suspend fun fetchAndBuildUpstoxOptionsBatch(
         forceRefresh: Boolean,
         indicesOverride: Map<String, IndexQuote>? = null
@@ -1975,8 +2001,25 @@ class MarketTerminalViewModel(
             nowEpochMs = nowMs
         )
 
+        // Nearest NIFTY futures: current OI from its WebSocket FULL tick, change % against the exchange previous OI.
+        val niftyFuturesBaseline = try {
+            resolveNiftyFuturesBaseline(nowMs)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+        val niftyFuturesLive = niftyFuturesBaseline?.let { (futuresKey, previousOi) ->
+            liveFuturesOiFromTick(
+                tick = upstoxClient.latestTicks.value[futuresKey],
+                previousOi = previousOi,
+                nowMs = nowMs,
+                isMarketOpen = MarketSessionEngine.evaluateSession(nowMs).isIndianExchangeOpen
+            )
+        }
         val niftyDeriv = if (niftyChainRes.apiStatus == UpstoxOptionApiStatus.SUCCESS && niftyChainRes.strikes.isNotEmpty()) {
             niftyChainRes.toDerivativesChainSnapshotWithLiveTicks("NIFTY 50", upstoxClient.latestTicks.value, nowMs)
+                .withLiveFuturesOi(niftyFuturesLive)
         } else null
         val bankDeriv = if (bankChainRes.apiStatus == UpstoxOptionApiStatus.SUCCESS && bankChainRes.strikes.isNotEmpty()) {
             bankChainRes.toDerivativesChainSnapshot("BANK NIFTY", nowMs)
@@ -1992,9 +2035,10 @@ class MarketTerminalViewModel(
         ).firstOrNull { it.isNotBlank() }
 
         // Every NIFTY CE/PE leg key, so the WebSocket feed delivers ticks for the whole chain (needed for LIVE coverage).
-        val niftyOptionKeys = niftyChainRes.strikes
+        // Plus the NIFTY futures key, so its FULL tick (open interest) is delivered.
+        val niftyOptionKeys = (niftyChainRes.strikes
             .flatMap { listOfNotNull(it.callOption?.instrumentKey, it.putOption?.instrumentKey) }
-            .filter { it.startsWith("NSE_FO|") }
+            .filter { it.startsWith("NSE_FO|") } + listOfNotNull(niftyFuturesBaseline?.first))
             .toSet()
 
         return UpstoxOptionsBatchOutput(
