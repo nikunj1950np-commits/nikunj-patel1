@@ -21,6 +21,7 @@ import com.example.domain.model.StockTechnicals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.Calendar
@@ -249,16 +250,20 @@ class AdvancedTerminalUpgradeTest {
         )
 
         val niftyTip = tips.first { it.symbol == "^NSEI" }
-        assertEquals(IntradayTipAction.BUY_CE, niftyTip.action)
-        assertNotNull(niftyTip.stopLoss)
-        assertNotNull(niftyTip.target1)
-        assertNotNull(niftyTip.target2)
-        assertNotNull(niftyTip.target3)
-        assertTrue(niftyTip.stopLoss!! < niftyTip.currentPrice)
-        assertTrue(niftyTip.target1!! < niftyTip.target2!! && niftyTip.target2 < niftyTip.target3!!)
+        assertEquals(IntradayTipAction.BULLISH_INDEX_BIAS, niftyTip.action)
+        assertNull(niftyTip.recommendedStrike)
+        assertNull(niftyTip.optionType)
+        assertNull(niftyTip.optionPremium)
+        assertNull(niftyTip.stopLoss)
+        assertNull(niftyTip.target1)
+        assertNull(niftyTip.target2)
+        assertNull(niftyTip.target3)
+        assertFalse(niftyTip.setupType.contains("CE", ignoreCase = true))
 
-        val relianceTip = tips.first { it.symbol == "RELIANCE.NS" }
-        assertEquals("Sideways single-indicator stock must stay WAIT", IntradayTipAction.WAIT, relianceTip.action)
+        assertNull(
+            "Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false",
+            tips.firstOrNull { it.symbol == "RELIANCE.NS" }
+        )
     }
 
     // 4. Live Trade Monitor: Trailing SL progression, Exit Alerts & Analytics

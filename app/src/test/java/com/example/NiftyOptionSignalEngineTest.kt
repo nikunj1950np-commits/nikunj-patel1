@@ -101,7 +101,13 @@ class NiftyOptionSignalEngineTest {
         target1 = ltp * 1.28,
         target2 = ltp * 1.40,
         riskRewardRatio = "1 : 1.8 / 2.5",
-        invalidationLevel = "Spot SL"
+        invalidationLevel = "Spot SL",
+        underlyingKey = "NSE_INDEX|Nifty 50",
+        lotSize = 25,
+        tickSize = 0.05,
+        exchangeTimestampMs = nowMs - 1_000L,
+        dataStatus = DataStatus.LIVE,
+        isMasterVerified = true
     )
 
     @Test
@@ -346,7 +352,7 @@ class NiftyOptionSignalEngineTest {
         val t1 = result.target1!!
         val t2 = result.target2!!
 
-        assertEquals(120.0, entry, 0.05)
+        assertEquals(120.5, entry, 0.05)
         assertTrue("Stop loss ($sl) must be below Entry ($entry)", sl < entry)
         val risk = entry - sl
         assertEquals("Target 1 risk-reward must be 1:1.8", entry + 1.8 * risk, t1, 0.2)
@@ -391,7 +397,7 @@ class NiftyOptionSignalEngineTest {
         val t1 = result.target1!!
         val t2 = result.target2!!
 
-        assertEquals(135.0, entry, 0.05)
+        assertEquals(135.5, entry, 0.05)
         // Option buyer buys PE premium -> SL is BELOW entry, targets are ABOVE entry
         assertTrue("Stop loss ($sl) must be below Entry ($entry) for long PE option", sl < entry)
         val risk = entry - sl
@@ -455,7 +461,12 @@ class NiftyOptionSignalEngineTest {
             dataSource = "Upstox V3 Market Feed",
             nowEpochMs = nowMs + 10_000L,
             previousSignal = initialSignal,
-            selectedOptionCandidate = ceOption.copy(ltp = 122.0)
+            selectedOptionCandidate = ceOption.copy(
+                ltp = 122.0,
+                bid = 121.5,
+                ask = 122.5,
+                exchangeTimestampMs = nowMs + 9_000L
+            )
         )
         assertEquals(NiftySignalAction.BUY_CE, continuedSignal.action)
         assertTrue("Continued setup must be marked duplicate to suppress repeat alerts", continuedSignal.isDuplicateSetup)
@@ -474,7 +485,12 @@ class NiftyOptionSignalEngineTest {
             dataSource = "Upstox V3 Market Feed",
             nowEpochMs = nowMs + 180_000L,
             previousSignal = initialSignal,
-            selectedOptionCandidate = ceOption.copy(ltp = initialSignal.stopLoss!! - 2.0)
+            selectedOptionCandidate = ceOption.copy(
+                ltp = initialSignal.stopLoss!! - 2.0,
+                bid = initialSignal.stopLoss!! - 2.5,
+                ask = initialSignal.stopLoss!! - 1.5,
+                exchangeTimestampMs = nowMs + 179_000L
+            )
         )
         assertNotNull("Exit alert must trigger when active CE setup reverses or hits SL", exitedSignal.exitAlertReason)
         assertTrue(exitedSignal.exitAlertReason!!.contains("EXIT CE"))

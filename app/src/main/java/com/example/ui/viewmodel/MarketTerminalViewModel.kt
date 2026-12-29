@@ -97,6 +97,7 @@ import com.example.domain.model.NiftyBankNiftyOptionsAnalysis
 import com.example.domain.model.NiftySignalResult
 import com.example.domain.model.NseSector
 import com.example.domain.model.OfficialNewsItem
+import com.example.domain.model.OptionContractCandidate
 import com.example.domain.model.SectorMetrics
 import com.example.domain.model.SectorRotationIntelligence
 import com.example.domain.model.SectorRotationSummary
@@ -362,8 +363,9 @@ data class TerminalUiState(
     // Phase 3C: Advanced Macro Bias Assessment
     val marketBiasAssessment: MarketBiasAssessment? = null,
 
-    // NIFTY 50 Intraday CE/PE Signal Engine
+    // NIFTY 50 & SENSEX Intraday CE/PE Signal Engines
     val niftySignalResult: NiftySignalResult? = null,
+    val sensexSignalResult: NiftySignalResult? = null,
 
     // Transient UI Banner / Snackbar feedback
     val userMessage: String? = null
@@ -2091,10 +2093,10 @@ class MarketTerminalViewModel(
             current.copy(
                 isRefreshingOptionsIntelligence = false,
                 niftyOptionsIntelligence = batch.niftyAnalysis,
-                bankNiftyOptionsIntelligence = batch.bankAnalysis,
+                bankNiftyOptionsIntelligence = if (com.example.domain.config.FeatureFlags.bankNiftyOptionsEnabled) batch.bankAnalysis else null,
                 sensexOptionsIntelligence = batch.sensexAnalysis,
                 niftyDerivatives = resolvedNiftyDeriv,
-                bankNiftyDerivatives = resolvedBankDeriv,
+                bankNiftyDerivatives = if (com.example.domain.config.FeatureFlags.bankNiftyOptionsEnabled) resolvedBankDeriv else null,
                 sensexDerivatives = batch.sensexDeriv ?: current.sensexDerivatives,
                 optionsIntelligenceSummary = updatedSummary,
                 marketDecision = updatedDecision,
@@ -2104,11 +2106,146 @@ class MarketTerminalViewModel(
                 userMessage = batch.optionErrorMsg ?: current.userMessage
             )
         }
+        syncActiveOptionSubscriptions(batch.niftyAnalysis, batch.sensexAnalysis)
         if (upstoxClient.latestTicks.value.containsKey(UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50) ||
             _uiState.value.indices.containsKey(UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_50)
         ) {
             evaluateUpstoxNiftySignal(nowMs)
         }
+        evaluateUpstoxSensexSignal(nowMs)
+    }
+
+    /**
+     * Subscribes active NIFTY 50 & SENSEX CE/PE candidate keys under TIER_1_ACTIVE_OPTIONS at FULL mode.
+     * Unsubscribes automatically via replacePriorityTierKeys when candidates are cleared or no longer needed.
+     */
+    private fun syncActiveOptionSubscriptions(
+        niftyAnalysis: NiftyBankNiftyOptionsAnalysis?,
+        sensexAnalysis: NiftyBankNiftyOptionsAnalysis?
+    ) {
+        val activeKeys = buildSet {
+            niftyAnalysis?.recommendedCandidate?.instrumentKey?.takeIf { it.startsWith("NSE_FO|") }?.let { add(it) }
+            niftyAnalysis?.ceCandidates?.firstOrNull { it.isLiquid }?.instrumentKey?.takeIf { it.startsWith("NSE_FO|") }?.let { add(it) }
+            niftyAnalysis?.peCandidates?.firstOrNull { it.isLiquid }?.instrumentKey?.takeIf { it.startsWith("NSE_FO|") }?.let { add(it) }
+            sensexAnalysis?.recommendedCandidate?.instrumentKey?.takeIf { it.startsWith("BSE_FO|") }?.let { add(it) }
+            sensexAnalysis?.ceCandidates?.firstOrNull { it.isLiquid }?.instrumentKey?.takeIf { it.startsWith("BSE_FO|") }?.let { add(it) }
+            sensexAnalysis?.peCandidates?.firstOrNull { it.isLiquid }?.instrumentKey?.takeIf { it.startsWith("BSE_FO|") }?.let { add(it) }
+        }
+        upstoxClient.subscriptionManager.replacePriorityTierKeys(
+            priority = UpstoxSubscriptionPriority.TIER_1_ACTIVE_OPTIONS,
+            keys = activeKeys,
+            mode = UpstoxFeedMode.FULL
+        )
+    }
+
+    /**
+     * Overlays a verified WebSocket FULL tick onto an option candidate while keeping REST_SNAPSHOT
+     * completely separate from WS LIVE status. Never promotes REST data to LIVE.
+     */
+    private fun overlayLiveOptionTick(
+        candidate: OptionContractCandidate?,
+        upstoxTicks: Map<String, UpstoxTick>,
+        connState: UpstoxConnectionState,
+        nowMs: Long
+    ): OptionContractCandidate? {
+        if (candidate == null) return null
+        val wsTick = upstoxTicks[candidate.instrumentKey] ?: return candidate
+        if (!wsTick.ltp.isFinite() || wsTick.ltp <= 0.0) return candidate
+        val isMarketOpen = MarketSessionEngine.evaluateSession(nowMs).isIndianExchangeOpen
+        val tickTs = wsTick.timestampEpochMs
+        val isFreshWs = connState == UpstoxConnectionState.LIVE &&
+            isMarketOpen &&
+            tickTs > 0L &&
+            tickTs <= nowMs &&
+            (nowMs - tickTs) <= com.example.domain.config.OptionTradingCostConfig.OPTION_TICK_MAX_AGE_MS
+        val tickStatus = when {
+            !isMarketOpen -> DataStatus.EOD
+            isFreshWs -> DataStatus.LIVE
+            tickTs > 0L && tickTs <= nowMs -> DataStatus.STALE
+            else -> DataStatus.UNAVAILABLE
+        }
+        val mergedBid = wsTick.bid?.takeIf { it.isFinite() && it > 0.0 } ?: candidate.bid
+        val mergedAsk = wsTick.ask?.takeIf { it.isFinite() && it > 0.0 } ?: candidate.ask
+        val recomputedSpread = com.example.domain.config.OptionTradingCostConfig.computeSpreadPctFromBidAsk(mergedBid, mergedAsk)
+        return candidate.copy(
+            ltp = wsTick.ltp,
+            bid = mergedBid,
+            ask = mergedAsk,
+            spreadPct = recomputedSpread,
+            volume = if (wsTick.volume > 0L) wsTick.volume else candidate.volume,
+            oi = wsTick.openInterest ?: candidate.oi,
+            exchangeTimestampMs = tickTs,
+            dataStatus = tickStatus
+        )
+    }
+
+    private fun evaluateUpstoxSensexSignal(nowMs: Long = System.currentTimeMillis()) {
+        val st = _uiState.value
+        val connState = upstoxClient.connectionState.value
+        val aggregator = upstoxClient.candleAggregator
+        val sensexKey = UpstoxInstrumentMapping.UPSTOX_KEY_SENSEX
+        val snap15m = aggregator.getSnapshot(sensexKey, 15, nowMs)
+        val snap3m = aggregator.getSnapshot(sensexKey, 3, nowMs)
+
+        val upstoxTicks = upstoxClient.latestTicks.value
+        val upstoxSensexTick = upstoxTicks[sensexKey]
+        val sensexQuote = st.indices[UpstoxInstrumentMapping.APP_SYMBOL_SENSEX]
+
+        val cmp = upstoxSensexTick?.ltp?.takeIf { it.isFinite() && it > 0.0 && upstoxSensexTick.instrumentKey == sensexKey }
+            ?: sensexQuote?.price?.takeIf { it.isFinite() && it > 0.0 }
+            ?: 0.0
+        val sensexWsTickTs = upstoxSensexTick?.timestampEpochMs?.takeIf { it > 0L }
+            ?: upstoxClient.getInstrumentLastTickMs(sensexKey).takeIf { it > 0L }
+            ?: 0L
+        val sensexSignalTickTs = sensexWsTickTs.takeIf { it > 0L }
+            ?: sensexQuote?.lastUpdatedEpochMs?.takeIf { it > 0L }
+            ?: 0L
+        val sensexDataStatus = if (!cmp.isFinite() || cmp <= 0.0) {
+            DataStatus.UNAVAILABLE
+        } else if (upstoxSensexTick != null && upstoxSensexTick.ltp.isFinite() && upstoxSensexTick.ltp > 0.0) {
+            computePerInstrumentDataStatus(
+                appSymbol = UpstoxInstrumentMapping.APP_SYMBOL_SENSEX,
+                tickTimestampMs = sensexWsTickTs,
+                connState = connState,
+                nowMs = nowMs
+            )
+        } else if (sensexQuote != null) {
+            UpstoxMarketQuoteClient.classifyRestSnapshotStatus(
+                snapshotTsMs = sensexQuote.lastUpdatedEpochMs,
+                nowMs = nowMs,
+                isExchangeOpen = MarketSessionEngine.evaluateSession(nowMs).isIndianExchangeOpen
+            )
+        } else {
+            DataStatus.UNAVAILABLE
+        }
+
+        val sensexOptAnalysis = st.sensexOptionsIntelligence
+        val overlaidRecommended = overlayLiveOptionTick(sensexOptAnalysis?.recommendedCandidate, upstoxTicks, connState, nowMs)
+        val overlaidCandidates = buildList {
+            overlaidRecommended?.let { add(it) }
+            sensexOptAnalysis?.ceCandidates.orEmpty().forEach { c ->
+                overlayLiveOptionTick(c, upstoxTicks, connState, nowMs)?.let { add(it) }
+            }
+            sensexOptAnalysis?.peCandidates.orEmpty().forEach { c ->
+                overlayLiveOptionTick(c, upstoxTicks, connState, nowMs)?.let { add(it) }
+            }
+        }
+        val sensexSignal = com.example.domain.engine.SensexOptionSignalEngine.evaluateFromUpstoxCandles(
+            cmp = cmp,
+            change = sensexQuote?.change ?: 0.0,
+            changePercent = sensexQuote?.changePercent ?: 0.0,
+            connectionState = connState,
+            snapshot15m = snap15m,
+            snapshot3m = snap3m,
+            lastTickTimestampMs = sensexSignalTickTs,
+            nowEpochMs = nowMs,
+            previousSignal = st.sensexSignalResult,
+            derivatives = st.sensexDerivatives,
+            explicitCmpStatus = sensexDataStatus,
+            selectedOptionCandidate = overlaidRecommended,
+            optionCandidates = overlaidCandidates
+        )
+        _uiState.update { it.copy(sensexSignalResult = sensexSignal) }
     }
 
     private suspend fun evaluateNiftyOptionSignal(context: Context? = null) {
@@ -2217,10 +2354,15 @@ class MarketTerminalViewModel(
         val pct = if (cmp.isFinite() && cmp > 0.0 && prevClose != null && prevClose > 0.0) (change / prevClose) * 100.0 else (verifiedNiftyQuote?.changePercent ?: 0.0)
 
         val niftyOptAnalysis = st.niftyOptionsIntelligence
+        val overlaidSelectedNifty = overlayLiveOptionTick(niftyOptAnalysis?.recommendedCandidate, upstoxTicks, connState, nowMs)
         val niftyOptCandidates = buildList {
-            niftyOptAnalysis?.recommendedCandidate?.let { add(it) }
-            addAll(niftyOptAnalysis?.ceCandidates.orEmpty())
-            addAll(niftyOptAnalysis?.peCandidates.orEmpty())
+            overlaidSelectedNifty?.let { add(it) }
+            niftyOptAnalysis?.ceCandidates.orEmpty().forEach { c ->
+                overlayLiveOptionTick(c, upstoxTicks, connState, nowMs)?.let { add(it) }
+            }
+            niftyOptAnalysis?.peCandidates.orEmpty().forEach { c ->
+                overlayLiveOptionTick(c, upstoxTicks, connState, nowMs)?.let { add(it) }
+            }
         }
         val signalResult = NiftyOptionSignalEngine.evaluateFromUpstoxCandles(
             cmp = cmp,
@@ -2234,7 +2376,7 @@ class MarketTerminalViewModel(
             previousSignal = st.niftySignalResult,
             derivatives = st.niftyDerivatives,
             explicitCmpStatus = niftyDataStatus,
-            selectedOptionCandidate = niftyOptAnalysis?.recommendedCandidate,
+            selectedOptionCandidate = overlaidSelectedNifty,
             optionCandidates = niftyOptCandidates
         )
 
@@ -3667,7 +3809,9 @@ class MarketTerminalViewModel(
                         fiiDiiDerivatives = bundle.fiiDiiDerivatives,
                         finniftyDerivatives = bundle.finniftyDerivatives,
                         niftyOptionsIntelligence = upstoxOptionsBatch?.niftyAnalysis ?: it.niftyOptionsIntelligence,
-                        bankNiftyOptionsIntelligence = upstoxOptionsBatch?.bankAnalysis ?: it.bankNiftyOptionsIntelligence,
+                        bankNiftyOptionsIntelligence = if (com.example.domain.config.FeatureFlags.bankNiftyOptionsEnabled) {
+                            upstoxOptionsBatch?.bankAnalysis ?: it.bankNiftyOptionsIntelligence
+                        } else null,
                         sensexOptionsIntelligence = upstoxOptionsBatch?.sensexAnalysis ?: it.sensexOptionsIntelligence,
                         sensexDerivatives = upstoxOptionsBatch?.sensexDeriv ?: it.sensexDerivatives,
                         marketDecision = decisionSnapshot,
@@ -4073,6 +4217,11 @@ class MarketTerminalViewModel(
         timeframe: ChartTimeframe = _uiState.value.selectedStockTimeframe,
         forceRefresh: Boolean = false
     ) {
+        val isIndex = symbol.startsWith("^")
+        if (!isIndex && !com.example.domain.config.FeatureFlags.stockDeepAnalysisEnabled) {
+            _uiState.update { it.copy(userMessage = "Stock deep analysis is disabled (scope: NIFTY 50 & SENSEX options only).") }
+            return
+        }
         _activeChartSymbol.value = symbol
         val prevSymbol = _uiState.value.activeStockSymbol
         val prevJob = loadStockChartJob
@@ -4813,6 +4962,10 @@ class MarketTerminalViewModel(
         timeframe: ChartTimeframe = _uiState.value.selectedOpportunityTimeframe,
         forceRefresh: Boolean = false
     ) {
+        if (!com.example.domain.config.FeatureFlags.stockIntradaySignalsEnabled) {
+            _uiState.update { it.copy(stockIntradayOpportunities = emptyList(), isScanningIntradayOpportunities = false) }
+            return
+        }
         val scanTf = if (timeframe in StockIntradaySignalEngine.SUPPORTED_TIMEFRAMES) timeframe else ChartTimeframe.M5
         viewModelScope.launch {
             if (!opportunityScanMutex.tryLock()) return@launch
@@ -5477,6 +5630,10 @@ class MarketTerminalViewModel(
     }
 
     fun saveIiflBackendConfig(rawBaseUrl: String, enableIiflFeed: Boolean) {
+        if (!com.example.domain.config.FeatureFlags.iiflBackendEnabled) {
+            _uiState.update { it.copy(userMessage = "IIFL backend path is disabled by feature flag.") }
+            return
+        }
         val repo = iiflRepository ?: return
         viewModelScope.launch {
             when (val res = repo.saveConfiguration(rawBaseUrl, enableIiflFeed)) {
@@ -5504,6 +5661,10 @@ class MarketTerminalViewModel(
     }
 
     fun testIiflBackendConnection(rawOverrideUrl: String? = null) {
+        if (!com.example.domain.config.FeatureFlags.iiflBackendEnabled) {
+            _uiState.update { it.copy(userMessage = "IIFL backend path is disabled by feature flag.") }
+            return
+        }
         val repo = iiflRepository ?: return
         viewModelScope.launch {
             when (val res = repo.testBackendConnection(rawOverrideUrl)) {
@@ -5526,6 +5687,10 @@ class MarketTerminalViewModel(
     }
 
     fun syncIiflInstrumentMaster(segment: IiflExchangeSegment = IiflExchangeSegment.NSE_EQUITY) {
+        if (!com.example.domain.config.FeatureFlags.iiflBackendEnabled) {
+            _uiState.update { it.copy(userMessage = "IIFL backend path is disabled by feature flag.") }
+            return
+        }
         val repo = iiflRepository ?: return
         viewModelScope.launch {
             when (val res = repo.fetchInstrumentMaster(segment)) {

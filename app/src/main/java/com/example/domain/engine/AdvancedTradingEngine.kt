@@ -123,13 +123,15 @@ object AdvancedTradingEngine {
     ): List<IntradayTipSignal> {
         val results = mutableListOf<IntradayTipSignal>()
 
-        val monitoredIndices = listOf(
-            Triple("^NSEI", "NIFTY 50", niftyDerivatives),
-            Triple("^NSEBANK", "BANK NIFTY", bankNiftyDerivatives),
-            Triple("^BSESN", "SENSEX", null),
-            Triple("^CNXFIN", "FINNIFTY", null),
-            Triple("^NSEMDCP50", "MIDCAP NIFTY", null)
-        )
+        val monitoredIndices = buildList {
+            add(Triple("^NSEI", "NIFTY 50", niftyDerivatives))
+            add(Triple("^BSESN", "SENSEX", null))
+            if (com.example.domain.config.FeatureFlags.bankNiftyOptionsEnabled) {
+                add(Triple("^NSEBANK", "BANK NIFTY", bankNiftyDerivatives))
+                add(Triple("^CNXFIN", "FINNIFTY", null))
+                add(Triple("^NSEMDCP50", "MIDCAP NIFTY", null))
+            }
+        }
 
         val niftyBreadth = breadthByUniverse[MarketUniverse.NIFTY_50]
         val bankBreadth = breadthByUniverse[MarketUniverse.BANK_NIFTY]
@@ -161,25 +163,10 @@ object AdvancedTradingEngine {
             )
         }
 
-        // Evaluate all supported NSE stocks & scan Top 5 Bullish + Top 5 Bearish opportunities
-        val evaluatedStockMap = mutableMapOf<String, IntradayTipSignal>()
-        for ((sym, stock) in stockQuotes) {
-            val intradayBars = intradayBarsBySymbol[sym].orEmpty()
-            val barValidation = validateBarsForTimeframe(intradayBars, tfMinutes, tfLabel, nowEpochMs)
-            evaluatedStockMap[sym] = evaluateStockTip(
-                stock = stock,
-                marketBreadth = niftyBreadth,
-                nowEpochMs = nowEpochMs,
-                confirmedBars = barValidation.confirmedBars,
-                timeframeLabel = tfLabel,
-                timeframeMinutes = tfMinutes,
-                barValidation = barValidation,
-                scannerSetup = scannerBySymbol[sym]
-            )
-        }
-        for (sym in TOP_FNO_LIQUID_STOCKS) {
-            val stock = stockQuotes[sym]
-            if (stock != null && !evaluatedStockMap.containsKey(sym)) {
+        if (com.example.domain.config.FeatureFlags.intradayTipsStockActionsEnabled) {
+            // Evaluate all supported NSE stocks & scan Top 5 Bullish + Top 5 Bearish opportunities
+            val evaluatedStockMap = mutableMapOf<String, IntradayTipSignal>()
+            for ((sym, stock) in stockQuotes) {
                 val intradayBars = intradayBarsBySymbol[sym].orEmpty()
                 val barValidation = validateBarsForTimeframe(intradayBars, tfMinutes, tfLabel, nowEpochMs)
                 evaluatedStockMap[sym] = evaluateStockTip(
@@ -193,35 +180,54 @@ object AdvancedTradingEngine {
                     scannerSetup = scannerBySymbol[sym]
                 )
             }
-        }
-
-        val allEvaluatedStocks = evaluatedStockMap.values.toList()
-        if (allEvaluatedStocks.size <= 10) {
-            results.addAll(allEvaluatedStocks)
-        } else {
-            val bullishStockTips = allEvaluatedStocks
-                .filter {
-                    it.action == IntradayTipAction.BUY_STOCK ||
-                        (it.action != IntradayTipAction.SELL_STOCK &&
-                            it.confirmationIndicators.isNotEmpty() &&
-                            it.confirmationIndicators.size >= it.conflictingIndicators.size)
+            for (sym in TOP_FNO_LIQUID_STOCKS) {
+                val stock = stockQuotes[sym]
+                if (stock != null && !evaluatedStockMap.containsKey(sym)) {
+                    val intradayBars = intradayBarsBySymbol[sym].orEmpty()
+                    val barValidation = validateBarsForTimeframe(intradayBars, tfMinutes, tfLabel, nowEpochMs)
+                    evaluatedStockMap[sym] = evaluateStockTip(
+                        stock = stock,
+                        marketBreadth = niftyBreadth,
+                        nowEpochMs = nowEpochMs,
+                        confirmedBars = barValidation.confirmedBars,
+                        timeframeLabel = tfLabel,
+                        timeframeMinutes = tfMinutes,
+                        barValidation = barValidation,
+                        scannerSetup = scannerBySymbol[sym]
+                    )
                 }
-                .sortedByDescending { it.strengthScore }
-                .take(5)
+            }
 
-            val bearishStockTips = allEvaluatedStocks
-                .filter { it.action == IntradayTipAction.SELL_STOCK }
-                .sortedByDescending { it.strengthScore }
-                .take(5)
+            val allEvaluatedStocks = evaluatedStockMap.values.toList()
+            if (allEvaluatedStocks.size <= 10) {
+                results.addAll(allEvaluatedStocks)
+            } else {
+                val bullishStockTips = allEvaluatedStocks
+                    .filter {
+                        it.action == IntradayTipAction.BUY_STOCK ||
+                            (it.action != IntradayTipAction.SELL_STOCK &&
+                                it.confirmationIndicators.isNotEmpty() &&
+                                it.confirmationIndicators.size >= it.conflictingIndicators.size)
+                    }
+                    .sortedByDescending { it.strengthScore }
+                    .take(5)
 
-            val selectedStocks = (bullishStockTips + bearishStockTips).distinctBy { it.symbol }
-            results.addAll(selectedStocks)
+                val bearishStockTips = allEvaluatedStocks
+                    .filter { it.action == IntradayTipAction.SELL_STOCK }
+                    .sortedByDescending { it.strengthScore }
+                    .take(5)
+
+                val selectedStocks = (bullishStockTips + bearishStockTips).distinctBy { it.symbol }
+                results.addAll(selectedStocks)
+            }
         }
 
-        // Prioritize actionable BUY/SELL signals first, then indices, then highest strength score
+        // Prioritize directional bias / actionable signals first, then indices, then highest strength score
         return results.sortedWith(
             compareByDescending<IntradayTipSignal> {
-                it.action == IntradayTipAction.BUY_CE ||
+                it.action == IntradayTipAction.BULLISH_INDEX_BIAS ||
+                    it.action == IntradayTipAction.BEARISH_INDEX_BIAS ||
+                    it.action == IntradayTipAction.BUY_CE ||
                     it.action == IntradayTipAction.BUY_PE ||
                     it.action == IntradayTipAction.BUY_STOCK ||
                     it.action == IntradayTipAction.SELL_STOCK
@@ -662,7 +668,8 @@ object AdvancedTradingEngine {
             !isSideways && !priceAction.isFalseBreakout && emaVwapBull &&
                 !bullBlockedByStructure && !bullBlockedByMacd &&
                 bullConfirmations.size >= 4 && bullConfirmations.size >= bearConfirmations.size + 2 -> {
-                action = IntradayTipAction.BUY_CE
+                // Option (b): Index-directional commentary ONLY — no CE/PE label, no strike, no option levels.
+                action = IntradayTipAction.BULLISH_INDEX_BIAS
                 confirmations = bullConfirmations
                 conflicts += bearConfirmations
                 if (macdEval.isRecoveryBelowZero && macdEval.macd != null) {
@@ -672,7 +679,8 @@ object AdvancedTradingEngine {
             !isSideways && !priceAction.isFalseBreakdown && emaVwapBear &&
                 !bearBlockedByStructure && !bearBlockedByMacd &&
                 bearConfirmations.size >= 4 && bearConfirmations.size >= bullConfirmations.size + 2 -> {
-                action = IntradayTipAction.BUY_PE
+                // Option (b): Index-directional commentary ONLY — no CE/PE label, no strike, no option levels.
+                action = IntradayTipAction.BEARISH_INDEX_BIAS
                 confirmations = bearConfirmations
                 conflicts += bullConfirmations
                 if (macdEval.isRecoveryAboveZero && macdEval.macd != null) {
@@ -682,10 +690,10 @@ object AdvancedTradingEngine {
             else -> {
                 action = if (priceAction.isFalseBreakout || priceAction.isFalseBreakdown) IntradayTipAction.NO_TRADE else IntradayTipAction.WAIT
                 confirmations = emptyList()
-                if (bullBlockedByStructure) conflicts += "Market Structure LOWER_HIGH_LOWER_LOW blocks BUY_CE."
-                if (bearBlockedByStructure) conflicts += "Market Structure HIGHER_HIGH_HIGHER_LOW blocks BUY_PE."
-                if (bullBlockedByMacd) conflicts += "Confirmed Bearish MACD regime blocks BUY_CE."
-                if (bearBlockedByMacd) conflicts += "Confirmed Bullish MACD regime blocks BUY_PE."
+                if (bullBlockedByStructure) conflicts += "Market Structure LOWER_HIGH_LOWER_LOW blocks bullish bias."
+                if (bearBlockedByStructure) conflicts += "Market Structure HIGHER_HIGH_HIGHER_LOW blocks bearish bias."
+                if (bullBlockedByMacd) conflicts += "Confirmed Bearish MACD regime blocks bullish bias."
+                if (bearBlockedByMacd) conflicts += "Confirmed Bullish MACD regime blocks bearish bias."
                 if (macdEval.isRecoveryBelowZero && macdEval.macd != null) {
                     conflicts += "MACD bullish recovery below zero (${fmtSigned(macdEval.macd)}) is not a confirmed bullish regime."
                 }
@@ -717,13 +725,14 @@ object AdvancedTradingEngine {
         )
 
         val strengthScore = computeStrengthScore(action, confirmations.size, conflicts.size)
+        val isDirectionalBias = action == IntradayTipAction.BULLISH_INDEX_BIAS || action == IntradayTipAction.BEARISH_INDEX_BIAS
         val tier = when {
-            (action == IntradayTipAction.BUY_CE || action == IntradayTipAction.BUY_PE) && strengthScore >= 75 -> SignalStrengthTier.HIGH
-            (action == IntradayTipAction.BUY_CE || action == IntradayTipAction.BUY_PE) && strengthScore >= 55 -> SignalStrengthTier.MODERATE
+            isDirectionalBias && strengthScore >= 75 -> SignalStrengthTier.HIGH
+            isDirectionalBias && strengthScore >= 55 -> SignalStrengthTier.MODERATE
             else -> SignalStrengthTier.WEAK
         }
 
-        val isActionableIndexSignal = action == IntradayTipAction.BUY_CE || action == IntradayTipAction.BUY_PE
+        val isActionableIndexSignal = isDirectionalBias
         val stText = when {
             !hasValidSpot || !barsValid || !isFreshLive -> "Unavailable / Blocked"
             action == IntradayTipAction.WAIT || action == IntradayTipAction.NO_TRADE -> "Unavailable / Blocked"
@@ -750,15 +759,15 @@ object AdvancedTradingEngine {
         }
 
         val cancelList = when (action) {
-            IntradayTipAction.BUY_CE -> listOf(
-                "Invalidate if candle closes below Session VWAP (${genuineSessionVwap?.let { fmt2(it) } ?: "—"}) or Stop Loss ${sl?.let { fmt2(it) } ?: "—"}",
-                "Cancel if EMA 9 crosses below EMA 21 or market structure breaks lower",
-                "Cancel if Call writing surges sharply above spot resistance"
+            IntradayTipAction.BULLISH_INDEX_BIAS -> listOf(
+                "Bias invalidates if candle closes below Session VWAP (${genuineSessionVwap?.let { fmt2(it) } ?: "—"})",
+                "Bias weakens if EMA 9 crosses below EMA 21 or market structure breaks lower",
+                "Commentary only — use the verified NIFTY/SENSEX Options Engine for any CE/PE levels."
             )
-            IntradayTipAction.BUY_PE -> listOf(
-                "Invalidate if candle reclaims Session VWAP (${genuineSessionVwap?.let { fmt2(it) } ?: "—"}) or Stop Loss ${sl?.let { fmt2(it) } ?: "—"}",
-                "Cancel if EMA 9 crosses above EMA 21 or market structure breaks higher",
-                "Cancel if Put writing builds sharply below spot support"
+            IntradayTipAction.BEARISH_INDEX_BIAS -> listOf(
+                "Bias invalidates if candle reclaims Session VWAP (${genuineSessionVwap?.let { fmt2(it) } ?: "—"})",
+                "Bias weakens if EMA 9 crosses above EMA 21 or market structure breaks higher",
+                "Commentary only — use the verified NIFTY/SENSEX Options Engine for any CE/PE levels."
             )
             else -> listOf(
                 if (!isFreshLive) "Do not take live trade ($blockReason — fresh LIVE feed required)."
@@ -766,39 +775,24 @@ object AdvancedTradingEngine {
             )
         }
 
-        // Only attach verified ATM CE/PE strike & premium when BUY_CE/BUY_PE AND real chain exists
-        var recStrike: Double? = null
-        var optType: String? = null
-        var optExpiry: String? = null
-        var optPremium: Double? = null
-
-        if ((action == IntradayTipAction.BUY_CE || action == IntradayTipAction.BUY_PE) &&
-            validDerivatives != null && validDerivatives.strikeRows.isNotEmpty()
-        ) {
-            val atmRow = validDerivatives.strikeRows.minByOrNull { abs(it.strikePrice - spot) }
-            if (atmRow != null) {
-                val ltp = if (action == IntradayTipAction.BUY_CE) atmRow.ceLtp else atmRow.peLtp
-                if (ltp != null && ltp > 0.0) {
-                    recStrike = atmRow.strikePrice
-                    optExpiry = validDerivatives.expiryDate
-                    optType = if (action == IntradayTipAction.BUY_CE) "CE" else "PE"
-                    optPremium = ltp
-                }
-            }
-        }
+        // Option (b): Never attach strike, option type, expiry, or premium to index-point commentary.
+        val recStrike: Double? = null
+        val optType: String? = null
+        val optExpiry: String? = null
+        val optPremium: Double? = null
 
         val trendText = when (action) {
-            IntradayTipAction.BUY_CE ->
+            IntradayTipAction.BULLISH_INDEX_BIAS ->
                 if (ema50 != null && ema9 != null && ema21 != null && ema9 > ema21 && spot > ema50) {
-                    "Strong Bullish (HH/HL • Above EMA 50 & Session VWAP)"
+                    "Strong Bullish Index Bias (HH/HL • Above EMA 50 & Session VWAP)"
                 } else {
-                    "Bullish Intraday (HH/HL • Session VWAP & EMA 9 > 21)"
+                    "Bullish Index Bias (HH/HL • Session VWAP & EMA 9 > 21)"
                 }
-            IntradayTipAction.BUY_PE ->
+            IntradayTipAction.BEARISH_INDEX_BIAS ->
                 if (ema50 != null && ema9 != null && ema21 != null && ema9 < ema21 && spot < ema50) {
-                    "Strong Bearish (LH/LL • Below EMA 50 & Session VWAP)"
+                    "Strong Bearish Index Bias (LH/LL • Below EMA 50 & Session VWAP)"
                 } else {
-                    "Bearish Intraday (LH/LL • Below Session VWAP & EMA 9 < 21)"
+                    "Bearish Index Bias (LH/LL • Below Session VWAP & EMA 9 < 21)"
                 }
             IntradayTipAction.NO_TRADE -> "No Trade — Blocked ($primaryGateReason)"
             IntradayTipAction.WAIT -> "Neutral / Blocked ($primaryGateReason)"
@@ -806,10 +800,10 @@ object AdvancedTradingEngine {
         }
 
         val entryCond = when (action) {
-            IntradayTipAction.BUY_CE ->
-                "Enter inside ₹${entryLow?.let { fmt2(it) } ?: fmt2(spot)}–${entryHigh?.let { fmt2(it) } ?: fmt2(spot)} on candle hold above Session VWAP (${genuineSessionVwap?.let { fmt2(it) } ?: "—"}) & EMA 21."
-            IntradayTipAction.BUY_PE ->
-                "Enter inside ₹${entryLow?.let { fmt2(it) } ?: fmt2(spot)}–${entryHigh?.let { fmt2(it) } ?: fmt2(spot)} on candle hold below Session VWAP (${genuineSessionVwap?.let { fmt2(it) } ?: "—"}) & EMA 21."
+            IntradayTipAction.BULLISH_INDEX_BIAS ->
+                "Index directional commentary only (above Session VWAP ${genuineSessionVwap?.let { fmt2(it) } ?: "—"} & EMA 21). No CE/PE strike or option entry levels here."
+            IntradayTipAction.BEARISH_INDEX_BIAS ->
+                "Index directional commentary only (below Session VWAP ${genuineSessionVwap?.let { fmt2(it) } ?: "—"} & EMA 21). No CE/PE strike or option entry levels here."
             else ->
                 if (!isFreshLive) "Entry blocked ($blockReason): requires fresh LIVE feed (≤15m)."
                 else "Entry blocked: $primaryGateReason"
@@ -866,11 +860,11 @@ object AdvancedTradingEngine {
             source = quote.source,
             timeframe = timeframeLabel,
             setupType = when (action) {
-                IntradayTipAction.BUY_CE -> if (priceAction.isBullishRetest) "Breakout Retest • BUY CE" else "Bullish Index Options Momentum"
-                IntradayTipAction.BUY_PE -> if (priceAction.isBearishRetest) "Breakdown Retest • BUY PE" else "Bearish Index Options Momentum"
+                IntradayTipAction.BULLISH_INDEX_BIAS -> if (priceAction.isBullishRetest) "Breakout Retest • Index Commentary" else "Bullish Index Directional Commentary"
+                IntradayTipAction.BEARISH_INDEX_BIAS -> if (priceAction.isBearishRetest) "Breakdown Retest • Index Commentary" else "Bearish Index Directional Commentary"
                 IntradayTipAction.WAIT -> "Waiting ($primaryGateReason)"
                 IntradayTipAction.NO_TRADE -> if (priceAction.isFalseBreakout || priceAction.isFalseBreakdown) priceAction.patternName else "No Trade / Validation Blocked"
-                else -> "Index Strategy"
+                else -> "Index Commentary"
             },
             recommendedStrike = recStrike,
             optionType = optType,
@@ -1391,7 +1385,10 @@ object AdvancedTradingEngine {
                     rr = "1 : 2.0 (T3 1:3)"
                 )
             }
-            IntradayTipAction.WAIT, IntradayTipAction.NO_TRADE -> TradeLevels(null, null, null, null, null, null, "—")
+            IntradayTipAction.WAIT,
+            IntradayTipAction.NO_TRADE,
+            IntradayTipAction.BULLISH_INDEX_BIAS,
+            IntradayTipAction.BEARISH_INDEX_BIAS -> TradeLevels(null, null, null, null, null, null, "—")
         }
     }
 

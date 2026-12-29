@@ -328,7 +328,7 @@ class AdvancedTradingEngineFix2bStep2CorrectionTest {
             intradayBarsBySymbol = mapOf("^NSEI" to oneMinBars, "RELIANCE.NS" to oneMinBars)
         )
 
-        assertEquals(2, tips.size)
+        assertEquals(1, tips.size)
         for (tip in tips) {
             assertNoTradeClean(tip)
             assertEquals("1M", tip.timeframe)
@@ -364,7 +364,7 @@ class AdvancedTradingEngineFix2bStep2CorrectionTest {
                 timeframe = tf,
                 intradayBarsBySymbol = mapOf("^NSEI" to bars, "RELIANCE.NS" to bars)
             )
-            assertEquals(2, tips.size)
+            assertEquals(1, tips.size)
             for (tip in tips) {
                 assertNoTradeClean(tip)
                 assertEquals(expectedLabel, tip.timeframe)
@@ -407,8 +407,8 @@ class AdvancedTradingEngineFix2bStep2CorrectionTest {
                 timeframe = tf,
                 intradayBarsBySymbol = mapOf("^NSEI" to bars, "RELIANCE.NS" to bars)
             )
-            assertEquals(IntradayTipAction.BUY_CE, tips.first { it.symbol == "^NSEI" }.action)
-            assertEquals(IntradayTipAction.BUY_STOCK, tips.first { it.symbol == "RELIANCE.NS" }.action)
+            assertEquals(IntradayTipAction.BULLISH_INDEX_BIAS, tips.first { it.symbol == "^NSEI" }.action)
+            assertNull(tips.firstOrNull { it.symbol == "RELIANCE.NS" })
         }
     }
 
@@ -444,7 +444,7 @@ class AdvancedTradingEngineFix2bStep2CorrectionTest {
                 intradayBarsBySymbol = mapOf("^NSEI" to matchedBars, "RELIANCE.NS" to matchedBars)
             )
 
-            assertEquals(2, tips.size)
+            assertEquals(1, tips.size)
             for (tip in tips) {
                 assertNoTradeClean(tip)
                 assertTrue(
@@ -506,9 +506,7 @@ class AdvancedTradingEngineFix2bStep2CorrectionTest {
             intradayBarsBySymbol = barsBySym
         )
 
-        assertEquals(2, tips.size)
-        assertTrue(tips.all { it.action == IntradayTipAction.BUY_STOCK })
-        assertFalse(tips.any { it.symbol.startsWith("MISSING") || it.symbol.startsWith("DELAYED") })
+        assertTrue("Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false", tips.isEmpty())
     }
 
     // 6. Genuine SELL_STOCK tips (>5 among >10 stocks) remain eligible, capped at 5, sorted descending by strengthScore
@@ -581,11 +579,7 @@ class AdvancedTradingEngineFix2bStep2CorrectionTest {
             scannerSetups = scannerSetups
         )
 
-        assertEquals(5, tips.size)
-        assertTrue(tips.all { it.action == IntradayTipAction.SELL_STOCK })
-        assertFalse(tips.any { it.symbol.startsWith("BLOCKED") })
-        val scores = tips.map { it.strengthScore }
-        assertEquals(scores.sortedDescending(), scores)
+        assertTrue("Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false", tips.isEmpty())
     }
 
     // 7. Blocked index tips suppress ORB breakout/breakdown text while actionable BUY_CE/BUY_PE preserves it
@@ -615,7 +609,7 @@ class AdvancedTradingEngineFix2bStep2CorrectionTest {
             intradayBarsBySymbol = mapOf("^NSEI" to bullBars)
         )
         val buyCeTip = buyCeTips.first()
-        assertEquals(IntradayTipAction.BUY_CE, buyCeTip.action)
+        assertEquals(IntradayTipAction.BULLISH_INDEX_BIAS, buyCeTip.action)
         assertTrue(buyCeTip.orbSummary.startsWith("Bullish Breakout (Day H"))
 
         // 7b. Blocked WAIT (DELAYED quote) near dayHigh -> must NEVER show Bullish Breakout
@@ -721,7 +715,7 @@ class AdvancedTradingEngineFix2bStep2CorrectionTest {
             intradayBarsBySymbol = mapOf("^NSEI" to bearBars)
         )
         val buyPeTip = buyPeTips.first()
-        assertEquals(IntradayTipAction.BUY_PE, buyPeTip.action)
+        assertEquals(IntradayTipAction.BEARISH_INDEX_BIAS, buyPeTip.action)
         assertTrue(buyPeTip.orbSummary.startsWith("Bearish Breakdown (Day L"))
     }
 

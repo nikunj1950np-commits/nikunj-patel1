@@ -232,10 +232,10 @@ fun TradeConfirmationAndOptionsScreen(
                                 FilterChip(
                                     selected = exp == phase60Analysis.expiryDate,
                                     onClick = {
-                                        if (selectedChainIdx == 3) {
+                                        if (selectedChainIdx == 1) {
                                             onSelectSensexExpiry(exp)
                                         } else {
-                                            onSelectExpiry(selectedChainIdx == 1, exp)
+                                            onSelectExpiry(false, exp)
                                         }
                                     },
                                     label = { Text(exp) },

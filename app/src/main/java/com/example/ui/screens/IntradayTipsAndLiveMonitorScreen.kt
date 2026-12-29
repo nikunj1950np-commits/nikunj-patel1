@@ -112,7 +112,14 @@ fun IntradayTipsAndLiveMonitorScreen(
 
     val filteredTips = remember(state.intradayTips, tipFilter) {
         when (tipFilter) {
-            1 -> state.intradayTips.filter { it.action == IntradayTipAction.BUY_CE || it.action == IntradayTipAction.BUY_PE || it.action == IntradayTipAction.BUY_STOCK || it.action == IntradayTipAction.SELL_STOCK }
+            1 -> state.intradayTips.filter {
+                it.action == IntradayTipAction.BULLISH_INDEX_BIAS ||
+                    it.action == IntradayTipAction.BEARISH_INDEX_BIAS ||
+                    it.action == IntradayTipAction.BUY_CE ||
+                    it.action == IntradayTipAction.BUY_PE ||
+                    it.action == IntradayTipAction.BUY_STOCK ||
+                    it.action == IntradayTipAction.SELL_STOCK
+            }
             2 -> state.intradayTips.filter { it.isIndex }
             3 -> state.intradayTips.filter { !it.isIndex }
             else -> state.intradayTips
@@ -173,7 +180,7 @@ fun IntradayTipsAndLiveMonitorScreen(
                         onClick = { activeTab = 0 },
                         label = {
                             Text(
-                                "Intraday Tips (${state.intradayTips.count { it.action == IntradayTipAction.BUY_CE || it.action == IntradayTipAction.BUY_PE || it.action == IntradayTipAction.BUY_STOCK || it.action == IntradayTipAction.SELL_STOCK }}/${state.intradayTips.size})",
+                                "Intraday Bias (${state.intradayTips.count { it.action == IntradayTipAction.BULLISH_INDEX_BIAS || it.action == IntradayTipAction.BEARISH_INDEX_BIAS || it.action == IntradayTipAction.BUY_CE || it.action == IntradayTipAction.BUY_PE || it.action == IntradayTipAction.BUY_STOCK || it.action == IntradayTipAction.SELL_STOCK }}/${state.intradayTips.size})",
                                 style = MaterialTheme.typography.labelMedium
                             )
                         },
@@ -518,9 +525,10 @@ private fun IntradayTipCard(
     onTrackLive: () -> Unit
 ) {
     val isActionable = tip.action == IntradayTipAction.BUY_CE || tip.action == IntradayTipAction.BUY_PE || tip.action == IntradayTipAction.BUY_STOCK || tip.action == IntradayTipAction.SELL_STOCK
+    val isDirectionalCommentary = tip.action == IntradayTipAction.BULLISH_INDEX_BIAS || tip.action == IntradayTipAction.BEARISH_INDEX_BIAS
     val (badgeBg, badgeFg) = when (tip.action) {
-        IntradayTipAction.BUY_CE, IntradayTipAction.BUY_STOCK -> BullishEmeraldBg to BullishEmerald
-        IntradayTipAction.BUY_PE, IntradayTipAction.SELL_STOCK -> BearishCrimsonBg to BearishCrimson
+        IntradayTipAction.BUY_CE, IntradayTipAction.BUY_STOCK, IntradayTipAction.BULLISH_INDEX_BIAS -> BullishEmeraldBg to BullishEmerald
+        IntradayTipAction.BUY_PE, IntradayTipAction.SELL_STOCK, IntradayTipAction.BEARISH_INDEX_BIAS -> BearishCrimsonBg to BearishCrimson
         IntradayTipAction.WAIT -> SaffronAmberBg to SaffronAmber
         IntradayTipAction.NO_TRADE -> CarbonSurface to MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -601,8 +609,8 @@ private fun IntradayTipCard(
                 }
             }
 
-            // Verified Options Contract Info (for Index CE/PE when available)
-            if (tip.recommendedStrike != null && tip.optionPremium != null) {
+            // Verified Options Contract Info is hidden on index-directional commentary tips (Option b)
+            if (!isDirectionalCommentary && tip.recommendedStrike != null && tip.optionPremium != null) {
                 Surface(
                     color = ObsidianCanvas,
                     shape = RoundedCornerShape(8.dp),

@@ -99,6 +99,12 @@ jobs:
             yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
 
+      - name: Run unit tests (CI gate)
+        run: gradle :app:testDebugUnitTest --no-build-cache --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx4g -Djava.awt.headless=true -Dfile.encoding=UTF-8"
+
+      - name: Run Android lint (CI gate)
+        run: gradle :app:lintDebug --no-build-cache --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx4g -Djava.awt.headless=true -Dfile.encoding=UTF-8"
+
       - name: Build Debug APK
         run: gradle :app:assembleDebug --no-build-cache --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx4g -Djava.awt.headless=true -Dfile.encoding=UTF-8"
 

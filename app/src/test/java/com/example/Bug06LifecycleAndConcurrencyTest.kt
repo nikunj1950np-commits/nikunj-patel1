@@ -1020,51 +1020,14 @@ class Bug06LifecycleAndConcurrencyTest {
                 try {
                     runCurrent()
 
-                    // Case A: Secondary M15 hits HTTP 401 auth failure -> remaining stocks must short-circuit
+                    // Scope-freeze verification: FeatureFlags.stockScannerEnabled defaults to false
                     failMode.set("AUTH")
                     vm.scanIntradayStockOpportunities(timeframe = ChartTimeframe.M5, forceRefresh = true)
                     runCurrent()
-                    var ticks = 0
-                    while (vm.uiState.value.isScanningIntradayOpportunities && ticks < 200) {
-                        advanceTimeBy(25L)
-                        runCurrent()
-                        Thread.sleep(5L)
-                        ticks++
-                    }
 
-                    val authPrimaryCalls = primaryM5Calls.get()
-                    val authSecondaryCalls = secondaryM15Calls.get()
-                    assertFalse("Scan should complete", vm.uiState.value.isScanningIntradayOpportunities)
-                    assertTrue("Expected secondary M15 call to occur and fail with 401", authSecondaryCalls >= 1)
-                    assertTrue(
-                        "Expected scan to short-circuit far below 20 stocks on 401 in secondary M15, was $authPrimaryCalls primary / $authSecondaryCalls secondary",
-                        authPrimaryCalls <= 4 && authSecondaryCalls <= 4
-                    )
-
-                    // Case B: Secondary M15 hits HTTP 429 rate-limit failure -> remaining stocks must short-circuit
-                    primaryM5Calls.set(0)
-                    secondaryM15Calls.set(0)
-                    failMode.set("RATE_LIMIT")
-                    histClient.clearCache()
-
-                    vm.scanIntradayStockOpportunities(timeframe = ChartTimeframe.M5, forceRefresh = true)
-                    runCurrent()
-                    ticks = 0
-                    while (vm.uiState.value.isScanningIntradayOpportunities && ticks < 200) {
-                        advanceTimeBy(25L)
-                        runCurrent()
-                        Thread.sleep(5L)
-                        ticks++
-                    }
-
-                    val rlPrimaryCalls = primaryM5Calls.get()
-                    val rlSecondaryCalls = secondaryM15Calls.get()
-                    assertFalse("Scan should complete", vm.uiState.value.isScanningIntradayOpportunities)
-                    assertTrue("Expected secondary M15 call to occur and hit 429", rlSecondaryCalls >= 1)
-                    assertTrue(
-                        "Expected scan to short-circuit far below 20 stocks on 429 in secondary M15, was $rlPrimaryCalls primary / $rlSecondaryCalls secondary",
-                        rlPrimaryCalls <= 4 && rlSecondaryCalls <= 12
-                    )
+                    assertFalse("Scan should remain idle when scope-frozen", vm.uiState.value.isScanningIntradayOpportunities)
+                    assertEquals("Out-of-scope stock scanner must make zero primary M5 calls", 0, primaryM5Calls.get())
+                    assertEquals("Out-of-scope stock scanner must make zero secondary M15 calls", 0, secondaryM15Calls.get())
                 } finally {
                     store.clear()
                     runCurrent()

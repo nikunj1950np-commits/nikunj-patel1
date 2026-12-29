@@ -164,6 +164,11 @@ object NiftyBankNiftyOptionsEngine {
         val ceCandidates = buildSideCandidates(
             side = "CE",
             indexName = indexName,
+            underlyingKey = instrumentKey,
+            lotSize = chainResult.lotSize,
+            dataStatus = effectiveDataStatus,
+            exchangeTimestampMs = chainResult.fetchedAtMs,
+            isMasterVerified = chainResult.contractApiStatus == UpstoxOptionApiStatus.SUCCESS,
             strikes = chainResult.strikes,
             atmIndex = atmIndex,
             atmStrike = atmStrike ?: 0.0,
@@ -174,6 +179,11 @@ object NiftyBankNiftyOptionsEngine {
         val peCandidates = buildSideCandidates(
             side = "PE",
             indexName = indexName,
+            underlyingKey = instrumentKey,
+            lotSize = chainResult.lotSize,
+            dataStatus = effectiveDataStatus,
+            exchangeTimestampMs = chainResult.fetchedAtMs,
+            isMasterVerified = chainResult.contractApiStatus == UpstoxOptionApiStatus.SUCCESS,
             strikes = chainResult.strikes,
             atmIndex = atmIndex,
             atmStrike = atmStrike ?: 0.0,
@@ -575,6 +585,11 @@ object NiftyBankNiftyOptionsEngine {
     private fun buildSideCandidates(
         side: String,
         indexName: String,
+        underlyingKey: String,
+        lotSize: Int?,
+        dataStatus: DataStatus,
+        exchangeTimestampMs: Long,
+        isMasterVerified: Boolean,
         strikes: List<UpstoxOptionStrikeEntry>,
         atmIndex: Int,
         atmStrike: Double,
@@ -588,7 +603,7 @@ object NiftyBankNiftyOptionsEngine {
             val s = strikes[i]
             val leg = if (side == "CE") s.callOption else s.putOption
             val ltp = leg?.ltp ?: continue
-            if (ltp <= 0.0) continue
+            if (!ltp.isFinite() || ltp <= 0.0) continue
 
             val moneyness = when {
                 abs(s.strikePrice - atmStrike) < 1e-4 -> "ATM"
@@ -600,30 +615,58 @@ object NiftyBankNiftyOptionsEngine {
             // On expiry day, filter out far OTM traps to avoid gamma/theta erosion
             if (isExpiryDay && moneyness == "OTM" && abs(i - atmIndex) > 1) continue
 
-            val spreadPct = if (leg.bidPrice != null && leg.askPrice != null && leg.bidPrice > 0.0 && leg.askPrice >= leg.bidPrice) {
-                ((leg.askPrice - leg.bidPrice) / ltp) * 100.0
-            } else null
+            val spreadPct = com.example.domain.config.OptionTradingCostConfig.computeSpreadPctFromBidAsk(
+                bid = leg.bidPrice,
+                ask = leg.askPrice
+            )
 
+            val hasValidQuotes = spreadPct != null
             val hasLiquidity = ((leg.oi ?: 0L) > 0L || (leg.volume ?: 0L) > 0L) &&
-                (spreadPct == null || spreadPct <= MAX_BID_ASK_SPREAD_PCT)
+                hasValidQuotes &&
+                spreadPct <= MAX_BID_ASK_SPREAD_PCT
             val liquidityNote = when {
-                spreadPct != null && spreadPct > MAX_BID_ASK_SPREAD_PCT ->
+                !hasValidQuotes -> "Missing or invalid Bid/Ask quote (fail-closed)"
+                spreadPct > MAX_BID_ASK_SPREAD_PCT ->
                     "Wide Bid-Ask spread ${String.format(Locale.US, "%.2f%%", spreadPct)} (Illiquid)"
                 (leg.oi ?: 0L) == 0L && (leg.volume ?: 0L) == 0L ->
                     "Zero reported volume & OI"
-                spreadPct != null ->
+                else ->
                     "Liquid (Spread ${String.format(Locale.US, "%.2f%%", spreadPct)})"
-                else -> "OI/Vol verified"
             }
 
-            // Option premium risk-managed levels anchored strictly to actual LTP
+            // Option premium risk-managed levels anchored strictly to ask price when valid
+            val entryAnchor = if (hasValidQuotes && leg.askPrice != null && leg.askPrice > 0.0) leg.askPrice else null
             val stopPct = if (isExpiryDay) 0.22 else 0.16
-            val riskPts = max(ltp * stopPct, 2.0)
-            val stopLoss = roundTick((ltp - riskPts).coerceAtLeast(0.5))
-            val target1 = roundTick(ltp + riskPts * 1.8)
-            val target2 = roundTick(ltp + riskPts * 2.5)
-            val entryLow = roundTick(ltp * 0.99)
-            val entryHigh = roundTick(ltp * 1.01)
+            val tickSize = 0.05
+            val stopLoss: Double?
+            val target1: Double?
+            val target2: Double?
+            val entryLow: Double?
+            val entryHigh: Double?
+            val rrLabel: String
+            if (entryAnchor != null) {
+                val roundedEntry = com.example.domain.config.OptionTradingCostConfig.roundToTick(entryAnchor, tickSize)
+                val riskPts = max(roundedEntry * stopPct, 2.0)
+                val sl = com.example.domain.config.OptionTradingCostConfig.roundToTick((roundedEntry - riskPts).coerceAtLeast(tickSize), tickSize)
+                val effectiveRisk = (roundedEntry - sl).coerceAtLeast(tickSize)
+                val t1 = com.example.domain.config.OptionTradingCostConfig.roundToTick(roundedEntry + effectiveRisk * 1.8, tickSize)
+                val t2 = com.example.domain.config.OptionTradingCostConfig.roundToTick(roundedEntry + effectiveRisk * 2.5, tickSize)
+                val rr1 = (t1 - roundedEntry) / effectiveRisk
+                val rr2 = (t2 - roundedEntry) / effectiveRisk
+                entryLow = roundedEntry
+                entryHigh = roundedEntry
+                stopLoss = sl
+                target1 = t1
+                target2 = t2
+                rrLabel = String.format(Locale.US, "1:%.2f (T1) / 1:%.2f (T2)", rr1, rr2)
+            } else {
+                entryLow = null
+                entryHigh = null
+                stopLoss = null
+                target1 = null
+                target2 = null
+                rrLabel = "N/A (bid/ask missing)"
+            }
 
             val changePct = if (leg.closePrice != null && leg.closePrice > 0.0 && leg.priceChange != null) {
                 (leg.priceChange / leg.closePrice) * 100.0
@@ -633,12 +676,14 @@ object NiftyBankNiftyOptionsEngine {
                 AdvancedOptionsIntelligenceEngine.classifyBuildup(leg.priceChange, leg.changeInOi)
             } else OptionBuildupType.NEUTRAL
 
-            val invalidation = if (spotPrice != null) {
-                val spotBuffer = max(spotPrice * 0.0025, 25.0)
-                val spotStop = if (side == "CE") spotPrice - spotBuffer else spotPrice + spotBuffer
-                "Exit if Spot breaks ${fmt0(spotStop)} or option SL ₹${fmt2(stopLoss)}"
-            } else {
-                "Exit if option closes below ₹${fmt2(stopLoss)}"
+            val invalidation = when {
+                stopLoss == null -> "Blocked: valid Bid/Ask quote unavailable"
+                spotPrice != null -> {
+                    val spotBuffer = max(spotPrice * 0.0025, 25.0)
+                    val spotStop = if (side == "CE") spotPrice - spotBuffer else spotPrice + spotBuffer
+                    "Exit if Spot breaks ${fmt0(spotStop)} or option SL ₹${fmt2(stopLoss)}"
+                }
+                else -> "Exit if option closes below ₹${fmt2(stopLoss)}"
             }
 
             val shortIndex = when {
@@ -678,8 +723,14 @@ object NiftyBankNiftyOptionsEngine {
                 stopLoss = stopLoss,
                 target1 = target1,
                 target2 = target2,
-                riskRewardRatio = "1 : 1.8 / 2.5",
-                invalidationLevel = invalidation
+                riskRewardRatio = rrLabel,
+                invalidationLevel = invalidation,
+                underlyingKey = underlyingKey,
+                lotSize = lotSize,
+                tickSize = tickSize,
+                exchangeTimestampMs = exchangeTimestampMs,
+                dataStatus = dataStatus,
+                isMasterVerified = isMasterVerified
             )
         }
         return candidates.sortedWith(

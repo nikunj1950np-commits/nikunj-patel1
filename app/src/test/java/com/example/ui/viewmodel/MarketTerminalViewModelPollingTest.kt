@@ -128,9 +128,9 @@ class MarketTerminalViewModelPollingTest {
     fun `overlapping refreshMarketData calls are prevented by refreshMutex`() {
         val testDispatcher = StandardTestDispatcher()
         Dispatchers.setMain(testDispatcher)
+        val gate = CompletableDeferred<Unit>()
         try {
             runTest(testDispatcher) {
-                val gate = CompletableDeferred<Unit>()
                 val fetchCalls = AtomicInteger(0)
                 val fakeProvider = object : MarketDataProvider {
                     override val providerName: String = "TestProvider"
@@ -176,6 +176,7 @@ class MarketTerminalViewModelPollingTest {
                 runCurrent()
             }
         } finally {
+            gate.complete(Unit)
             Dispatchers.resetMain()
         }
     }

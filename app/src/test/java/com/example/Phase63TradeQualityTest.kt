@@ -9,6 +9,8 @@ import com.example.domain.engine.TradeQualityScoreEngine
 import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.DataStatus
 import com.example.domain.model.DerivativesChainSnapshot
+import com.example.domain.model.OptionBuildupType
+import com.example.domain.model.OptionContractCandidate
 import com.example.domain.model.TimeframeTrend
 import org.junit.Assert.*
 import org.junit.Test
@@ -308,6 +310,25 @@ class Phase63TradeQualityTest {
             lastUpdatedEpochMs = openMarketMs - 30_000L,
             statusNote = "Fresh"
         )
+        val liveCeOption = OptionContractCandidate(
+            side = "CE", instrumentKey = "NSE_FO|BUG03_CE", tradingLabel = "NIFTY 24500 CE",
+            strikePrice = 24500.0, expiryDate = "2026-12-10", moneyness = "ATM",
+            ltp = 120.0, prevClose = 100.0, changePct = 20.0,
+            oi = 500_000L, prevOi = 450_000L, changeInOi = 50_000L, volume = 1_000_000L,
+            iv = 14.0, bid = 119.5, ask = 120.5, bidQty = 750L, askQty = 750L,
+            spreadPct = 0.83, buildup = OptionBuildupType.LONG_BUILDUP,
+            delta = 0.52, gamma = 0.002, theta = -10.0, vega = 8.0,
+            isLiquid = true, liquidityNote = "Liquid",
+            entryZoneLow = 119.5, entryZoneHigh = 120.5, stopLoss = 101.2,
+            target1 = 155.2, target2 = 168.75, riskRewardRatio = "1:1.8 / 2.5",
+            invalidationLevel = "Spot SL",
+            underlyingKey = "NSE_INDEX|Nifty 50",
+            lotSize = 25,
+            tickSize = 0.05,
+            exchangeTimestampMs = openMarketMs - 1_000L,
+            dataStatus = DataStatus.LIVE,
+            isMasterVerified = true
+        )
         val freshDerivSignal = NiftyOptionSignalEngine.evaluateNiftySignal(
             cmp = cmp,
             bars15m = bars15m,
@@ -317,7 +338,8 @@ class Phase63TradeQualityTest {
             dataSource = "UPSTOX V3",
             nowEpochMs = openMarketMs,
             isVolumeAvailable = false,
-            derivatives = freshDeriv
+            derivatives = freshDeriv,
+            selectedOptionCandidate = liveCeOption
         )
         assertEquals(DataStatus.LIVE, freshDerivSignal.dataStatus)
         assertEquals(20, freshDerivSignal.tradeQualityScore!!.oiPcrScore)
@@ -458,6 +480,25 @@ class Phase63TradeQualityTest {
             lastUpdatedEpochMs = openMarketMs - 20_000L,
             statusNote = "Fresh"
         )
+        val livePeOption = OptionContractCandidate(
+            side = "PE", instrumentKey = "NSE_FO|BUG03_PE", tradingLabel = "NIFTY 24400 PE",
+            strikePrice = 24400.0, expiryDate = "2026-12-10", moneyness = "ATM",
+            ltp = 135.0, prevClose = 115.0, changePct = 17.4,
+            oi = 500_000L, prevOi = 450_000L, changeInOi = 50_000L, volume = 1_000_000L,
+            iv = 14.5, bid = 134.5, ask = 135.5, bidQty = 750L, askQty = 750L,
+            spreadPct = 0.74, buildup = OptionBuildupType.LONG_BUILDUP,
+            delta = -0.52, gamma = 0.002, theta = -10.0, vega = 8.0,
+            isLiquid = true, liquidityNote = "Liquid",
+            entryZoneLow = 134.5, entryZoneHigh = 135.5, stopLoss = 113.8,
+            target1 = 174.55, target2 = 189.75, riskRewardRatio = "1:1.8 / 2.5",
+            invalidationLevel = "Spot SL",
+            underlyingKey = "NSE_INDEX|Nifty 50",
+            lotSize = 25,
+            tickSize = 0.05,
+            exchangeTimestampMs = openMarketMs - 1_000L,
+            dataStatus = DataStatus.LIVE,
+            isMasterVerified = true
+        )
         val bearishSignal = NiftyOptionSignalEngine.evaluateNiftySignal(
             cmp = cmp,
             bars15m = bars15m,
@@ -467,7 +508,8 @@ class Phase63TradeQualityTest {
             dataSource = "UPSTOX V3",
             nowEpochMs = openMarketMs,
             isVolumeAvailable = false,
-            derivatives = bearishDeriv
+            derivatives = bearishDeriv,
+            selectedOptionCandidate = livePeOption
         )
         assertEquals(20, bearishSignal.tradeQualityScore!!.oiPcrScore)
 

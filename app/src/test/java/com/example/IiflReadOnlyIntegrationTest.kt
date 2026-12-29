@@ -216,12 +216,7 @@ class IiflReadOnlyIntegrationTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("settings_list").performScrollToNode(hasTestTag("iifl_backend_config_card"))
-        composeRule.onNodeWithTag("iifl_backend_config_card", useUnmergedTree = true).assertExists()
-        composeRule.onNodeWithTag("iifl_connection_status_label", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("iifl_last_update_label", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithTag("iifl_error_message_label", useUnmergedTree = true).assertIsDisplayed()
-        composeRule.onNodeWithText("API Error: HTTP 502 reaching upstream IIFL", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("iifl_backend_config_card", useUnmergedTree = true).assertDoesNotExist()
     }
 
     private fun createInterceptedClient(handler: (okhttp3.Request) -> Response): OkHttpClient {

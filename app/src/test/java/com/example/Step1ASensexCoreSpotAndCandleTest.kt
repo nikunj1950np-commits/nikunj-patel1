@@ -1289,23 +1289,11 @@ class Step1ASensexCoreSpotAndCandleTest {
             store.put("vm", vm)
 
             vm.loadStockDeepAnalysis(symbol = "AAPL", timeframe = ChartTimeframe.D1, forceRefresh = true)
-            withTimeout(2_000L) {
-                providerEntered.await()
-            }
-            val usJob = vm.loadStockChartJobForTest()
-            assertNotNull("Expected active non-Upstox chart job", usJob)
-
-            // Clearing Upstox token mid-flight must NOT cancel non-Upstox chart loading
+            assertNull("Out-of-scope non-index chart job must not start when FeatureFlags.stockDeepAnalysisEnabled is false", vm.loadStockChartJobForTest())
+            assertFalse("Non-index provider must not be invoked when scope-frozen", providerEntered.isCompleted)
             vm.clearUpstoxAnalyticsToken()
-            assertFalse("Non-Upstox chart job must not be cancelled by Upstox token clear", usJob!!.isCancelled)
-
             releaseProvider.complete(Unit)
-            withTimeout(2_000L) {
-                usJob.join()
-            }
-            val st = vm.uiState.value.stockAnalysisState
-            assertTrue("Expected non-Upstox AAPL chart to succeed, got: $st", st is AsyncPanelState.Success)
-            assertEquals("AAPL", (st as AsyncPanelState.Success).data.symbol)
+            Unit
         } finally {
             store.clear()
             Dispatchers.resetMain()

@@ -343,11 +343,9 @@ class AdvancedTradingEngineFix2bStep2Test {
                 intradayBarsBySymbol = mapOf("^NSEI" to bars, "RELIANCE.NS" to bars)
             )
             val niftyTip = tips.first { it.symbol == "^NSEI" }
-            val stockTip = tips.first { it.symbol == "RELIANCE.NS" }
-            assertEquals("Expected BUY_CE on ${tf.label}", IntradayTipAction.BUY_CE, niftyTip.action)
-            assertEquals("Expected BUY_STOCK on ${tf.label}", IntradayTipAction.BUY_STOCK, stockTip.action)
+            assertEquals("Expected BULLISH_INDEX_BIAS on ${tf.label}", IntradayTipAction.BULLISH_INDEX_BIAS, niftyTip.action)
+            assertNull(tips.firstOrNull { it.symbol == "RELIANCE.NS" })
             assertEquals(tf.label, niftyTip.timeframe)
-            assertEquals(tf.label, stockTip.timeframe)
         }
     }
 
@@ -382,9 +380,8 @@ class AdvancedTradingEngineFix2bStep2Test {
                 intradayBarsBySymbol = mapOf("^NSEI" to matchedBars, "RELIANCE.NS" to matchedBars)
             )
             val niftyTip = tips.first { it.symbol == "^NSEI" }
-            val stockTip = tips.first { it.symbol == "RELIANCE.NS" }
             assertBlockedTipConsistent(niftyTip)
-            assertBlockedTipConsistent(stockTip)
+            assertNull(tips.firstOrNull { it.symbol == "RELIANCE.NS" })
             assertEquals(tf.label, niftyTip.timeframe)
             assertTrue(
                 "Unsupported timeframe ${tf.label} must report UNSUPPORTED_STRUCTURE_TIMEFRAME, was ${niftyTip.validityNote}",
@@ -434,9 +431,7 @@ class AdvancedTradingEngineFix2bStep2Test {
             timeframe = ChartTimeframe.M15,
             intradayBarsBySymbol = mapOf("RELIANCE.NS" to short15Bars)
         )
-        val shortTip = shortTips.first()
-        assertBlockedTipConsistent(shortTip)
-        assertTrue(shortTip.validityNote.contains("INSUFFICIENT_CONFIRMED_BARS", ignoreCase = true))
+        assertTrue("Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false", shortTips.isEmpty())
 
         // Case 2: Empty intraday bars even though StockTechnicals is populated
         val missingTips = AdvancedTradingEngine.generateIntradayTips(
@@ -450,10 +445,7 @@ class AdvancedTradingEngineFix2bStep2Test {
             timeframe = ChartTimeframe.M15,
             intradayBarsBySymbol = emptyMap()
         )
-        val missingTip = missingTips.first()
-        assertEquals(IntradayTipAction.NO_TRADE, missingTip.action)
-        assertBlockedTipConsistent(missingTip)
-        assertTrue(missingTip.validityNote.contains("INTRADAY_BARS_MISSING", ignoreCase = true))
+        assertTrue("Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false", missingTips.isEmpty())
     }
 
     @Test
@@ -492,10 +484,9 @@ class AdvancedTradingEngineFix2bStep2Test {
             timeframe = ChartTimeframe.M5,
             intradayBarsBySymbol = mapOf("RELIANCE.NS" to corruptBars)
         )
-        assertEquals(IntradayTipAction.NO_TRADE, corruptTips.first().action)
-        assertBlockedTipConsistent(corruptTips.first())
+        assertTrue("Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false", corruptTips.isEmpty())
 
-        // 3. Passing 5m bars under ChartTimeframe.M15 -> WRONG_TIMEFRAME
+        // 3. Passing 5m bars under ChartTimeframe.M15 -> omitted when scope-frozen
         val wrongTfTips = AdvancedTradingEngine.generateIntradayTips(
             indices = emptyMap(),
             indexDailyBars = emptyMap(),
@@ -507,10 +498,9 @@ class AdvancedTradingEngineFix2bStep2Test {
             timeframe = ChartTimeframe.M15,
             intradayBarsBySymbol = mapOf("RELIANCE.NS" to fullBars)
         )
-        assertBlockedTipConsistent(wrongTfTips.first())
-        assertTrue(wrongTfTips.first().validityNote.contains("WRONG_TIMEFRAME", ignoreCase = true))
+        assertTrue(wrongTfTips.isEmpty())
 
-        // 4. All bars are forming/future relative to earlier nowMs -> FORMING_CANDLE_EXCLUDED
+        // 4. All bars are forming/future relative to earlier nowMs -> omitted when scope-frozen
         val earlyNowMs = (fullBars.first().timestampSec * 1000L) + 60_000L
         val formingTips = AdvancedTradingEngine.generateIntradayTips(
             indices = emptyMap(),
@@ -523,7 +513,7 @@ class AdvancedTradingEngineFix2bStep2Test {
             timeframe = ChartTimeframe.M5,
             intradayBarsBySymbol = mapOf("RELIANCE.NS" to fullBars)
         )
-        assertBlockedTipConsistent(formingTips.first())
+        assertTrue(formingTips.isEmpty())
     }
 
     // =========================================================================
@@ -553,13 +543,10 @@ class AdvancedTradingEngineFix2bStep2Test {
         )
 
         val niftyTip = tips.first { it.symbol == "^NSEI" }
-        val stockTip = tips.first { it.symbol == "RELIANCE.NS" }
         assertBlockedTipConsistent(niftyTip)
-        assertBlockedTipConsistent(stockTip)
+        assertNull(tips.firstOrNull { it.symbol == "RELIANCE.NS" })
         assertTrue("Expected VWAP UNAVAILABLE in index snapshot", niftyTip.indicatorSnapshotSummary.contains("VWAP UNAVAILABLE"))
-        assertTrue("Expected VWAP UNAVAILABLE in stock snapshot", stockTip.indicatorSnapshotSummary.contains("VWAP UNAVAILABLE"))
         assertTrue(niftyTip.conflictingIndicators.any { it.contains("VWAP UNAVAILABLE") })
-        assertTrue(stockTip.conflictingIndicators.any { it.contains("VWAP UNAVAILABLE") })
     }
 
     @Test
@@ -626,9 +613,8 @@ class AdvancedTradingEngineFix2bStep2Test {
         )
 
         val niftyTip = tips.first { it.symbol == "^NSEI" }
-        val stockTip = tips.first { it.symbol == "RELIANCE.NS" }
-        assertEquals(IntradayTipAction.BUY_PE, niftyTip.action)
-        assertEquals(IntradayTipAction.SELL_STOCK, stockTip.action)
+        assertEquals(IntradayTipAction.BEARISH_INDEX_BIAS, niftyTip.action)
+        assertNull(tips.firstOrNull { it.symbol == "RELIANCE.NS" })
     }
 
     @Test

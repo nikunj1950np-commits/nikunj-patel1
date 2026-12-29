@@ -346,7 +346,7 @@ class AdvancedTradingEngineFix2bStep2FinalHardeningTest {
                 intradayBarsBySymbol = mapOf("^NSEI" to bars, "RELIANCE.NS" to bars)
             )
 
-            assertEquals(2, tips.size)
+            assertEquals(1, tips.size)
             for (tip in tips) {
                 assertEquals(IntradayTipAction.NO_TRADE, tip.action)
                 assertTrue(tip.validityNote.contains("UNSUPPORTED_STRUCTURE_TIMEFRAME"))
@@ -398,7 +398,7 @@ class AdvancedTradingEngineFix2bStep2FinalHardeningTest {
             intradayBarsBySymbol = mapOf("^NSEI" to bars, "RELIANCE.NS" to bars)
         )
 
-        assertEquals(2, tips.size)
+        assertEquals(1, tips.size)
         for (tip in tips) {
             assertEquals(IntradayTipAction.WAIT, tip.action)
             assertTrue(tip.validityNote.contains("MIXED_OR_UNCONFIRMED") || tip.validityNote.contains("6/20"))
@@ -430,7 +430,7 @@ class AdvancedTradingEngineFix2bStep2FinalHardeningTest {
             timeframe = ChartTimeframe.M5,
             intradayBarsBySymbol = mapOf("^NSEI" to falseBreakoutBars, "RELIANCE.NS" to falseBreakoutBars)
         )
-        assertEquals(2, trapBullTips.size)
+        assertEquals(1, trapBullTips.size)
         for (tip in trapBullTips) {
             assertEquals(IntradayTipAction.NO_TRADE, tip.action)
             assertCandleSummaryNeutralAndSafe(tip.candlePatternSummary)
@@ -457,7 +457,7 @@ class AdvancedTradingEngineFix2bStep2FinalHardeningTest {
             timeframe = ChartTimeframe.M5,
             intradayBarsBySymbol = mapOf("^NSEI" to falseBreakdownBars, "RELIANCE.NS" to falseBreakdownBars)
         )
-        assertEquals(2, trapBearTips.size)
+        assertEquals(1, trapBearTips.size)
         for (tip in trapBearTips) {
             assertEquals(IntradayTipAction.NO_TRADE, tip.action)
             assertCandleSummaryNeutralAndSafe(tip.candlePatternSummary)
@@ -483,7 +483,7 @@ class AdvancedTradingEngineFix2bStep2FinalHardeningTest {
             intradayBarsBySymbol = mapOf("^NSEI" to bearBars, "RELIANCE.NS" to bearBars)
         )
 
-        assertEquals(2, tips.size)
+        assertEquals(1, tips.size)
         for (tip in tips) {
             assertTrue(tip.action == IntradayTipAction.WAIT || tip.action == IntradayTipAction.NO_TRADE)
             assertTrue(
@@ -516,7 +516,7 @@ class AdvancedTradingEngineFix2bStep2FinalHardeningTest {
             intradayBarsBySymbol = mapOf("^NSEI" to bullBars)
         )
         val ceTip = ceTips.first()
-        assertEquals(IntradayTipAction.BUY_CE, ceTip.action)
+        assertEquals(IntradayTipAction.BULLISH_INDEX_BIAS, ceTip.action)
         assertEquals(expectedBullSummary, ceTip.candlePatternSummary)
         assertTrue(ceTip.candlePatternSummary.contains("Confirmed close", ignoreCase = true))
 
@@ -548,7 +548,7 @@ class AdvancedTradingEngineFix2bStep2FinalHardeningTest {
             intradayBarsBySymbol = mapOf("^NSEI" to bearBars)
         )
         val peTip = peTips.first()
-        assertEquals(IntradayTipAction.BUY_PE, peTip.action)
+        assertEquals(IntradayTipAction.BEARISH_INDEX_BIAS, peTip.action)
         assertEquals(expectedBearSummary, peTip.candlePatternSummary)
         assertTrue(peTip.candlePatternSummary.contains("Confirmed close", ignoreCase = true))
     }
@@ -574,16 +574,10 @@ class AdvancedTradingEngineFix2bStep2FinalHardeningTest {
             timeframe = ChartTimeframe.M5,
             intradayBarsBySymbol = mapOf("RELIANCE.NS" to bullBars)
         )
-        val buyStockTip = buyStockTips.first()
-        assertEquals(IntradayTipAction.BUY_STOCK, buyStockTip.action)
-        assertEquals(expectedBullSummary, buyStockTip.candlePatternSummary)
+        assertTrue("Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false", buyStockTips.isEmpty())
 
         val (bearBars, bearNowMs) = buildTwoSessionTrendBars(tfMinutes = 5, bullish = false, startPrice = 2480.0)
         val bearSpot = bearBars.last().close * 0.996
-        val (bearSup, bearRes) = MarketDecisionEngine.computeSupportResistanceLevels(bearBars, bearSpot)
-        val expectedBearSummary = TechnicalIndicatorEngine.analyzePriceActionPatterns(
-            bearBars, bearSpot, bearSup, bearRes
-        ).summary
 
         val sellStockTips = AdvancedTradingEngine.generateIntradayTips(
             indices = emptyMap(),
@@ -604,9 +598,7 @@ class AdvancedTradingEngineFix2bStep2FinalHardeningTest {
             timeframe = ChartTimeframe.M5,
             intradayBarsBySymbol = mapOf("RELIANCE.NS" to bearBars)
         )
-        val sellStockTip = sellStockTips.first()
-        assertEquals(IntradayTipAction.SELL_STOCK, sellStockTip.action)
-        assertEquals(expectedBearSummary, sellStockTip.candlePatternSummary)
+        assertTrue("Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false", sellStockTips.isEmpty())
     }
 
     // 7. Null index spot produces NO_TRADE + UNAVAILABLE
@@ -704,7 +696,7 @@ class AdvancedTradingEngineFix2bStep2FinalHardeningTest {
             intradayBarsBySymbol = mapOf("^NSEI" to bullBars)
         )
         assertEquals(DataStatus.LIVE, liveTips.first().dataStatus)
-        assertEquals(IntradayTipAction.BUY_CE, liveTips.first().action)
+        assertEquals(IntradayTipAction.BULLISH_INDEX_BIAS, liveTips.first().action)
 
         val delayedTips = AdvancedTradingEngine.generateIntradayTips(
             indices = mapOf("^NSEI" to liveNiftyQuote(price = spot, nowMs = nowMs, dataStatus = DataStatus.DELAYED)),

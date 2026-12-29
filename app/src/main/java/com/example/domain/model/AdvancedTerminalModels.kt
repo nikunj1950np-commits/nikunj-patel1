@@ -49,6 +49,8 @@ data class MarketSessionStatus(
 enum class IntradayTipAction(val labelEn: String, val labelHi: String) {
     BUY_CE("BUY CE", "BUY CE (कॉल)"),
     BUY_PE("BUY PE", "BUY PE (पुट)"),
+    BULLISH_INDEX_BIAS("BULLISH BIAS (INDEX)", "तेजी का रुझान (इंडेक्स)"),
+    BEARISH_INDEX_BIAS("BEARISH BIAS (INDEX)", "मंदी का रुझान (इंडेक्स)"),
     BUY_STOCK("BUY STOCK", "BUY STOCK (खरीदें)"),
     SELL_STOCK("SELL STOCK", "SELL STOCK (बेचें)"),
     WAIT("WAIT", "WAIT (प्रतीक्षा)"),

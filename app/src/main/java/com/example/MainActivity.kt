@@ -423,7 +423,14 @@ private fun IndiaUsWatchTerminalHost(
     val isHindi = uiState.language == AppLanguage.HI
 
     fun pushOverlay(overlay: TerminalOverlay) {
+        if (overlay is TerminalOverlay.StockScanner && !com.example.domain.config.FeatureFlags.stockScannerEnabled) {
+            return
+        }
         if (overlay is TerminalOverlay.StockAnalysis) {
+            val isIndex = overlay.symbol.startsWith("^")
+            if (!isIndex && !com.example.domain.config.FeatureFlags.stockDeepAnalysisEnabled) {
+                return
+            }
             val tip = overlay.tipSignal
             viewModel.setActiveChartTip(tip)
             if (tip != null) {
@@ -864,7 +871,7 @@ private fun IndiaUsWatchTerminalHost(
                                     onOpenFiiDiiDashboard = { pushOverlay(TerminalOverlay.FiiDiiIntel) }
                                 )
 
-                                TerminalOverlay.StockScanner -> StockScannerScreen(
+                                TerminalOverlay.StockScanner -> if (com.example.domain.config.FeatureFlags.stockScannerEnabled) StockScannerScreen(
                                     state = uiState,
                                     onSelectFilter = viewModel::selectStockFilter,
                                     onSearchQueryChange = viewModel::updateStockSearch,

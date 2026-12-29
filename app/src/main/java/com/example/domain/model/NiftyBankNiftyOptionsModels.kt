@@ -48,7 +48,13 @@ data class OptionContractCandidate(
     val target1: Double?,
     val target2: Double?,
     val riskRewardRatio: String,
-    val invalidationLevel: String
+    val invalidationLevel: String,
+    val underlyingKey: String? = null,
+    val lotSize: Int? = null,
+    val tickSize: Double = 0.05,
+    val exchangeTimestampMs: Long = 0L,
+    val dataStatus: DataStatus = DataStatus.UNAVAILABLE,
+    val isMasterVerified: Boolean = false
 )
 
 data class IndexOptionsDiagnostics(

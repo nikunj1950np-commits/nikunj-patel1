@@ -526,10 +526,11 @@ class Bug09DerivativesSafetyTest {
             intradayBarsBySymbol = mapOf("^NSEI" to intradayBars)
         )
         val liveNiftyTip = liveTips.first { it.symbol == "^NSEI" }
-        assertTrue(liveNiftyTip.action == IntradayTipAction.BUY_CE || liveNiftyTip.action == IntradayTipAction.BUY_PE)
+        assertTrue(liveNiftyTip.action == IntradayTipAction.BULLISH_INDEX_BIAS || liveNiftyTip.action == IntradayTipAction.BEARISH_INDEX_BIAS)
         assertTrue(liveNiftyTip.oiPcrSummary.contains("PCR 1.40"))
-        assertNotNull(liveNiftyTip.recommendedStrike)
-        assertNotNull(liveNiftyTip.optionPremium)
+        assertNull(liveNiftyTip.recommendedStrike)
+        assertNull(liveNiftyTip.optionType)
+        assertNull(liveNiftyTip.optionPremium)
 
         val badCases = listOf(
             DataStatus.REST_SNAPSHOT to (openMarketMs - 15_000L),

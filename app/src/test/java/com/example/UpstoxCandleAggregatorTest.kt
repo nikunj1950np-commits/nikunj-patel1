@@ -571,7 +571,13 @@ class UpstoxCandleAggregatorTest {
             isLiquid = true, liquidityNote = "Liquid",
             entryZoneLow = 119.0, entryZoneHigh = 121.0, stopLoss = 100.8,
             target1 = 154.55, target2 = 168.0, riskRewardRatio = "1:1.8 / 2.5",
-            invalidationLevel = "Spot SL"
+            invalidationLevel = "Spot SL",
+            underlyingKey = "NSE_INDEX|Nifty 50",
+            lotSize = 25,
+            tickSize = 0.05,
+            exchangeTimestampMs = lastTickMs - 1_000L,
+            dataStatus = DataStatus.LIVE,
+            isMasterVerified = true
         )
         val signal = NiftyOptionSignalEngine.evaluateFromUpstoxCandles(
             cmp = cmp,
@@ -602,7 +608,7 @@ class UpstoxCandleAggregatorTest {
         assertNotNull(signal.target2)
         assertNotNull(signal.trailingStop)
         val risk = signal.entryPrice!! - signal.stopLoss!!
-        assertEquals(120.0, signal.entryPrice, 0.05)
+        assertEquals(120.5, signal.entryPrice, 0.05)
         assertEquals(signal.entryPrice + 1.8 * risk, signal.target1!!, 0.2)
         assertEquals(signal.entryPrice + 2.5 * risk, signal.target2!!, 0.2)
     }

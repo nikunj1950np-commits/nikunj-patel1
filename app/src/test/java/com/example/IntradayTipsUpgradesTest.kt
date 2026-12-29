@@ -14,7 +14,9 @@ import com.example.domain.model.OptionChainStrikeRow
 import com.example.domain.model.StockQuote
 import com.example.domain.model.StockTechnicals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -183,13 +185,14 @@ class IntradayTipsUpgradesTest {
 
         val niftyTip = tips.firstOrNull { it.symbol == "^NSEI" }
         assertNotNull(niftyTip)
-        assertEquals(IntradayTipAction.BUY_CE, niftyTip!!.action)
-        assertEquals(24500.0, niftyTip.recommendedStrike ?: 0.0, 0.01)
-        assertEquals("CE", niftyTip.optionType)
-        assertEquals(145.50, niftyTip.optionPremium ?: 0.0, 0.01)
-        assertEquals("28-NOV-2026", niftyTip.optionExpiry)
+        assertEquals(IntradayTipAction.BULLISH_INDEX_BIAS, niftyTip!!.action)
+        assertNull(niftyTip.recommendedStrike)
+        assertNull(niftyTip.optionType)
+        assertNull(niftyTip.optionPremium)
+        assertNull(niftyTip.optionExpiry)
         assertEquals("15m", niftyTip.timeframe)
-        assertTrue(niftyTip.setupType.contains("Bullish Index Options"))
+        assertTrue(niftyTip.setupType.contains("Directional Commentary"))
+        assertFalse(niftyTip.setupType.contains("CE", ignoreCase = true))
     }
 
     @Test
@@ -282,19 +285,10 @@ class IntradayTipsUpgradesTest {
             )
         )
 
-        val relTip = tips.firstOrNull { it.symbol == "RELIANCE.NS" }
-        assertNotNull(relTip)
-        assertEquals(IntradayTipAction.BUY_STOCK, relTip!!.action)
-        assertEquals("15m", relTip.timeframe)
-        assertTrue(relTip.setupType.isNotEmpty())
-        assertNotNull(relTip.entryZoneLow)
-        assertNotNull(relTip.stopLoss)
-        assertNotNull(relTip.target1)
-        assertTrue(relTip.stopLoss!! < relTip.currentPrice)
-
-        val tcsTip = tips.firstOrNull { it.symbol == "TCS.NS" }
-        assertNotNull(tcsTip)
-        assertEquals(IntradayTipAction.WAIT, tcsTip!!.action)
+        assertTrue(
+            "Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false",
+            tips.isEmpty()
+        )
     }
 
     @Test
@@ -433,24 +427,9 @@ class IntradayTipsUpgradesTest {
             intradayBarsBySymbol = mapOf("SBIN.NS" to bars3m, "AXISBANK.NS" to trapBars)
         )
 
-        val sbinTip = tips.first { it.symbol == "SBIN.NS" }
-        assertEquals(IntradayTipAction.BUY_STOCK, sbinTip.action)
-        assertEquals("3m", sbinTip.timeframe)
-        assertTrue(sbinTip.trendSummary.isNotBlank())
-        assertTrue(sbinTip.indicatorSnapshotSummary.contains("EMA9"))
-        assertTrue(sbinTip.indicatorSnapshotSummary.contains("VWAP"))
-        assertTrue(sbinTip.indicatorSnapshotSummary.contains("RSI"))
-        assertTrue(sbinTip.indicatorSnapshotSummary.contains("MACD"))
-        assertTrue(sbinTip.indicatorSnapshotSummary.contains("ATR"))
-        assertTrue(sbinTip.supportResistanceSummary.isNotBlank())
-        assertTrue(sbinTip.entryConfirmationCondition.isNotBlank())
-        assertTrue(sbinTip.cancellationConditions.isNotEmpty())
-        assertTrue(!sbinTip.isDataDelayedOrStale)
-
-        val trapTip = tips.first { it.symbol == "AXISBANK.NS" }
         assertTrue(
-            "False breakout or weak trap setup must not issue BUY_STOCK",
-            trapTip.action == IntradayTipAction.NO_TRADE || trapTip.action == IntradayTipAction.WAIT
+            "Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false",
+            tips.isEmpty()
         )
     }
 
@@ -504,19 +483,10 @@ class IntradayTipsUpgradesTest {
             nowEpochMs = now
         )
 
-        val infy = tips.first { it.symbol == "INFY.NS" }
-        assertEquals(IntradayTipAction.WAIT, infy.action)
-        assertTrue(infy.isDataDelayedOrStale)
-        assertEquals(null, infy.entryZoneLow)
-        assertEquals(null, infy.stopLoss)
-
-        val wipro = tips.first { it.symbol == "WIPRO.NS" }
-        assertEquals(IntradayTipAction.WAIT, wipro.action)
-        assertTrue(wipro.isDataDelayedOrStale)
-
-        val hcl = tips.first { it.symbol == "HCLTECH.NS" }
-        assertEquals(IntradayTipAction.NO_TRADE, hcl.action)
-        assertTrue(hcl.isDataDelayedOrStale)
+        assertTrue(
+            "Out-of-scope stock tips must be omitted when FeatureFlags.intradayTipsStockActionsEnabled is false",
+            tips.isEmpty()
+        )
     }
 
     @Test

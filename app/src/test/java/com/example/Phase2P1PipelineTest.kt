@@ -263,7 +263,13 @@ class Phase2P1PipelineTest {
             isLiquid = true, liquidityNote = "Liquid",
             entryZoneLow = 119.0, entryZoneHigh = 121.0, stopLoss = 100.8,
             target1 = 154.55, target2 = 168.0, riskRewardRatio = "1:1.8 / 2.5",
-            invalidationLevel = "Spot SL"
+            invalidationLevel = "Spot SL",
+            underlyingKey = "NSE_INDEX|Nifty 50",
+            lotSize = 25,
+            tickSize = 0.05,
+            exchangeTimestampMs = nowMs - 1_000L,
+            dataStatus = DataStatus.LIVE,
+            isMasterVerified = true
         )
         val initial = NiftyOptionSignalEngine.evaluateNiftySignal(
             cmp = 24365.0, bars15m = bars15m, bars3m = bars3m,
@@ -281,7 +287,12 @@ class Phase2P1PipelineTest {
             bars15m = bars15m, bars3m = reversed3m,
             dataStatus = DataStatus.LIVE, lastUpdatedEpochMs = nowMs + 180_000L,
             dataSource = "Test", nowEpochMs = nowMs + 180_000L,
-            previousSignal = initial, selectedOptionCandidate = opt.copy(ltp = initial.stopLoss!! - 3.0)
+            previousSignal = initial, selectedOptionCandidate = opt.copy(
+                ltp = initial.stopLoss!! - 3.0,
+                bid = initial.stopLoss!! - 3.5,
+                ask = initial.stopLoss!! - 2.5,
+                exchangeTimestampMs = nowMs + 179_000L
+            )
         )
         assertEquals(NiftySignalAction.EXIT, exited.action)
         assertNotNull(exited.exitAlertReason)

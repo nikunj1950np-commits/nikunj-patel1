@@ -79,8 +79,8 @@ class Phase1P0SecurityAndPremiumTest {
         changeInOi = 50_000L,
         volume = 1_200_000L,
         iv = 14.5,
-        bid = ltp - 0.5,
-        ask = ltp + 0.5,
+        bid = if (spreadPct != null) ltp * (1.0 - spreadPct / 200.0) else ltp - 0.5,
+        ask = if (spreadPct != null) ltp * (1.0 + spreadPct / 200.0) else ltp + 0.5,
         bidQty = 750L,
         askQty = 750L,
         spreadPct = spreadPct,
@@ -97,7 +97,13 @@ class Phase1P0SecurityAndPremiumTest {
         target1 = ltp * 1.28,
         target2 = ltp * 1.40,
         riskRewardRatio = "1 : 1.8 / 2.5",
-        invalidationLevel = "Spot SL"
+        invalidationLevel = "Spot SL",
+        underlyingKey = "NSE_INDEX|Nifty 50",
+        lotSize = 25,
+        tickSize = 0.05,
+        exchangeTimestampMs = nowMs - 1_000L,
+        dataStatus = DataStatus.LIVE,
+        isMasterVerified = true
     )
 
     @Test
@@ -207,10 +213,11 @@ class Phase1P0SecurityAndPremiumTest {
         assertEquals(NiftySignalAction.BUY_CE, result.action)
         assertTrue(result.isPremiumBasedLevels)
         assertEquals("NSE_FO|12345", result.selectedOptionKey)
-        assertEquals(120.0, result.entryPrice!!, 0.05)
-        assertEquals(100.8, result.stopLoss!!, 0.05) // 16% risk = 19.20
-        assertEquals(154.55, result.target1!!, 0.1) // 1.8R
-        assertEquals(168.0, result.target2!!, 0.1)  // 2.5R
+        assertEquals(120.5, result.entryPrice!!, 0.05) // Entry at Ask (120.0 * 1.004 = 120.48 -> rounded to 120.50)
+        val risk = result.entryPrice - result.stopLoss!!
+        assertEquals(result.entryPrice * 0.84, result.stopLoss, 0.1) // 16% risk from ask
+        assertEquals(result.entryPrice + 1.8 * risk, result.target1!!, 0.15) // 1.8R
+        assertEquals(result.entryPrice + 2.5 * risk, result.target2!!, 0.15) // 2.5R
         assertNotNull(result.spotInvalidationLevel)
         assertTrue("Spot invalidation stays in spot scale", result.spotInvalidationLevel!! > 20000.0)
         assertTrue("Entry must be option premium, NOT spot index", result.entryPrice < 500.0)

@@ -806,6 +806,7 @@ fun WatchlistAndSettingsScreen(
                     Text("• Gemini AI Impact & Daily Report: Firebase AI Logic (Zero API Key)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text("• Cloud Watchlist & Reports: Cloud Firestore Enterprise (Google Sign-In)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
 
+                    if (com.example.domain.config.FeatureFlags.iiflBackendEnabled) {
                     Spacer(Modifier.height(4.dp))
                     Surface(
                         color = SlateCard,
@@ -934,6 +935,7 @@ fun WatchlistAndSettingsScreen(
                                 Text("Sync NSEEQ Contract Master (Read-Only)", color = MaterialTheme.colorScheme.onSurface)
                             }
                         }
+                    }
                     }
 
                     Spacer(Modifier.height(8.dp))
