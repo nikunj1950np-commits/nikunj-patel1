@@ -148,6 +148,7 @@ import com.example.data.remote.upstox.UpstoxTick
 import com.example.data.remote.upstox.UpstoxTokenStorage
 import com.example.data.remote.upstox.UpstoxV3MarketDataClient
 import com.example.data.remote.upstox.toDerivativesChainSnapshot
+import com.example.data.remote.upstox.toDerivativesChainSnapshotWithLiveTicks
 import com.example.domain.engine.NseUniverseRegistry
 import com.example.util.BreakingNewsNotifier
 import com.google.firebase.firestore.FirebaseFirestoreException
@@ -1870,7 +1871,8 @@ class MarketTerminalViewModel(
         val niftyDeriv: DerivativesChainSnapshot?,
         val bankDeriv: DerivativesChainSnapshot?,
         val sensexDeriv: DerivativesChainSnapshot?,
-        val optionErrorMsg: String?
+        val optionErrorMsg: String?,
+        val niftyOptionKeys: Set<String> = emptySet()
     )
 
     private suspend fun fetchAndBuildUpstoxOptionsBatch(
@@ -1974,7 +1976,7 @@ class MarketTerminalViewModel(
         )
 
         val niftyDeriv = if (niftyChainRes.apiStatus == UpstoxOptionApiStatus.SUCCESS && niftyChainRes.strikes.isNotEmpty()) {
-            niftyChainRes.toDerivativesChainSnapshot("NIFTY 50", nowMs)
+            niftyChainRes.toDerivativesChainSnapshotWithLiveTicks("NIFTY 50", upstoxClient.latestTicks.value, nowMs)
         } else null
         val bankDeriv = if (bankChainRes.apiStatus == UpstoxOptionApiStatus.SUCCESS && bankChainRes.strikes.isNotEmpty()) {
             bankChainRes.toDerivativesChainSnapshot("BANK NIFTY", nowMs)
@@ -1989,6 +1991,12 @@ class MarketTerminalViewModel(
             sensexChainRes.errorMessage
         ).firstOrNull { it.isNotBlank() }
 
+        // Every NIFTY CE/PE leg key, so the WebSocket feed delivers ticks for the whole chain (needed for LIVE coverage).
+        val niftyOptionKeys = niftyChainRes.strikes
+            .flatMap { listOfNotNull(it.callOption?.instrumentKey, it.putOption?.instrumentKey) }
+            .filter { it.startsWith("NSE_FO|") }
+            .toSet()
+
         return UpstoxOptionsBatchOutput(
             niftyAnalysis = niftyAnalysis,
             bankAnalysis = bankAnalysis,
@@ -1996,7 +2004,8 @@ class MarketTerminalViewModel(
             niftyDeriv = niftyDeriv,
             bankDeriv = bankDeriv,
             sensexDeriv = sensexDeriv,
-            optionErrorMsg = optionErrorMsg
+            optionErrorMsg = optionErrorMsg,
+            niftyOptionKeys = niftyOptionKeys
         )
     }
 
@@ -2118,7 +2127,7 @@ class MarketTerminalViewModel(
                 userMessage = batch.optionErrorMsg ?: current.userMessage
             )
         }
-        syncActiveOptionSubscriptions(batch.niftyAnalysis, batch.sensexAnalysis)
+        syncActiveOptionSubscriptions(batch.niftyAnalysis, batch.sensexAnalysis, batch.niftyOptionKeys)
         if (upstoxClient.latestTicks.value.containsKey(UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50) ||
             _uiState.value.indices.containsKey(UpstoxInstrumentMapping.APP_SYMBOL_NIFTY_50)
         ) {
@@ -2133,9 +2142,11 @@ class MarketTerminalViewModel(
      */
     private fun syncActiveOptionSubscriptions(
         niftyAnalysis: NiftyBankNiftyOptionsAnalysis?,
-        sensexAnalysis: NiftyBankNiftyOptionsAnalysis?
+        sensexAnalysis: NiftyBankNiftyOptionsAnalysis?,
+        niftyOptionKeys: Set<String> = emptySet()
     ) {
         val activeKeys = buildSet {
+            addAll(niftyOptionKeys)
             niftyAnalysis?.recommendedCandidate?.instrumentKey?.takeIf { it.startsWith("NSE_FO|") }?.let { add(it) }
             niftyAnalysis?.ceCandidates?.firstOrNull { it.isLiquid }?.instrumentKey?.takeIf { it.startsWith("NSE_FO|") }?.let { add(it) }
             niftyAnalysis?.peCandidates?.firstOrNull { it.isLiquid }?.instrumentKey?.takeIf { it.startsWith("NSE_FO|") }?.let { add(it) }
