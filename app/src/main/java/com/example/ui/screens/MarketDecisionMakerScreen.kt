@@ -840,7 +840,7 @@ private fun MarketFactorRowCard(factor: MarketFactorItem, isHindi: Boolean) {
                         } else {
                             "Updated: $formatted"
                         }
-                    } else "Timestamp unavailable",
+                    } else factor.detailNote.ifBlank { "No timestamp: source not connected" },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,

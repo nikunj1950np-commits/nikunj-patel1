@@ -1,6 +1,7 @@
 package com.example.data.remote.upstox
 
 import com.example.data.local.UpstoxInstrumentEntity
+import com.example.domain.config.ClockSkew
 import com.example.domain.engine.MarketSessionEngine
 import com.example.domain.model.DataStatus
 import com.squareup.moshi.JsonReader
@@ -136,7 +137,19 @@ class UpstoxFuturesOiClient(
                 error = "Upstox Market Quote returned no valid OI payload for ${contract.tradingSymbol}."
             )
 
-        val validTs = parsed.timestampMs.takeIf { it in 1L..nowMs } ?: nowMs
+        // Fail closed: a missing or far-future exchange timestamp must not be replaced by "now",
+        // because that would make an old OI value look fresh.
+        val rawTs = parsed.timestampMs
+        if (rawTs <= 0L || rawTs > nowMs + ClockSkew.MAX_FUTURE_SKEW_MS) {
+            return@withContext unavailable(
+                instrumentKey = contract.instrumentKey,
+                tradingSymbol = contract.tradingSymbol,
+                expiryEpochMs = contract.expiry,
+                nowMs = nowMs,
+                error = "Upstox Market Quote timestamp missing or invalid for ${contract.tradingSymbol}."
+            )
+        }
+        val validTs = rawTs
         val isOpen = MarketSessionEngine.evaluateSession(nowMs).isIndianExchangeOpen
         val status = when {
             parsed.oi == null -> DataStatus.UNAVAILABLE
@@ -210,9 +223,8 @@ class UpstoxFuturesOiClient(
             return null
         }
         if (status != null && !status.equals("success", ignoreCase = true)) return null
-        return matched?.copy(
-            timestampMs = matched!!.timestampMs.takeIf { it > 0L } ?: fallbackNowMs
-        )
+        // Keep the exchange timestamp as-is (0 when missing). The caller rejects it, so no fake "now" is used.
+        return matched
     }
 
     private fun readQuoteEntry(
