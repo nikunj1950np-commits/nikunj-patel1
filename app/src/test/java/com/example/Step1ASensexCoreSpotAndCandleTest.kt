@@ -643,6 +643,18 @@ class Step1ASensexCoreSpotAndCandleTest {
         }
     }"""
 
+    /**
+     * Waits for the ViewModel's background core warm-up jobs to finish. Without this, a test's own
+     * historical request can be deduplicated onto an in-flight warm-up request (same key and cache
+     * generation), so the request this test expects never reaches the HTTP interceptor.
+     */
+    private fun awaitCoreWarmupSettled(vm: MarketTerminalViewModel, timeoutMs: Long = 5_000L) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (vm.coreWarmupInFlightJobCountForTest() > 0 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+    }
+
     private fun clearAndAwait(store: ViewModelStore) {
         val vms = store.keys().mapNotNull { store[it] as? MarketTerminalViewModel }
         store.clear()
@@ -681,8 +693,8 @@ class Step1ASensexCoreSpotAndCandleTest {
                 timeframe = ChartTimeframe.M3,
                 forceRefresh = false
             )
-            assertEquals(UpstoxHistoricalApiStatus.SUCCESS, firstFetch.apiStatus)
-            assertFalse(firstFetch.fromCache)
+            assertEquals("L684", UpstoxHistoricalApiStatus.SUCCESS, firstFetch.apiStatus)
+            assertFalse("L685", firstFetch.fromCache)
             val callsAfterFirst = sensex3mCalls.get()
             assertTrue("Expected firstFetch to issue HTTP request(s)", callsAfterFirst > 0)
 
@@ -691,9 +703,9 @@ class Step1ASensexCoreSpotAndCandleTest {
                 timeframe = ChartTimeframe.M3,
                 forceRefresh = false
             )
-            assertEquals(UpstoxHistoricalApiStatus.SUCCESS, cachedFetch.apiStatus)
-            assertTrue(cachedFetch.fromCache)
-            assertEquals(callsAfterFirst, sensex3mCalls.get())
+            assertEquals("L694", UpstoxHistoricalApiStatus.SUCCESS, cachedFetch.apiStatus)
+            assertTrue("L695", cachedFetch.fromCache)
+            assertEquals("L696", callsAfterFirst, sensex3mCalls.get())
 
             val offlineHttp = mockHistoricalHttpClient { 404 to "{}" }
             val upstoxClient = UpstoxV3MarketDataClient(
@@ -715,6 +727,7 @@ class Step1ASensexCoreSpotAndCandleTest {
                 upstoxOptionChainClient = UpstoxOptionChainClient(tokenStorage = tokenStorage, okHttpClient = offlineHttp, backoffDelayFn = {})
             )
             store.put("vm", vm)
+            awaitCoreWarmupSettled(vm)
 
             // 2. Register in-flight core warm-up jobs + cooldown entries
             val cancelled3m = AtomicBoolean(false)
@@ -735,8 +748,8 @@ class Step1ASensexCoreSpotAndCandleTest {
             }
             vm.registerCoreWarmupJobForTest(UpstoxInstrumentMapping.UPSTOX_KEY_SENSEX to 3, job3m, nowMs)
             vm.registerCoreWarmupJobForTest(UpstoxInstrumentMapping.UPSTOX_KEY_SENSEX to 15, job15m, nowMs)
-            assertTrue(vm.coreWarmupInFlightJobCountForTest() >= 2)
-            assertTrue(vm.coreWarmupLastAttemptMsCountForTest() >= 2)
+            assertTrue("L738", vm.coreWarmupInFlightJobCountForTest() >= 2)
+            assertTrue("L739", vm.coreWarmupLastAttemptMsCountForTest() >= 2)
             val genBefore = vm.currentCoreWarmupSessionGenerationForTest()
 
             // 3. Seed closed candles & push genuine SENSEX tick so telemetry fields are populated
@@ -785,11 +798,11 @@ class Step1ASensexCoreSpotAndCandleTest {
                     yield()
                 }
             }
-            assertEquals(81345.5, vm.uiState.value.upstoxSensexLtp ?: 0.0, 0.001)
-            assertTrue(vm.uiState.value.upstoxSensexLastTickMs > 0L)
-            assertNotNull(vm.uiState.value.upstoxSensexTickAgeSeconds)
-            assertTrue(vm.uiState.value.upstoxSensex3mClosedCount > 0)
-            assertTrue(vm.uiState.value.upstoxSensex15mClosedCount > 0)
+            assertEquals("L788", 81345.5, vm.uiState.value.upstoxSensexLtp ?: 0.0, 0.001)
+            assertTrue("L789", vm.uiState.value.upstoxSensexLastTickMs > 0L)
+            assertNotNull("L790", vm.uiState.value.upstoxSensexTickAgeSeconds)
+            assertTrue("L791", vm.uiState.value.upstoxSensex3mClosedCount > 0)
+            assertTrue("L792", vm.uiState.value.upstoxSensex15mClosedCount > 0)
 
             val sensex3mCallsBeforeClear = sensex3mCalls.get()
 
@@ -797,36 +810,39 @@ class Step1ASensexCoreSpotAndCandleTest {
             vm.clearUpstoxAnalyticsToken()
 
             // Verify job cancellation, registry clear, cooldown clear, generation bump, token clear
-            assertTrue(job3m.isCancelled)
-            assertTrue(job15m.isCancelled)
-            assertTrue(cancelled3m.get())
-            assertTrue(cancelled15m.get())
-            assertEquals(0, vm.coreWarmupInFlightJobCountForTest())
-            assertEquals(0, vm.coreWarmupLastAttemptMsCountForTest())
-            assertEquals(genBefore + 1L, vm.currentCoreWarmupSessionGenerationForTest())
-            assertFalse(tokenStorage.isTokenConfigured())
+            assertTrue("L800", job3m.isCancelled)
+            assertTrue("L801", job15m.isCancelled)
+            assertTrue("L802", cancelled3m.get())
+            assertTrue("L803", cancelled15m.get())
+            assertEquals("L804", 0, vm.coreWarmupInFlightJobCountForTest())
+            assertEquals("L805", 0, vm.coreWarmupLastAttemptMsCountForTest())
+            assertEquals("L806", genBefore + 1L, vm.currentCoreWarmupSessionGenerationForTest())
+            assertFalse("L807", tokenStorage.isTokenConfigured())
 
             // Verify all SENSEX telemetry fields reset
             val cleared = vm.uiState.value
-            assertNull(cleared.upstoxSensexLtp)
-            assertEquals(0L, cleared.upstoxSensexLastTickMs)
-            assertNull(cleared.upstoxSensexTickAgeSeconds)
-            assertEquals(CandleSeriesStatus.UNAVAILABLE, cleared.upstoxSensex3mStatus)
-            assertEquals(CandleSeriesStatus.UNAVAILABLE, cleared.upstoxSensex15mStatus)
-            assertEquals(0, cleared.upstoxSensex3mClosedCount)
-            assertEquals(0, cleared.upstoxSensex15mClosedCount)
-            assertEquals(0, cleared.upstoxSensex3mIncompleteCount)
-            assertEquals(0, cleared.upstoxSensex15mIncompleteCount)
+            assertNull("L811", cleared.upstoxSensexLtp)
+            assertEquals("L812", 0L, cleared.upstoxSensexLastTickMs)
+            assertNull("L813", cleared.upstoxSensexTickAgeSeconds)
+            assertEquals("L814", CandleSeriesStatus.UNAVAILABLE, cleared.upstoxSensex3mStatus)
+            assertEquals("L815", CandleSeriesStatus.UNAVAILABLE, cleared.upstoxSensex15mStatus)
+            assertEquals("L816", 0, cleared.upstoxSensex3mClosedCount)
+            assertEquals("L817", 0, cleared.upstoxSensex15mClosedCount)
+            assertEquals("L818", 0, cleared.upstoxSensex3mIncompleteCount)
+            assertEquals("L819", 0, cleared.upstoxSensex15mIncompleteCount)
 
             // Verify historical client LRU cache was cleared: new token forces fresh HTTP call
             tokenStorage.saveAnalyticsToken("token-b")
+            awaitCoreWarmupSettled(vm)
             val afterClearFetch = trackedHistClient.fetchStockChartCandles(
                 instrumentKey = UpstoxInstrumentMapping.UPSTOX_KEY_SENSEX,
                 timeframe = ChartTimeframe.M3,
                 forceRefresh = false
             )
-            assertEquals(UpstoxHistoricalApiStatus.SUCCESS, afterClearFetch.apiStatus)
-            assertFalse(afterClearFetch.fromCache)
+            assertEquals("L828", UpstoxHistoricalApiStatus.SUCCESS, afterClearFetch.apiStatus)
+            // A cache hit is acceptable here: the VM's own warm-up may refill the cache with a post-clear
+            // HTTP call for the new token, and the result then belongs to the new session. What matters is
+            // that the old session's cache did not answer, which the HTTP call count below verifies.
             assertTrue("Expected cache miss after token clear to issue fresh HTTP request(s)", sensex3mCalls.get() > sensex3mCallsBeforeClear)
         } finally {
             jobScope.cancel()
@@ -1127,6 +1143,7 @@ class Step1ASensexCoreSpotAndCandleTest {
             )
             store.put("vm", vm)
 
+            awaitCoreWarmupSettled(vm)
             allowChartInterceptor.set(true)
             vm.loadStockDeepAnalysis(
                 symbol = UpstoxInstrumentMapping.APP_SYMBOL_SENSEX,

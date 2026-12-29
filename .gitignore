@@ -20,3 +20,6 @@ debug.keystore
 release-artifacts/
 public/assets/**/google-services*.json
 public/assets/**/firebase*.json
+app/google-services.json
+*.jks
+*.keystore
