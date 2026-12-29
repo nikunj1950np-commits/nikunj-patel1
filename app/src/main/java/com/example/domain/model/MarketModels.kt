@@ -212,7 +212,9 @@ data class SectorMetrics(
     val weakestStock: StockQuote?,
     val trend: SectorTrend,
     val proxyMoneyFlowScore: Double,
-    val strengthDeltaFromPrev: Double = 0.0
+    val strengthDeltaFromPrev: Double = 0.0,
+    /** False when constituent coverage is too low. pctChange is then not meaningful, so the UI shows N/A. */
+    val hasSufficientData: Boolean = true
 )
 
 data class SectorRotationSummary(

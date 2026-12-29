@@ -1632,14 +1632,14 @@ private fun QuickMarketInfoGrid(
                     val fiiNet = fiiDii?.fiiNetCrore
                     val diiNet = fiiDii?.diiNetCrore
                     Text(
-                        text = if (fiiNet != null) "FII: ₹${String.format(Locale.US, "%+,.0f", fiiNet)} Cr" else "EOD Flow",
+                        text = if (fiiNet != null) "FII: ₹${String.format(Locale.US, "%+,.0f", fiiNet)} Cr" else "FII: Not connected",
                         style = MaterialTheme.typography.titleSmall,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
                         color = if ((fiiNet ?: 0.0) >= 0) BullishEmerald else BearishCrimson
                     )
                     Text(
-                        text = if (diiNet != null) "DII: ₹${String.format(Locale.US, "%+,.0f", diiNet)} Cr" else "Provisional",
+                        text = if (diiNet != null) "DII: ₹${String.format(Locale.US, "%+,.0f", diiNet)} Cr" else "DII: Not connected",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

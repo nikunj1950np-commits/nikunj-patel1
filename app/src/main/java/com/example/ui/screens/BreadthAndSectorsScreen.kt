@@ -631,9 +631,13 @@ private fun SectorDetailCard(
                         }
                     }
                     Text(
-                        text = formatSignedPct(sec.pctChange),
+                        text = if (sec.hasSufficientData) formatSignedPct(sec.pctChange) else "N/A",
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (sec.pctChange >= 0) BullishEmerald else BearishCrimson,
+                        color = when {
+                            !sec.hasSufficientData -> MaterialTheme.colorScheme.onSurfaceVariant
+                            sec.pctChange >= 0 -> BullishEmerald
+                            else -> BearishCrimson
+                        },
                         fontWeight = FontWeight.Bold
                     )
                     Surface(
@@ -833,8 +837,18 @@ private fun DetailedIndexBreadthExplorerCard(
                 }
             } else {
                 // Bullish / Bearish Breadth Badge + A/D counts
-                val badgeBg = if (detail.isBullishBreadth) BullishEmeraldBg else BearishCrimsonBg
-                val badgeFg = if (detail.isBullishBreadth) BullishEmerald else BearishCrimson
+                // Direction is shown only when coverage meets the universe minimum; otherwise it is withheld.
+                val sufficientCoverage = detail.isSufficientCoverage
+                val badgeBg = when {
+                    !sufficientCoverage -> MaterialTheme.colorScheme.surfaceVariant
+                    detail.isBullishBreadth -> BullishEmeraldBg
+                    else -> BearishCrimsonBg
+                }
+                val badgeFg = when {
+                    !sufficientCoverage -> MaterialTheme.colorScheme.onSurfaceVariant
+                    detail.isBullishBreadth -> BullishEmerald
+                    else -> BearishCrimson
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -847,7 +861,11 @@ private fun DetailedIndexBreadthExplorerCard(
                             border = BorderStroke(1.dp, badgeFg.copy(alpha = 0.6f))
                         ) {
                             Text(
-                                text = if (detail.isBullishBreadth) "BULLISH BREADTH" else "BEARISH BREADTH",
+                                text = when {
+                                    !sufficientCoverage -> "INSUFFICIENT COVERAGE"
+                                    detail.isBullishBreadth -> "BULLISH BREADTH"
+                                    else -> "BEARISH BREADTH"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = badgeFg,
                                 fontWeight = FontWeight.Bold,

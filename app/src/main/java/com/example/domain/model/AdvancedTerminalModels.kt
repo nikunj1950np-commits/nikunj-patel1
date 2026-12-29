@@ -204,7 +204,9 @@ data class UniverseDetailedBreadth(
         ((totalTracked * 100.0) / universe.officialConstituentCount).coerceIn(0.0, 100.0)
     } else 0.0,
     val dataStatus: DataStatus = DataStatus.UNAVAILABLE,
-    val source: String = "Market Feed Adapter"
+    val source: String = "Market Feed Adapter",
+    /** False when coverage is below the universe minimum. Bullish/bearish direction is then withheld. */
+    val isSufficientCoverage: Boolean = false
 )
 
 // =========================================================================

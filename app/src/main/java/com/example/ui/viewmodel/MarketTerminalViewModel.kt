@@ -2684,9 +2684,11 @@ class MarketTerminalViewModel(
                     if (tick != null && tick.ltp > 0.0 && upstoxConn == UpstoxConnectionState.LIVE &&
                         (now - tick.timestampEpochMs) <= com.example.data.remote.upstox.UpstoxCandleAggregator.STALE_TICK_THRESHOLD_MS
                     ) {
-                        val existingPrev = _uiState.value.allStockQuotes[sym]?.previousClose
+                        // Upstox's official previous close (tick.closePrice) first, the same source the signal engine uses,
+                        // so the dashboard and the signal show the same % change.
+                        val existingPrev = tick.closePrice?.takeIf { it > 0.0 }
+                            ?: _uiState.value.allStockQuotes[sym]?.previousClose
                             ?: _uiState.value.indices[sym]?.previousClose
-                            ?: tick.closePrice
                             ?: tick.ltp
                         quickQuotes[sym] = com.example.data.remote.QuickLiveQuote(
                             symbol = sym,
