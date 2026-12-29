@@ -643,6 +643,18 @@ class Step1ASensexCoreSpotAndCandleTest {
         }
     }"""
 
+    /**
+     * Waits for the ViewModel's background core warm-up jobs to finish. Without this, a test's own
+     * historical request can be deduplicated onto an in-flight warm-up request (same key and cache
+     * generation), so the request this test expects never reaches the HTTP interceptor.
+     */
+    private fun awaitCoreWarmupSettled(vm: MarketTerminalViewModel, timeoutMs: Long = 5_000L) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (vm.coreWarmupInFlightJobCountForTest() > 0 && System.currentTimeMillis() < deadline) {
+            Thread.sleep(10)
+        }
+    }
+
     private fun clearAndAwait(store: ViewModelStore) {
         val vms = store.keys().mapNotNull { store[it] as? MarketTerminalViewModel }
         store.clear()
@@ -715,6 +727,7 @@ class Step1ASensexCoreSpotAndCandleTest {
                 upstoxOptionChainClient = UpstoxOptionChainClient(tokenStorage = tokenStorage, okHttpClient = offlineHttp, backoffDelayFn = {})
             )
             store.put("vm", vm)
+            awaitCoreWarmupSettled(vm)
 
             // 2. Register in-flight core warm-up jobs + cooldown entries
             val cancelled3m = AtomicBoolean(false)
@@ -820,6 +833,7 @@ class Step1ASensexCoreSpotAndCandleTest {
 
             // Verify historical client LRU cache was cleared: new token forces fresh HTTP call
             tokenStorage.saveAnalyticsToken("token-b")
+            awaitCoreWarmupSettled(vm)
             val afterClearFetch = trackedHistClient.fetchStockChartCandles(
                 instrumentKey = UpstoxInstrumentMapping.UPSTOX_KEY_SENSEX,
                 timeframe = ChartTimeframe.M3,
@@ -1127,6 +1141,7 @@ class Step1ASensexCoreSpotAndCandleTest {
             )
             store.put("vm", vm)
 
+            awaitCoreWarmupSettled(vm)
             allowChartInterceptor.set(true)
             vm.loadStockDeepAnalysis(
                 symbol = UpstoxInstrumentMapping.APP_SYMBOL_SENSEX,
