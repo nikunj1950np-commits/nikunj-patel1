@@ -108,6 +108,14 @@ jobs:
       - name: Run unit tests (CI gate)
         run: gradle :app:testDebugUnitTest --no-build-cache --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx4g -Djava.awt.headless=true -Dfile.encoding=UTF-8"
 
+      - name: Print failing unit test details (diagnostic)
+        if: failure()
+        run: |
+          for f in $(grep -rl "<failure" app/build/test-results 2>/dev/null); do
+            echo "== $f"
+            grep -A 40 "<failure" "$f" | head -80
+          done
+
       - name: Run Android lint (CI gate)
         run: gradle :app:lintDebug --no-build-cache --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx4g -Djava.awt.headless=true -Dfile.encoding=UTF-8"
 
