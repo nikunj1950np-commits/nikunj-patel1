@@ -984,7 +984,7 @@ private fun BacktestEdgeWarning(bt: BacktestValidationResult) {
                 fontWeight = FontWeight.Bold
             )
             Text(
-                text = "Overall accuracy ${fmtPct(accuracy)} (about 33% is chance for 3 outcomes). " +
+                text = "Overall accuracy ${accuracy?.let { String.format(Locale.US, "%.1f%%", it) } ?: "—"} (about 33% is chance for 3 outcomes). " +
                     "Net return after costs ${netReturn?.let { formatSignedPct(it) } ?: "—"}. " +
                     "Average R:R ${rr?.let { String.format(Locale.US, "1 : %.2f", it) } ?: "—"}. " +
                     "Past simulated results do not predict live options performance.",
