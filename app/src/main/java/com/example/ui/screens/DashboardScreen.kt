@@ -1543,7 +1543,7 @@ private fun QuickMarketInfoGrid(
                         color = if ((selectedBreadth?.advancing ?: 0) >= (selectedBreadth?.declining ?: 0)) BullishEmerald else BearishCrimson
                     )
                     Text(
-                        text = selectedBreadth?.let { "A/D ${String.format(Locale.US, "%.2f", it.adRatio)} • ${it.universe.titleEn}" } ?: "Calculating...",
+                        text = selectedBreadth?.let { "A/D ${String.format(Locale.US, "%.2f", it.adRatio)} • ${it.universe.titleEn} • ${it.trackedCount}/${it.officialCount} tracked" } ?: "Calculating...",
                         style = MaterialTheme.typography.labelSmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

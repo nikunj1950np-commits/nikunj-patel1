@@ -401,6 +401,30 @@ class MarketTerminalViewModel(
     )
 ) : ViewModel() {
 
+    // Hysteresis for the Decision Maker: a switch between "insufficient data" and a real verdict is shown
+    // only after it persists for DECISION_FLIP_CONFIRM_REFRESHES consecutive refreshes. Stops SIDEWAYS <-> INSUFFICIENT
+    // DATA flicker caused by a factor coverage count hovering at the threshold.
+    private var decisionFlipStreak = 0
+
+    private fun stabilizeDecision(next: MarketDecisionSnapshot?): MarketDecisionSnapshot? {
+        val prev = _uiState.value.marketDecision
+        if (next == null || prev == null) {
+            decisionFlipStreak = 0
+            return next
+        }
+        if (next.isInsufficientData == prev.isInsufficientData) {
+            decisionFlipStreak = 0
+            return next
+        }
+        decisionFlipStreak += 1
+        return if (decisionFlipStreak < DECISION_FLIP_CONFIRM_REFRESHES) {
+            prev
+        } else {
+            decisionFlipStreak = 0
+            next
+        }
+    }
+
     private val _uiState = MutableStateFlow(
         TerminalUiState(
             brokerAdapterConfigured = brokerAdapter.isConfigured() || (iiflRepository?.isBackendUrlValid() == true) || upstoxClient.isConfigured(),
@@ -1015,7 +1039,7 @@ class MarketTerminalViewModel(
                         upstoxSensex15mIncompleteCount = sensexSnap15m.incompleteCount,
                         indices = downgradedIndices,
                         macroQuotes = downgradedMacros,
-                        marketDecision = updatedDecision,
+                        marketDecision = stabilizeDecision(updatedDecision),
                         allStockQuotes = syncedStocks,
                         stockAnalysisState = syncedAnalysis,
                         activeChartDiagnostics = (syncedAnalysis as? AsyncPanelState.Success)?.data?.chartDiagnostics
@@ -1368,7 +1392,7 @@ class MarketTerminalViewModel(
                         st.copy(
                             indices = updatedIndices,
                             macroQuotes = updatedMacros,
-                            marketDecision = updatedDecision,
+                            marketDecision = stabilizeDecision(updatedDecision),
                             upstoxNiftyLtp = niftyLtp,
                             upstoxBankNiftyLtp = bankNiftyLtp,
                             upstoxSensexLtp = sensexLtp,
@@ -1387,7 +1411,7 @@ class MarketTerminalViewModel(
                         st.copy(
                             indices = updatedIndices,
                             macroQuotes = updatedMacros,
-                            marketDecision = updatedDecision,
+                            marketDecision = stabilizeDecision(updatedDecision),
                             upstoxNiftyLtp = niftyLtp,
                             upstoxBankNiftyLtp = bankNiftyLtp,
                             upstoxSensexLtp = sensexLtp,
@@ -1473,7 +1497,7 @@ class MarketTerminalViewModel(
                             upstoxSensex15mIncompleteCount = sensexSnap15m.incompleteCount,
                             indices = syncedIndices,
                             macroQuotes = syncedMacros,
-                            marketDecision = updatedDecision,
+                            marketDecision = stabilizeDecision(updatedDecision),
                             allStockQuotes = syncedStocks,
                             stockAnalysisState = syncedAnalysis,
                             activeChartDiagnostics = (syncedAnalysis as? AsyncPanelState.Success)?.data?.chartDiagnostics
@@ -2180,7 +2204,7 @@ class MarketTerminalViewModel(
                 bankNiftyDerivatives = if (com.example.domain.config.FeatureFlags.bankNiftyOptionsEnabled) resolvedBankDeriv else null,
                 sensexDerivatives = batch.sensexDeriv ?: current.sensexDerivatives,
                 optionsIntelligenceSummary = updatedSummary,
-                marketDecision = updatedDecision,
+                marketDecision = stabilizeDecision(updatedDecision),
                 tradeConfirmations = updatedConfirmations,
                 commandCenter = updatedCommandCenter,
                 intradayTips = updatedTips,
@@ -3724,13 +3748,19 @@ class MarketTerminalViewModel(
                 }
 
                 // Modules 11, 13, 14, 16, 18, 19: GLOBALMARKET IQ Intraday Trading Suite
+                // Single breadth source: the same map is shown on Dashboard/Breadth and used by Trade Confirmation.
+                val breadthForState = if (bundle.stockQuotes.isNotEmpty() || _uiState.value.breadthByUniverse.isEmpty()) {
+                    breadthMap
+                } else {
+                    _uiState.value.breadthByUniverse
+                }
                 val tradeConfirmations = IntradaySuiteEngine.computeTradeConfirmations(
                     indices = bundle.indices,
                     indexDailyBars = bundle.indexDailyBars,
                     macroQuotes = bundle.macroQuotes,
                     niftyDerivatives = bundle.niftyDerivatives,
                     bankNiftyDerivatives = bundle.bankNiftyDerivatives,
-                    breadthByUniverse = breadthMap,
+                    breadthByUniverse = breadthForState,
                     nowEpochMs = bundle.lastSyncEpochMs
                 )
                 val breakoutItems = IntradaySuiteEngine.scanBreakoutsAndBreakdowns(
@@ -3890,7 +3920,7 @@ class MarketTerminalViewModel(
                         indices = bundle.indices,
                         macroQuotes = bundle.macroQuotes,
                         allStockQuotes = bundle.stockQuotes,
-                        breadthByUniverse = if (bundle.stockQuotes.isNotEmpty() || it.breadthByUniverse.isEmpty()) breadthMap else it.breadthByUniverse,
+                        breadthByUniverse = breadthForState,
                         isBreadthUsingCachedData = bundle.stockQuotes.isEmpty() && it.isBreadthUsingCachedData,
                         marketAssessment = assessment,
                         sectorMetrics = sectors,
@@ -3912,7 +3942,7 @@ class MarketTerminalViewModel(
                         } else null,
                         sensexOptionsIntelligence = upstoxOptionsBatch?.sensexAnalysis ?: it.sensexOptionsIntelligence,
                         sensexDerivatives = upstoxOptionsBatch?.sensexDeriv ?: it.sensexDerivatives,
-                        marketDecision = decisionSnapshot,
+                        marketDecision = stabilizeDecision(decisionSnapshot),
                         backtestResults = backtests,
                         tradeConfirmations = tradeConfirmations,
                         breakoutItems = breakoutItems,
@@ -4074,7 +4104,7 @@ class MarketTerminalViewModel(
                         newsActiveSources = result.activeSourceCount,
                         newsTotalSources = result.totalSourceCount,
                         newsError = result.errorSummary,
-                        marketDecision = updatedDecision,
+                        marketDecision = stabilizeDecision(updatedDecision),
                         economicCalendar = updatedCalendar,
                         commandCenter = updatedCommandCenter
                     )
@@ -5813,6 +5843,7 @@ class MarketTerminalViewModel(
     }
 
     companion object {
+        const val DECISION_FLIP_CONFIRM_REFRESHES = 2
         private const val TAG = "MarketTerminalVM"
         private const val LIST_SEP = "|||"
         const val FULL_MARKET_REFRESH_INTERVAL_MS = 5L * 60L * 1000L
