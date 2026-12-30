@@ -326,10 +326,22 @@ fun FiiDiiIntelligenceScreen(
                             }
                         }
 
+                        if (state.aiPlaceholderNotice) {
+                            Text(
+                                text = if (isHindi) {
+                                    "AI सुविधाओं के लिए Firebase आवश्यक है — सैंपल प्लेसहोल्डर विश्लेषण।"
+                                } else {
+                                    "AI features require Firebase — showing sample placeholder response."
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SaffronAmber
+                            )
+                        }
+
                         when (val s = state.fiiDiiInterpretationState) {
                             is AsyncPanelState.Idle -> {
                                 Text(
-                                    text = "Tap Analyze to interpret FII buying/selling stance, DII domestic support, net institutional sentiment, and NIFTY / BANK NIFTY / SENSEX impact.",
+                                    text = "Tap Analyze to interpret FII buying/selling stance, DII domestic support, net institutional sentiment, and NIFTY 50 / SENSEX impact.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

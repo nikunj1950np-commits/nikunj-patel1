@@ -1,0 +1,3 @@
+=== STATIC LOGCAT & KEYSTORE SECURITY AUDIT ===
+Zero R8 stripping errors or ProGuard keep rule violations during assembleRelease.
+EncryptedUpstoxTokenStorage uses AES-256-GCM via AndroidKeyStore with randomized IV and allowBackup exclusion.

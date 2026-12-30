@@ -2,6 +2,8 @@ package com.example.domain.model
 
 enum class DataStatus(val labelEn: String, val labelHi: String) {
     LIVE("LIVE", "लाइव"),
+    REST_SNAPSHOT("REST SNAPSHOT", "REST स्नैपशॉट"),
+    STALE("STALE", "पुराना डेटा"),
     DELAYED("DELAYED", "विलंबित"),
     EOD("EOD", "ईओडी"),
     HISTORICAL("HISTORICAL", "ऐतिहासिक"),
@@ -26,6 +28,7 @@ enum class MarketUniverse(
     NIFTY_50("NIFTY_50", "Nifty 50", "निफ्टी 50", "^NSEI", 50),
     SENSEX_30("SENSEX_30", "Sensex 30", "सेंसेक्स 30", "^BSESN", 30),
     BANK_NIFTY("BANK_NIFTY", "Bank Nifty", "बैंक निफ्टी", "^NSEBANK", 12),
+    FINNIFTY("FINNIFTY", "FinNifty", "फिननिफ्टी", "^CNXFIN", 20),
     NIFTY_NEXT_50("NIFTY_NEXT_50", "Nifty Next 50", "निफ्टी नेक्स्ट 50", "^NSMIDCP", 50),
     NIFTY_100("NIFTY_100", "Nifty 100", "निफ्टी 100", "^CNX100", 100),
     NIFTY_200("NIFTY_200", "Nifty 200", "निफ्टी 200", "^CNX200", 200),
@@ -128,7 +131,12 @@ data class StockTechnicals(
     val relativeVolume: Double?,
     val isCrossingVwap: Boolean = false,
     val isEma921BullishCross: Boolean = false,
-    val isEma921BearishCross: Boolean = false
+    val isEma921BearishCross: Boolean = false,
+    val ema20: Double? = null,
+    val ema50: Double? = null,
+    val ema200: Double? = null,
+    val isMacdBullishCross: Boolean = false,
+    val isMacdBearishCross: Boolean = false
 ) {
     val isComplete: Boolean
         get() = vwap != null && ema9 != null && ema21 != null && rsi14 != null && macdLine != null
@@ -174,7 +182,10 @@ data class MarketBreadthSummary(
     val dataStatus: DataStatus,
     val source: String,
     val lastUpdatedEpochMs: Long,
-    val coverageNote: String
+    val coverageNote: String,
+    val missingCount: Int = (officialCount - trackedCount).coerceAtLeast(0),
+    val coveragePct: Double = if (officialCount > 0) ((trackedCount * 100.0) / officialCount).coerceIn(0.0, 100.0) else 0.0,
+    val isCompleteCoverage: Boolean = officialCount > 0 && trackedCount >= officialCount
 )
 
 data class MarketStrengthAssessment(
@@ -201,7 +212,9 @@ data class SectorMetrics(
     val weakestStock: StockQuote?,
     val trend: SectorTrend,
     val proxyMoneyFlowScore: Double,
-    val strengthDeltaFromPrev: Double = 0.0
+    val strengthDeltaFromPrev: Double = 0.0,
+    /** False when constituent coverage is too low. pctChange is then not meaningful, so the UI shows N/A. */
+    val hasSufficientData: Boolean = true
 )
 
 data class SectorRotationSummary(
@@ -246,7 +259,8 @@ data class FiiDiiFlowData(
     val diiNetCrore: Double?,
     val dataStatus: DataStatus,
     val source: String,
-    val statusNote: String
+    val statusNote: String,
+    val lastUpdatedEpochMs: Long = 0L
 )
 
 data class HistoricalBreadthPoint(

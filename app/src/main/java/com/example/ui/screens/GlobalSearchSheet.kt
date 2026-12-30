@@ -64,8 +64,7 @@ import com.example.ui.viewmodel.TerminalUiState
 
 /**
  * Universal Global Stock Search Overlay — searches NSE/BSE Indian stocks, NIFTY/F&O stocks,
- * US stocks (NASDAQ/NYSE like NVDA, AAPL, TSLA, MSFT), ETFs, and major indices with live
- * Yahoo Finance autocomplete + instant local registry.
+ * US stocks (NASDAQ/NYSE like NVDA, AAPL, TSLA, MSFT), ETFs, and major indices via curated local registry.
  */
 @Composable
 fun GlobalSearchScreen(
@@ -291,6 +290,22 @@ private fun GlobalSearchSuggestionRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (!item.isin.isNullOrBlank() || !item.upstoxInstrumentKey.isNullOrBlank()) {
+                        val metaLine = buildString {
+                            item.isin?.let { append("ISIN: $it") }
+                            if (!item.isin.isNullOrBlank() && !item.upstoxInstrumentKey.isNullOrBlank()) {
+                                append(" • ")
+                            }
+                            item.upstoxInstrumentKey?.let { append(it) }
+                        }
+                        Text(
+                            text = metaLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TelemetryCyan,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
             Spacer(Modifier.width(8.dp))

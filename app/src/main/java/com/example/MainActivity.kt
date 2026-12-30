@@ -3,10 +3,14 @@ package com.example
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
@@ -37,6 +42,7 @@ import androidx.compose.material.icons.filled.GridView
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.TrendingUp
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,17 +87,30 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.data.ai.GeminiMarketAiService
+import com.example.data.ai.PlaceholderMarketAiRepository
 import com.example.data.firebase.UserCloudRepository
 import com.example.data.firebase.configureAppCheck
+import com.example.data.firebase.isFirebaseConfigured
 import com.example.data.local.MarketHistoryDatabase
+import com.example.data.remote.iifl.DataStoreIiflBackendSettingsStore
+import com.example.data.remote.iifl.IiflReadOnlyMarketDataProvider
+import com.example.data.remote.iifl.IiflReadOnlyRepository
+import com.example.data.remote.upstox.EncryptedUpstoxTokenStorage
+import com.example.data.remote.upstox.UpstoxInstrumentMasterManager
+import com.example.data.remote.upstox.UpstoxV3MarketDataClient
 import com.example.domain.model.AppLanguage
+import com.example.domain.model.ChartTimeframe
 import com.example.domain.model.IndexListCategory
+import com.example.domain.model.IntradayTipSignal
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.performGoogleSignOut
+import com.example.ui.auth.shouldShowAuthScreen
 import com.example.ui.screens.BreadthAndSectorsScreen
 import com.example.ui.screens.BreakoutAndCalculatorScreen
 import com.example.ui.screens.CommandCenterScreen
 import com.example.ui.screens.DashboardScreen
+import com.example.ui.screens.LiveDiagnosticsScreen
 import com.example.ui.screens.EconomicCalendarAndJournalScreen
 import com.example.ui.screens.FiiDiiIntelligenceScreen
 import com.example.ui.screens.GlobalIntelScreen
@@ -107,6 +126,7 @@ import com.example.ui.theme.BullishEmerald
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.IndiaUsWatchTheme
+import com.example.ui.theme.NeutralSlate
 import com.example.ui.theme.ObsidianCanvas
 import com.example.ui.theme.SaffronAmber
 import com.example.ui.theme.TelemetryCyan
@@ -207,22 +227,49 @@ private fun GlobalMarketIqSplashScreen(onFinished: () -> Unit) {
 
 @Composable
 private fun AppAuthGate() {
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    val context = LocalContext.current
+    val firebaseConfigured = remember(context) { isFirebaseConfigured(context) }
+    var currentUser by remember {
+        mutableStateOf(if (firebaseConfigured) Firebase.auth.currentUser else null)
+    }
     var continueMarketPreview by rememberSaveable { mutableStateOf(false) }
 
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+    DisposableEffect(firebaseConfigured) {
+        if (!firebaseConfigured) {
+            Log.d("AuthGate", "Firebase unconfigured; AuthStateListener not attached")
+            onDispose { }
+        } else {
+            val listener = FirebaseAuth.AuthStateListener { auth ->
+                val active = auth.currentUser
+                Log.d("AuthGate", "AuthStateListener fired: isAuthenticated=${active != null}, hasUid=${!active?.uid.isNullOrBlank()}")
+                currentUser = active
+            }
+            Firebase.auth.addAuthStateListener(listener)
+            onDispose { Firebase.auth.removeAuthStateListener(listener) }
         }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
     val user = currentUser
-    if (user == null && !continueMarketPreview) {
+    val showAuthScreen = shouldShowAuthScreen(
+        hasActiveFirebaseUser = user != null,
+        continueMarketPreview = continueMarketPreview
+    )
+    LaunchedEffect(showAuthScreen, user != null, continueMarketPreview) {
+        Log.d(
+            "AuthGate",
+            "Navigation state: destination=${if (showAuthScreen) "AuthScreen" else "IndiaUsWatchTerminalHost"}, hasUser=${user != null}, previewMode=$continueMarketPreview"
+        )
+    }
+
+    if (showAuthScreen) {
         AuthScreen(
-            onAuthSuccess = { currentUser = Firebase.auth.currentUser },
-            onContinueMarketOnly = { continueMarketPreview = true }
+            onAuthSuccess = {
+                val active = if (firebaseConfigured) Firebase.auth.currentUser else null
+                Log.d("AuthGate", "onAuthSuccess triggered: hasUser=${active != null}, hasUid=${!active?.uid.isNullOrBlank()}")
+                currentUser = active
+            },
+            onContinueMarketOnly = { continueMarketPreview = true },
+            isFirebaseConfigured = firebaseConfigured
         )
     } else {
         val sessionKey = user?.uid ?: "preview_market_only"
@@ -230,8 +277,14 @@ private fun AppAuthGate() {
             IndiaUsWatchTerminalHost(
                 currentUserId = user?.uid,
                 userEmail = user?.email,
-                onAuthChanged = { currentUser = Firebase.auth.currentUser },
+                firebaseConfigured = firebaseConfigured,
+                onAuthChanged = {
+                    val active = if (firebaseConfigured) Firebase.auth.currentUser else null
+                    Log.d("AuthGate", "onAuthChanged triggered: hasUser=${active != null}, hasUid=${!active?.uid.isNullOrBlank()}")
+                    currentUser = active
+                },
                 onSignedOut = {
+                    Log.d("AuthGate", "onSignedOut triggered: resetting to AuthScreen")
                     continueMarketPreview = false
                     currentUser = null
                 }
@@ -249,16 +302,16 @@ private data class TerminalTab(
 )
 
 private val terminalTabs = listOf(
-    TerminalTab(0, "Terminal", "टर्मिनल", Icons.Default.Dashboard, "nav_terminal"),
-    TerminalTab(1, "Breadth", "ब्रेड्थ", Icons.Default.Analytics, "nav_breadth"),
-    TerminalTab(2, "Scanner", "स्कैनर", Icons.Default.CandlestickChart, "nav_scanner"),
-    TerminalTab(3, "Intel", "ग्लोबल", Icons.Default.Public, "nav_intel"),
-    TerminalTab(4, "Watch", "वॉचलिस्ट", Icons.Default.Bookmark, "nav_watchlist")
+    TerminalTab(0, "Dash", "डैश", Icons.Default.Dashboard, "nav_terminal"),
+    TerminalTab(1, "Markets", "मार्केट्स", Icons.Default.Analytics, "nav_breadth"),
+    TerminalTab(2, "Options", "ऑप्शन", Icons.Default.CandlestickChart, "nav_options"),
+    TerminalTab(3, "Intel", "इंटेल", Icons.Default.Public, "nav_intel"),
+    TerminalTab(4, "Portfolio", "पोर्ट", Icons.Default.Bookmark, "nav_watchlist")
 )
 
 private sealed interface TerminalOverlay {
     data class IndexConstituents(val category: IndexListCategory) : TerminalOverlay
-    data class StockAnalysis(val symbol: String) : TerminalOverlay
+    data class StockAnalysis(val symbol: String, val tipSignal: IntradayTipSignal? = null) : TerminalOverlay
     data class MarketDecision(val initialSubTab: Int = 0) : TerminalOverlay
     data object FiiDiiIntel : TerminalOverlay
     data object CommandCenter : TerminalOverlay
@@ -267,6 +320,9 @@ private sealed interface TerminalOverlay {
     data class CalendarJournalAlerts(val initialTab: Int = 0) : TerminalOverlay
     data object GlobalSearch : TerminalOverlay
     data class IntradayTipsMonitor(val initialTab: Int = 0) : TerminalOverlay
+    data object LiveDiagnostics : TerminalOverlay
+    data object GlobalIntel : TerminalOverlay
+    data object StockScanner : TerminalOverlay
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -274,6 +330,7 @@ private sealed interface TerminalOverlay {
 private fun IndiaUsWatchTerminalHost(
     currentUserId: String?,
     userEmail: String?,
+    firebaseConfigured: Boolean,
     onAuthChanged: () -> Unit,
     onSignedOut: () -> Unit
 ) {
@@ -286,24 +343,64 @@ private fun IndiaUsWatchTerminalHost(
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY])
-                val cloudRepo = if (currentUserId != null) {
+                val cloudRepo = if (firebaseConfigured && currentUserId != null) {
                     val dbId = app.getString(R.string.firestore_database_id)
                     val firestore = FirebaseFirestore.getInstance(dbId)
                     UserCloudRepository(firestore)
                 } else {
                     null
                 }
-                val historyDao = MarketHistoryDatabase.getInstance(app).marketHistoryDao()
+                val marketDb = MarketHistoryDatabase.getInstance(app)
+                val historyDao = marketDb.marketHistoryDao()
+                val upstoxInstrumentManager = UpstoxInstrumentMasterManager(
+                    dao = marketDb.upstoxInstrumentDao()
+                )
+                val aiRepo = if (firebaseConfigured) {
+                    GeminiMarketAiService()
+                } else {
+                    PlaceholderMarketAiRepository()
+                }
+                val iiflRepo = IiflReadOnlyRepository(
+                    settingsStore = DataStoreIiflBackendSettingsStore(app)
+                )
+                val marketProvider = IiflReadOnlyMarketDataProvider(
+                    iiflRepository = iiflRepo,
+                    upstoxInstrumentManager = upstoxInstrumentManager
+                )
+                val upstoxStorage = EncryptedUpstoxTokenStorage(app)
+                val upstoxClient = UpstoxV3MarketDataClient(tokenStorage = upstoxStorage)
                 MarketTerminalViewModel(
                     currentUserId = currentUserId,
                     cloudRepository = cloudRepo,
-                    historyDao = historyDao
+                    historyDao = historyDao,
+                    marketProvider = marketProvider,
+                    aiService = aiRepo,
+                    iiflRepository = iiflRepo,
+                    upstoxTokenStorage = upstoxStorage,
+                    upstoxClient = upstoxClient,
+                    upstoxInstrumentManager = upstoxInstrumentManager
                 )
             }
         }
     )
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.setAppForeground(true)
+                Lifecycle.Event.ON_STOP -> viewModel.setAppForeground(false)
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val iiflSettings by viewModel.iiflSettings.collectAsStateWithLifecycle()
     val watchlistState by viewModel.watchlistState.collectAsStateWithLifecycle()
     val savedReportsState by viewModel.savedReportsState.collectAsStateWithLifecycle()
     val historyPoints by viewModel.historicalBreadthPoints.collectAsStateWithLifecycle()
@@ -326,14 +423,39 @@ private fun IndiaUsWatchTerminalHost(
     val isHindi = uiState.language == AppLanguage.HI
 
     fun pushOverlay(overlay: TerminalOverlay) {
+        if (overlay is TerminalOverlay.StockScanner && !com.example.domain.config.FeatureFlags.stockScannerEnabled) {
+            return
+        }
         if (overlay is TerminalOverlay.StockAnalysis) {
-            viewModel.loadStockDeepAnalysis(overlay.symbol)
+            val isIndex = overlay.symbol.startsWith("^")
+            if (!isIndex && !com.example.domain.config.FeatureFlags.stockDeepAnalysisEnabled) {
+                return
+            }
+            val tip = overlay.tipSignal
+            viewModel.setActiveChartTip(tip)
+            if (tip != null) {
+                val tipTf = when {
+                    tip.timeframe.startsWith("1m") -> ChartTimeframe.M1
+                    tip.timeframe.startsWith("3m") -> ChartTimeframe.M3
+                    tip.timeframe.startsWith("5m") -> ChartTimeframe.M5
+                    tip.timeframe.startsWith("15m") -> ChartTimeframe.M15
+                    else -> uiState.selectedTipsTimeframe
+                }
+                viewModel.loadStockDeepAnalysis(overlay.symbol, tipTf)
+            } else {
+                viewModel.loadStockDeepAnalysis(overlay.symbol)
+            }
         }
         overlayStack = overlayStack + overlay
     }
 
     fun popOverlay() {
         if (overlayStack.isNotEmpty()) {
+            val popped = overlayStack.last()
+            if (popped is TerminalOverlay.StockAnalysis) {
+                viewModel.setActiveChartTip(null)
+                viewModel.clearActiveStockChart()
+            }
             overlayStack = overlayStack.dropLast(1)
         }
     }
@@ -380,6 +502,10 @@ private fun IndiaUsWatchTerminalHost(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier
                                 .clickable {
+                                    if (overlayStack.any { it is TerminalOverlay.StockAnalysis }) {
+                                        viewModel.setActiveChartTip(null)
+                                        viewModel.clearActiveStockChart()
+                                    }
                                     overlayStack = emptyList()
                                     selectedTab = 0
                                 }
@@ -462,31 +588,47 @@ private fun IndiaUsWatchTerminalHost(
             },
             bottomBar = {
                 if (!useNavRail) {
-                    NavigationBar(
-                        containerColor = CarbonSurface,
-                        windowInsets = WindowInsets.navigationBars
+                    Surface(
+                        color = CarbonSurface,
+                        border = BorderStroke(1.dp, HairlineBorder),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        terminalTabs.forEach { tab ->
-                            NavigationBarItem(
-                                selected = activeOverlay == null && selectedTab == tab.index,
-                                onClick = {
-                                    overlayStack = emptyList()
-                                    selectedTab = tab.index
-                                },
-                                icon = { Icon(tab.icon, contentDescription = tab.labelEn) },
-                                label = {
-                                    Text(
-                                        text = if (isHindi) tab.labelHi else tab.labelEn,
-                                        style = MaterialTheme.typography.labelSmall
-                                    )
-                                },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = TelemetryCyan,
-                                    selectedTextColor = TelemetryCyan,
-                                    indicatorColor = TelemetryCyanBg
-                                ),
-                                modifier = Modifier.testTag(tab.tag)
-                            )
+                        NavigationBar(
+                            containerColor = CarbonSurface,
+                            windowInsets = WindowInsets.navigationBars
+                        ) {
+                            terminalTabs.forEach { tab ->
+                                val isSelected = activeOverlay == null && selectedTab == tab.index
+                                NavigationBarItem(
+                                    selected = isSelected,
+                                    onClick = {
+                                        if (overlayStack.any { it is TerminalOverlay.StockAnalysis }) {
+                                            viewModel.setActiveChartTip(null)
+                                            viewModel.clearActiveStockChart()
+                                        }
+                                        overlayStack = emptyList()
+                                        selectedTab = tab.index
+                                    },
+                                    icon = { Icon(tab.icon, contentDescription = tab.labelEn) },
+                                    label = {
+                                        Text(
+                                            text = if (isHindi) tab.labelHi else tab.labelEn,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = TelemetryCyan,
+                                        selectedTextColor = TelemetryCyan,
+                                        indicatorColor = TelemetryCyanBg,
+                                        unselectedIconColor = NeutralSlate,
+                                        unselectedTextColor = NeutralSlate
+                                    ),
+                                    modifier = Modifier.testTag(tab.tag)
+                                )
+                            }
                         }
                     }
                 }
@@ -506,6 +648,10 @@ private fun IndiaUsWatchTerminalHost(
                             NavigationRailItem(
                                 selected = activeOverlay == null && selectedTab == tab.index,
                                 onClick = {
+                                    if (overlayStack.any { it is TerminalOverlay.StockAnalysis }) {
+                                        viewModel.setActiveChartTip(null)
+                                        viewModel.clearActiveStockChart()
+                                    }
                                     overlayStack = emptyList()
                                     selectedTab = tab.index
                                 },
@@ -547,7 +693,7 @@ private fun IndiaUsWatchTerminalHost(
                                     symbol = activeOverlay.symbol,
                                     onBack = ::popOverlay,
                                     onSelectTimeframe = { tf -> viewModel.loadStockDeepAnalysis(activeOverlay.symbol, tf) },
-                                    onRefresh = { viewModel.loadStockDeepAnalysis(activeOverlay.symbol, uiState.selectedStockTimeframe) },
+                                    onRefresh = { viewModel.loadStockDeepAnalysis(activeOverlay.symbol, uiState.selectedStockTimeframe, forceRefresh = true) },
                                     onAddToWatchlist = { sym, name, sec ->
                                         viewModel.addStockToWatchlist(sym, name, sec)
                                     },
@@ -568,6 +714,7 @@ private fun IndiaUsWatchTerminalHost(
                                         )
                                     },
                                     savedPriceLevels = activeChartPriceLevels,
+                                    activeTipSignal = activeOverlay.tipSignal ?: uiState.activeChartTipSignal,
                                     onAddChartPriceLevel = { price ->
                                         viewModel.addChartPriceLevel(activeOverlay.symbol, price)
                                     },
@@ -614,8 +761,17 @@ private fun IndiaUsWatchTerminalHost(
                                     state = uiState,
                                     initialTab = activeOverlay.initialTab,
                                     onBack = ::popOverlay,
-                                    onRefresh = { viewModel.refreshMarketData(context) },
-                                    onOpenUrl = ::openExternalUrl
+                                    onRefresh = {
+                                        viewModel.refreshMarketData(context)
+                                        viewModel.refreshUpstoxOptionsIntelligence(forceRefresh = true)
+                                    },
+                                    onOpenUrl = ::openExternalUrl,
+                                    onSelectExpiry = { isBankNifty, exp ->
+                                        viewModel.selectOptionsExpiry(isBankNifty, exp)
+                                    },
+                                    onSelectSensexExpiry = { exp ->
+                                        viewModel.selectSensexOptionsExpiry(exp)
+                                    }
                                 )
 
                                 is TerminalOverlay.BreakoutOrCalc -> BreakoutAndCalculatorScreen(
@@ -660,6 +816,7 @@ private fun IndiaUsWatchTerminalHost(
                                     onBack = ::popOverlay,
                                     onQueryChange = viewModel::searchGlobalStocks,
                                     onSelectSymbol = { sym ->
+                                        viewModel.trackSearchOpenedInstrument(sym)
                                         popOverlay()
                                         pushOverlay(TerminalOverlay.StockAnalysis(sym))
                                     }
@@ -671,12 +828,69 @@ private fun IndiaUsWatchTerminalHost(
                                     analytics = liveTradeHistoryAnalytics,
                                     initialTab = activeOverlay.initialTab,
                                     onBack = ::popOverlay,
-                                    onRefresh = { viewModel.refreshMarketData(context) },
+                                    onRefresh = {
+                                        viewModel.refreshMarketData(context)
+                                        viewModel.refreshIntradayTipsCharts(context, force = true)
+                                    },
                                     onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
                                     onTrackTipLive = viewModel::trackTipInLiveMonitor,
                                     onCloseLiveTrade = { trade -> viewModel.closeLiveMonitoredTrade(trade) },
                                     onDeleteLiveTrade = viewModel::deleteLiveMonitoredTrade,
-                                    onRefreshActiveTrades = { viewModel.refreshActiveMonitoredTrades(context, force = true) }
+                                    onRefreshActiveTrades = { viewModel.refreshActiveMonitoredTrades(context, force = true) },
+                                    onSelectTimeframe = { tf -> viewModel.selectTipsTimeframe(tf, context) },
+                                    onToggleAlerts = viewModel::toggleIntradaySignalAlerts,
+                                    onEnsureTipsChartsLoaded = { viewModel.refreshIntradayTipsCharts(context, force = false) },
+                                    onOpenTipChart = { tip -> pushOverlay(TerminalOverlay.StockAnalysis(tip.symbol, tip)) }
+                                )
+
+                                TerminalOverlay.LiveDiagnostics -> LiveDiagnosticsScreen(
+                                    state = uiState,
+                                    onBack = ::popOverlay,
+                                    onReconnectUpstox = viewModel::reconnectUpstoxFeed,
+                                    onExportReport = viewModel::generateDiagnosticReport
+                                )
+
+                                TerminalOverlay.GlobalIntel -> GlobalIntelScreen(
+                                    state = uiState,
+                                    historicalNewsImpact = historicalNews,
+                                    onRefreshNews = { viewModel.refreshOfficialNews(context) },
+                                    onSelectCountry = viewModel::selectNewsCountry,
+                                    onSelectDimension = viewModel::selectDimensionFilter,
+                                    onSelectSectorFilter = viewModel::selectSectorNewsFilter,
+                                    onSearchChange = viewModel::updateNewsSearchQuery,
+                                    onDateFilterChange = viewModel::updateNewsDateFilter,
+                                    onAnalyzeNews = viewModel::analyzeNewsWithGemini,
+                                    onClearNewsAnalysis = viewModel::clearNewsAnalysis,
+                                    onSaveNewsAnalysis = viewModel::saveCurrentNewsAnalysisToCloud,
+                                    onGenerateDailyReport = viewModel::generateDailyAiReport,
+                                    onSaveDailyReport = viewModel::saveDailyReportToCloud,
+                                    onOpenUrl = ::openExternalUrl,
+                                    dailyReportHistory = dailyReportHistory,
+                                    onSelectReportType = viewModel::selectReportType,
+                                    onOpenSavedLocalReport = viewModel::openSavedLocalReport,
+                                    onOpenFiiDiiDashboard = { pushOverlay(TerminalOverlay.FiiDiiIntel) }
+                                )
+
+                                TerminalOverlay.StockScanner -> if (com.example.domain.config.FeatureFlags.stockScannerEnabled) StockScannerScreen(
+                                    state = uiState,
+                                    onSelectFilter = viewModel::selectStockFilter,
+                                    onSearchQueryChange = viewModel::updateStockSearch,
+                                    onAddToWatchlist = { stock ->
+                                        viewModel.addStockToWatchlist(
+                                            symbol = stock.symbol,
+                                            displayName = stock.name,
+                                            sector = stock.primarySector.titleEn
+                                        )
+                                    },
+                                    onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
+                                    onTriggerGlobalSearch = viewModel::searchGlobalStocks,
+                                    onOpenGlobalSearchOverlay = {
+                                        viewModel.searchGlobalStocks(uiState.stockSearchQuery)
+                                        pushOverlay(TerminalOverlay.GlobalSearch)
+                                    },
+                                    onScanIntradayOpportunities = { tf ->
+                                        viewModel.scanIntradayStockOpportunities(tf, forceRefresh = true)
+                                    }
                                 )
                             }
                         } else when (selectedTab) {
@@ -692,9 +906,8 @@ private fun IndiaUsWatchTerminalHost(
                                     selectedTab = tab
                                 },
                                 onAnalyzeNews = { news ->
-                                    overlayStack = emptyList()
-                                    selectedTab = 3
                                     viewModel.analyzeNewsWithGemini(news)
+                                    pushOverlay(TerminalOverlay.GlobalIntel)
                                 },
                                 onOpenUrl = ::openExternalUrl,
                                 onAddToWatchlist = { stock ->
@@ -721,6 +934,9 @@ private fun IndiaUsWatchTerminalHost(
                                 onOpenGlobalSearch = {
                                     viewModel.searchGlobalStocks("")
                                     pushOverlay(TerminalOverlay.GlobalSearch)
+                                },
+                                onRefreshNiftySignal = {
+                                    viewModel.refreshNiftyOptionSignal(context)
                                 }
                             )
 
@@ -731,48 +947,104 @@ private fun IndiaUsWatchTerminalHost(
                                 onSelectUniverse = viewModel::selectUniverse,
                                 onSelectHistoryDate = viewModel::selectHistoryDate,
                                 onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
+                                onOpenIndexConstituents = { cat -> pushOverlay(TerminalOverlay.IndexConstituents(cat)) },
                                 onRefresh = { viewModel.refreshMarketData(context) },
                                 onEnsureBreadthLoaded = { viewModel.refreshCoreBreadthIfNeeded(context) }
                             )
 
-                            2 -> StockScannerScreen(
+                            2 -> TradeConfirmationAndOptionsScreen(
                                 state = uiState,
-                                onSelectFilter = viewModel::selectStockFilter,
-                                onSearchQueryChange = viewModel::updateStockSearch,
-                                onAddToWatchlist = { stock ->
-                                    viewModel.addStockToWatchlist(
-                                        symbol = stock.symbol,
-                                        displayName = stock.name,
-                                        sector = stock.primarySector.titleEn
-                                    )
+                                initialTab = 1,
+                                onBack = { selectedTab = 0 },
+                                onRefresh = {
+                                    viewModel.refreshMarketData(context)
+                                    viewModel.refreshUpstoxOptionsIntelligence(forceRefresh = true)
                                 },
-                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
-                                onTriggerGlobalSearch = viewModel::searchGlobalStocks,
-                                onOpenGlobalSearchOverlay = {
-                                    viewModel.searchGlobalStocks(uiState.stockSearchQuery)
-                                    pushOverlay(TerminalOverlay.GlobalSearch)
+                                onOpenUrl = ::openExternalUrl,
+                                onSelectExpiry = { isBankNifty, exp ->
+                                    viewModel.selectOptionsExpiry(isBankNifty, exp)
+                                },
+                                onSelectSensexExpiry = { exp ->
+                                    viewModel.selectSensexOptionsExpiry(exp)
                                 }
                             )
 
-                            3 -> GlobalIntelScreen(
+                            3 -> MarketDecisionMakerScreen(
                                 state = uiState,
-                                historicalNewsImpact = historicalNews,
-                                onRefreshNews = { viewModel.refreshOfficialNews(context) },
-                                onSelectCountry = viewModel::selectNewsCountry,
-                                onSelectDimension = viewModel::selectDimensionFilter,
-                                onSelectSectorFilter = viewModel::selectSectorNewsFilter,
-                                onSearchChange = viewModel::updateNewsSearchQuery,
-                                onDateFilterChange = viewModel::updateNewsDateFilter,
-                                onAnalyzeNews = viewModel::analyzeNewsWithGemini,
-                                onClearNewsAnalysis = viewModel::clearNewsAnalysis,
-                                onSaveNewsAnalysis = viewModel::saveCurrentNewsAnalysisToCloud,
-                                onGenerateDailyReport = viewModel::generateDailyAiReport,
-                                onSaveDailyReport = viewModel::saveDailyReportToCloud,
-                                onOpenUrl = ::openExternalUrl,
-                                dailyReportHistory = dailyReportHistory,
-                                onSelectReportType = viewModel::selectReportType,
-                                onOpenSavedLocalReport = viewModel::openSavedLocalReport,
-                                onOpenFiiDiiDashboard = { pushOverlay(TerminalOverlay.FiiDiiIntel) }
+                                initialSubTab = 0,
+                                onBack = { selectedTab = 0 },
+                                onRefresh = { viewModel.refreshAllData(context) }
+                            )
+
+                            4 -> WatchlistAndSettingsScreen(
+                                state = uiState,
+                                watchlistState = watchlistState,
+                                savedReportsState = savedReportsState,
+                                isSignedIn = currentUserId != null,
+                                userEmail = userEmail,
+                                onAddWatchlistSymbol = { sym, name, sec, notes, t, sl ->
+                                    viewModel.addStockToWatchlist(sym, name, sec, notes, t, sl)
+                                },
+                                onUpdateWatchlistItem = { id, notes, t, sl, alerts ->
+                                    viewModel.updateWatchlistNotes(id, notes, t, sl, alerts)
+                                },
+                                onRemoveWatchlistItem = viewModel::removeFromWatchlist,
+                                onDeleteSavedReport = viewModel::deleteSavedReport,
+                                onToggleLanguage = viewModel::toggleLanguage,
+                                onUpdateAlertSettings = viewModel::updateAlertSettings,
+                                onSendTestAlert = { viewModel.sendTestBreakingNotification(context) },
+                                onSignInSuccess = onAuthChanged,
+                                onSignOut = {
+                                    performGoogleSignOut(
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onSignOutComplete = onSignedOut
+                                    )
+                                },
+                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
+                                onOpenSmartAlerts = { pushOverlay(TerminalOverlay.CalendarJournalAlerts(2)) },
+                                categorizedWatchlist = categorizedWatchlist,
+                                onAddCategorizedWatchlist = { sym, name, cat, sec, cur, notes ->
+                                    viewModel.addToCategorizedWatchlist(
+                                        symbol = sym,
+                                        displayName = name,
+                                        category = cat,
+                                        sector = sec,
+                                        currencySymbol = cur,
+                                        notes = notes
+                                    )
+                                },
+                                onRemoveCategorizedWatchlist = viewModel::removeFromCategorizedWatchlist,
+                                iiflSettings = iiflSettings,
+                                onSaveIiflBackendConfig = viewModel::saveIiflBackendConfig,
+                                onTestIiflBackendConnection = viewModel::testIiflBackendConnection,
+                                onSyncIiflContractMaster = { viewModel.syncIiflInstrumentMaster() },
+                                onSaveUpstoxToken = viewModel::saveUpstoxAnalyticsToken,
+                                onClearUpstoxToken = viewModel::clearUpstoxAnalyticsToken,
+                                onReconnectUpstox = viewModel::reconnectUpstoxFeed,
+                                onOpenLiveDiagnostics = { pushOverlay(TerminalOverlay.LiveDiagnostics) },
+                                onSyncUpstoxInstrumentMaster = { viewModel.syncUpstoxInstrumentMaster(force = true) }
+                            )
+
+                            5 -> IntradayTipsAndLiveMonitorScreen(
+                                state = uiState,
+                                liveTrades = liveMonitoredTrades,
+                                analytics = liveTradeHistoryAnalytics,
+                                initialTab = 0,
+                                onBack = { selectedTab = 0 },
+                                onRefresh = {
+                                    viewModel.refreshMarketData(context)
+                                    viewModel.refreshIntradayTipsCharts(context, force = true)
+                                },
+                                onOpenStockAnalysis = { sym -> pushOverlay(TerminalOverlay.StockAnalysis(sym)) },
+                                onTrackTipLive = viewModel::trackTipInLiveMonitor,
+                                onCloseLiveTrade = { trade -> viewModel.closeLiveMonitoredTrade(trade) },
+                                onDeleteLiveTrade = viewModel::deleteLiveMonitoredTrade,
+                                onRefreshActiveTrades = { viewModel.refreshActiveMonitoredTrades(context, force = true) },
+                                onSelectTimeframe = { tf -> viewModel.selectTipsTimeframe(tf, context) },
+                                onToggleAlerts = viewModel::toggleIntradaySignalAlerts,
+                                onEnsureTipsChartsLoaded = { viewModel.refreshIntradayTipsCharts(context, force = false) },
+                                onOpenTipChart = { tip -> pushOverlay(TerminalOverlay.StockAnalysis(tip.symbol, tip)) }
                             )
 
                             else -> WatchlistAndSettingsScreen(
@@ -813,7 +1085,16 @@ private fun IndiaUsWatchTerminalHost(
                                         notes = notes
                                     )
                                 },
-                                onRemoveCategorizedWatchlist = viewModel::removeFromCategorizedWatchlist
+                                onRemoveCategorizedWatchlist = viewModel::removeFromCategorizedWatchlist,
+                                iiflSettings = iiflSettings,
+                                onSaveIiflBackendConfig = viewModel::saveIiflBackendConfig,
+                                onTestIiflBackendConnection = viewModel::testIiflBackendConnection,
+                                onSyncIiflContractMaster = { viewModel.syncIiflInstrumentMaster() },
+                                onSaveUpstoxToken = viewModel::saveUpstoxAnalyticsToken,
+                                onClearUpstoxToken = viewModel::clearUpstoxAnalyticsToken,
+                                onReconnectUpstox = viewModel::reconnectUpstoxFeed,
+                                onOpenLiveDiagnostics = { pushOverlay(TerminalOverlay.LiveDiagnostics) },
+                                onSyncUpstoxInstrumentMaster = { viewModel.syncUpstoxInstrumentMaster(force = true) }
                             )
                         }
                     }

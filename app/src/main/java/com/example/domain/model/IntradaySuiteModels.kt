@@ -58,7 +58,8 @@ data class OptionGreeks(
     val vegaPer1PctIv: Double,
     val isCalculated: Boolean = true,
     val sourceLabel: String = "Calculated (Black-Scholes, not exchange-provided)",
-    val riskFreeRatePct: Double = 6.8
+    val riskFreeRatePct: Double = 6.8,
+    val rhoPer1PctRate: Double = 0.0
 )
 
 data class OptionChainStrikeRow(
@@ -262,10 +263,13 @@ enum class SmartAlertRuleType(val labelEn: String, val labelHi: String, val need
     VWAP_CROSS("VWAP Crossover", "VWAP क्रॉसओवर", false),
     RSI_ABOVE("RSI 14 Above", "RSI 14 ऊपर", true),
     RSI_BELOW("RSI 14 Below", "RSI 14 नीचे", true),
+    MACD_BULL_CROSS("MACD Bullish Cross", "MACD तेजी क्रॉस", false),
+    MACD_BEAR_CROSS("MACD Bearish Cross", "MACD मंदी क्रॉस", false),
     VOLUME_BREAKOUT("Volume Breakout (>=1.5x)", "वॉल्यूम ब्रेकआउट", false),
     RESISTANCE_BREAKOUT("Resistance Breakout", "रेजिस्टेंस ब्रेकआउट", false),
     SUPPORT_BREAKDOWN("Support Breakdown", "सपोर्ट ब्रेकडाउन", false),
-    UNUSUAL_OI("Unusual OI Change", "असामान्य OI बदलाव", false)
+    UNUSUAL_OI("Unusual OI Change", "असामान्य OI बदलाव", false),
+    BREADTH_REVERSAL("Breadth Shift / Reversal", "ब्रेड्थ रिवर्सल", false)
 }
 
 data class SmartAlertItem(

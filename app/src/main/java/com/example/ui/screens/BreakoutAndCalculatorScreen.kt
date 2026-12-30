@@ -113,11 +113,12 @@ fun BreakoutAndCalculatorScreen(
         )
     }
 
-    val filteredBreakouts = remember(state.allStockQuotes, breakoutFilter, searchQuery) {
+    val filteredBreakouts = remember(state.allStockQuotes, breakoutFilter, searchQuery, state.lastSyncEpochMs) {
         IntradaySuiteEngine.scanBreakoutsAndBreakdowns(
             stocks = state.allStockQuotes.values,
             filter = breakoutFilter,
-            query = searchQuery
+            query = searchQuery,
+            nowEpochMs = state.lastSyncEpochMs.takeIf { it > 0L } ?: System.currentTimeMillis()
         )
     }
 

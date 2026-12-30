@@ -49,9 +49,12 @@ data class MarketSessionStatus(
 enum class IntradayTipAction(val labelEn: String, val labelHi: String) {
     BUY_CE("BUY CE", "BUY CE (कॉल)"),
     BUY_PE("BUY PE", "BUY PE (पुट)"),
+    BULLISH_INDEX_BIAS("BULLISH BIAS (INDEX)", "तेजी का रुझान (इंडेक्स)"),
+    BEARISH_INDEX_BIAS("BEARISH BIAS (INDEX)", "मंदी का रुझान (इंडेक्स)"),
     BUY_STOCK("BUY STOCK", "BUY STOCK (खरीदें)"),
     SELL_STOCK("SELL STOCK", "SELL STOCK (बेचें)"),
-    WAIT("WAIT", "WAIT (प्रतीक्षा)")
+    WAIT("WAIT", "WAIT (प्रतीक्षा)"),
+    NO_TRADE("NO TRADE", "NO TRADE (ट्रेड न करें)")
 }
 
 enum class SignalStrengthTier(val labelEn: String, val labelHi: String) {
@@ -87,7 +90,19 @@ data class IntradayTipSignal(
     val validityNote: String,
     val cancellationConditions: List<String>,
     val dataStatus: DataStatus,
-    val source: String
+    val source: String,
+    val timeframe: String = "15m",
+    val setupType: String = "Chart-Based Confluence",
+    val recommendedStrike: Double? = null,
+    val optionType: String? = null,
+    val optionExpiry: String? = null,
+    val optionPremium: Double? = null,
+    val trendSummary: String = "",
+    val entryConfirmationCondition: String = "",
+    val indicatorSnapshotSummary: String = "",
+    val supportResistanceSummary: String = "",
+    val candlePatternSummary: String = "",
+    val isDataDelayedOrStale: Boolean = false
 )
 
 // =========================================================================
@@ -178,7 +193,20 @@ data class UniverseDetailedBreadth(
     val isBullishBreadth: Boolean,
     val strongestStocks: List<StockQuote>,
     val weakestStocks: List<StockQuote>,
-    val constituents: List<StockQuote>
+    val constituents: List<StockQuote>,
+    val pctAboveEma20: Double? = null,
+    val pctAboveEma50: Double? = null,
+    val pctAboveEma200: Double? = null,
+    val lastUpdatedEpochMs: Long = 0L,
+    val officialCount: Int = universe.officialConstituentCount,
+    val missingCount: Int = (universe.officialConstituentCount - totalTracked).coerceAtLeast(0),
+    val coveragePct: Double = if (universe.officialConstituentCount > 0) {
+        ((totalTracked * 100.0) / universe.officialConstituentCount).coerceIn(0.0, 100.0)
+    } else 0.0,
+    val dataStatus: DataStatus = DataStatus.UNAVAILABLE,
+    val source: String = "Market Feed Adapter",
+    /** False when coverage is below the universe minimum. Bullish/bearish direction is then withheld. */
+    val isSufficientCoverage: Boolean = false
 )
 
 // =========================================================================
@@ -199,7 +227,9 @@ data class GlobalSearchSuggestion(
     val exchange: String,           // e.g. "NSE", "BSE", "NASDAQ", "NYSE"
     val quoteType: String,          // EQUITY, INDEX, ETF
     val region: GlobalMarketRegion,
-    val currencySymbol: String      // "₹" or "$"
+    val currencySymbol: String,     // "₹" or "$"
+    val isin: String? = null,
+    val upstoxInstrumentKey: String? = null
 )
 
 // =========================================================================
@@ -218,7 +248,8 @@ data class ChartIndicatorConfig(
     val showVolume: Boolean = true,
     val showRsiPanel: Boolean = true,
     val showMacdPanel: Boolean = false,
-    val drawHorizontalLevelMode: Boolean = false
+    val drawHorizontalLevelMode: Boolean = false,
+    val showLineChart: Boolean = false
 )
 
 data class ChartPriceLevel(

@@ -102,6 +102,11 @@ object OptionsAnalyticsEngine {
         val delta = if (isCall) cdfD1 else (cdfD1 - 1.0)
         val gamma = pdfD1 / (spotPrice * sigmaSqrtT)
         val vegaPer1Pct = (spotPrice * pdfD1 * sqrtT) / 100.0
+        val rhoPer1PctRate = if (isCall) {
+            (strikePrice * timeToExpiryYears * discount * cdfD2) / 100.0
+        } else {
+            (-strikePrice * timeToExpiryYears * discount * standardNormalCdf(-d2)) / 100.0
+        }
 
         val annualTheta = if (isCall) {
             -(spotPrice * pdfD1 * sigma) / (2.0 * sqrtT) - riskFreeRate * strikePrice * discount * cdfD2
@@ -110,7 +115,7 @@ object OptionsAnalyticsEngine {
         }
         val thetaPerDay = annualTheta / 365.0
 
-        if (!delta.isFinite() || !gamma.isFinite() || !thetaPerDay.isFinite() || !vegaPer1Pct.isFinite()) {
+        if (!delta.isFinite() || !gamma.isFinite() || !thetaPerDay.isFinite() || !vegaPer1Pct.isFinite() || !rhoPer1PctRate.isFinite()) {
             return null
         }
 
@@ -120,7 +125,9 @@ object OptionsAnalyticsEngine {
             thetaPerDay = thetaPerDay,
             vegaPer1PctIv = vegaPer1Pct,
             isCalculated = true,
-            sourceLabel = CALCULATED_GREEKS_LABEL
+            sourceLabel = CALCULATED_GREEKS_LABEL,
+            riskFreeRatePct = riskFreeRate * 100.0,
+            rhoPer1PctRate = rhoPer1PctRate
         )
     }
 

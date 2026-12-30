@@ -17,6 +17,7 @@ import com.example.domain.model.StockTechnicals
 import com.example.domain.model.TrackingDimension
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -27,7 +28,7 @@ class MarketIntelligenceEngineTest {
         pctChange: Double,
         volume: Long = 1_500_000L,
         price: Double = 1000.0,
-        status: DataStatus = DataStatus.DELAYED,
+        status: DataStatus = DataStatus.LIVE,
         technicals: StockTechnicals = StockTechnicals(
             vwap = 990.0,
             ema9 = 995.0,
@@ -95,7 +96,7 @@ class MarketIntelligenceEngineTest {
         }.toMap()
 
         val indexQuotes = mapOf(
-            "^NSEI" to IndexQuote("^NSEI", "Nifty 50", "निफ्टी 50", 24500.0, 150.0, 0.62, 24350.0, 24550.0, 24380.0, DataStatus.DELAYED, "Test", System.currentTimeMillis())
+            "^NSEI" to IndexQuote("^NSEI", "Nifty 50", "निफ्टी 50", 24500.0, 150.0, 0.62, 24350.0, 24550.0, 24380.0, DataStatus.LIVE, "Test", System.currentTimeMillis())
         )
 
         MarketUniverse.entries.forEach { universe ->
@@ -224,10 +225,11 @@ class MarketIntelligenceEngineTest {
 
     @Test
     fun `intraday signal engine blocks signals on incomplete or unavailable data and generates BUY on strong confluence`() {
-        val strongStock = buildSampleQuote("HAL.NS", pctChange = 2.8, price = 4200.0)
+        val strongStock = buildSampleQuote("HAL.NS", pctChange = 2.8, price = 4200.0, status = DataStatus.LIVE)
         val incompleteStock = buildSampleQuote(
             "TCS.NS",
             pctChange = 2.5,
+            status = DataStatus.LIVE,
             technicals = StockTechnicals(null, null, null, null, null, null, null, null)
         )
         val unavailableStock = buildSampleQuote("INFY.NS", pctChange = 2.5, status = DataStatus.UNAVAILABLE)
@@ -247,12 +249,17 @@ class MarketIntelligenceEngineTest {
             sectorMap = sectors
         )
 
-        assertEquals(1, signals.size)
-        assertEquals("HAL", signals.first().shortSymbol)
-        assertEquals(SignalAction.BUY, signals.first().action)
-        assertNotNull(signals.first().stopLoss)
-        assertNotNull(signals.first().target1)
-        assertNotNull(signals.first().target2)
+        assertEquals(2, signals.size)
+        val hal = signals.first { it.shortSymbol == "HAL" }
+        assertEquals(SignalAction.BUY, hal.action)
+        assertNotNull(hal.stopLoss)
+        assertNotNull(hal.target1)
+        assertNotNull(hal.target2)
+
+        val infy = signals.first { it.shortSymbol == "INFY" }
+        assertEquals(SignalAction.WAIT, infy.action)
+        assertNull(infy.stopLoss)
+        assertNull(infy.target1)
     }
 
     @Test

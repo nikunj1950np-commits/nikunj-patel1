@@ -62,18 +62,18 @@ object NseUniverseRegistry {
         // --- NIFTY 50 & SENSEX 30 CORE ---
         s("RELIANCE", "Reliance Industries", NseSector.NIFTY_ENERGY, setOf(NseSector.NIFTY_INFRA), SENSEX_N50),
         s("TCS", "Tata Consultancy Services", NseSector.NIFTY_IT, emptySet(), SENSEX_N50),
-        s("HDFCBANK", "HDFC Bank", NseSector.NIFTY_BANK, setOf(NseSector.NIFTY_PRIVATE_BANK, NseSector.NIFTY_FIN_SERVICE), SENSEX_N50 + MarketUniverse.BANK_NIFTY),
-        s("ICICIBANK", "ICICI Bank", NseSector.NIFTY_BANK, setOf(NseSector.NIFTY_PRIVATE_BANK, NseSector.NIFTY_FIN_SERVICE), SENSEX_N50 + MarketUniverse.BANK_NIFTY),
+        s("HDFCBANK", "HDFC Bank", NseSector.NIFTY_BANK, setOf(NseSector.NIFTY_PRIVATE_BANK, NseSector.NIFTY_FIN_SERVICE), SENSEX_N50 + MarketUniverse.BANK_NIFTY + MarketUniverse.FINNIFTY),
+        s("ICICIBANK", "ICICI Bank", NseSector.NIFTY_BANK, setOf(NseSector.NIFTY_PRIVATE_BANK, NseSector.NIFTY_FIN_SERVICE), SENSEX_N50 + MarketUniverse.BANK_NIFTY + MarketUniverse.FINNIFTY),
         s("INFY", "Infosys", NseSector.NIFTY_IT, emptySet(), SENSEX_N50),
         s("BHARTIARTL", "Bharti Airtel", NseSector.NIFTY_INFRA, emptySet(), SENSEX_N50),
-        s("SBIN", "State Bank of India", NseSector.NIFTY_BANK, setOf(NseSector.NIFTY_PSU_BANK, NseSector.NIFTY_FIN_SERVICE), SENSEX_N50 + MarketUniverse.BANK_NIFTY),
+        s("SBIN", "State Bank of India", NseSector.NIFTY_BANK, setOf(NseSector.NIFTY_PSU_BANK, NseSector.NIFTY_FIN_SERVICE), SENSEX_N50 + MarketUniverse.BANK_NIFTY + MarketUniverse.FINNIFTY),
         s("ITC", "ITC Limited", NseSector.NIFTY_FMCG, emptySet(), SENSEX_N50),
         s("LT", "Larsen & Toubro", NseSector.NIFTY_INFRA, setOf(NseSector.NIFTY_DEFENCE), SENSEX_N50),
         s("HINDUNILVR", "Hindustan Unilever", NseSector.NIFTY_FMCG, emptySet(), SENSEX_N50),
-        s("KOTAKBANK", "Kotak Mahindra Bank", NseSector.NIFTY_BANK, setOf(NseSector.NIFTY_PRIVATE_BANK, NseSector.NIFTY_FIN_SERVICE), SENSEX_N50 + MarketUniverse.BANK_NIFTY),
-        s("AXISBANK", "Axis Bank", NseSector.NIFTY_BANK, setOf(NseSector.NIFTY_PRIVATE_BANK, NseSector.NIFTY_FIN_SERVICE), SENSEX_N50 + MarketUniverse.BANK_NIFTY),
-        s("BAJFINANCE", "Bajaj Finance", NseSector.NIFTY_FIN_SERVICE, emptySet(), SENSEX_N50),
-        s("BAJAJFINSV", "Bajaj Finserv", NseSector.NIFTY_FIN_SERVICE, emptySet(), SENSEX_N50),
+        s("KOTAKBANK", "Kotak Mahindra Bank", NseSector.NIFTY_BANK, setOf(NseSector.NIFTY_PRIVATE_BANK, NseSector.NIFTY_FIN_SERVICE), SENSEX_N50 + MarketUniverse.BANK_NIFTY + MarketUniverse.FINNIFTY),
+        s("AXISBANK", "Axis Bank", NseSector.NIFTY_BANK, setOf(NseSector.NIFTY_PRIVATE_BANK, NseSector.NIFTY_FIN_SERVICE), SENSEX_N50 + MarketUniverse.BANK_NIFTY + MarketUniverse.FINNIFTY),
+        s("BAJFINANCE", "Bajaj Finance", NseSector.NIFTY_FIN_SERVICE, emptySet(), SENSEX_N50 + MarketUniverse.FINNIFTY),
+        s("BAJAJFINSV", "Bajaj Finserv", NseSector.NIFTY_FIN_SERVICE, emptySet(), SENSEX_N50 + MarketUniverse.FINNIFTY),
         s("MARUTI", "Maruti Suzuki India", NseSector.NIFTY_AUTO, emptySet(), SENSEX_N50),
         s("M&M", "Mahindra & Mahindra", NseSector.NIFTY_AUTO, emptySet(), SENSEX_N50),
         s("SUNPHARMA", "Sun Pharmaceutical", NseSector.NIFTY_PHARMA, setOf(NseSector.NIFTY_HEALTHCARE), SENSEX_N50),
@@ -109,9 +109,9 @@ object NseUniverseRegistry {
         s("TRENT", "Trent Limited", NseSector.NIFTY_FMCG, emptySet(), N50_100_200_500),
         s("BRITANNIA", "Britannia Industries", NseSector.NIFTY_FMCG, emptySet(), N50_100_200_500),
         s("TATACONSUM", "Tata Consumer Products", NseSector.NIFTY_FMCG, emptySet(), N50_100_200_500),
-        s("HDFCLIFE", "HDFC Life Insurance", NseSector.NIFTY_FIN_SERVICE, emptySet(), N50_100_200_500),
-        s("SBILIFE", "SBI Life Insurance", NseSector.NIFTY_FIN_SERVICE, emptySet(), N50_100_200_500),
-        s("SHRIRAMFIN", "Shriram Finance", NseSector.NIFTY_FIN_SERVICE, emptySet(), N50_100_200_500),
+        s("HDFCLIFE", "HDFC Life Insurance", NseSector.NIFTY_FIN_SERVICE, emptySet(), N50_100_200_500 + MarketUniverse.FINNIFTY),
+        s("SBILIFE", "SBI Life Insurance", NseSector.NIFTY_FIN_SERVICE, emptySet(), N50_100_200_500 + MarketUniverse.FINNIFTY),
+        s("SHRIRAMFIN", "Shriram Finance", NseSector.NIFTY_FIN_SERVICE, emptySet(), N50_100_200_500 + MarketUniverse.FINNIFTY),
 
         // --- REMAINING BANK NIFTY (6 more to make full 12) ---
         s("BANKBARODA", "Bank of Baroda", NseSector.NIFTY_BANK, setOf(NseSector.NIFTY_PSU_BANK), N100_200_500 + MarketUniverse.BANK_NIFTY),
@@ -162,9 +162,9 @@ object NseUniverseRegistry {
         s("GAIL", "GAIL (India)", NseSector.NIFTY_ENERGY, setOf(NseSector.NIFTY_INFRA), N100_200_500),
         s("UNIONBANK", "Union Bank of India", NseSector.NIFTY_PSU_BANK, emptySet(), MID_200_500),
         s("INDIANB", "Indian Bank", NseSector.NIFTY_PSU_BANK, emptySet(), MID_200_500),
-        s("PFC", "Power Finance Corp", NseSector.NIFTY_FIN_SERVICE, emptySet(), N100_200_500),
-        s("RECLTD", "REC Limited", NseSector.NIFTY_FIN_SERVICE, emptySet(), N100_200_500),
-        s("CHOLAFIN", "Cholamandalam Inv", NseSector.NIFTY_FIN_SERVICE, emptySet(), N100_200_500),
+        s("PFC", "Power Finance Corp", NseSector.NIFTY_FIN_SERVICE, emptySet(), N100_200_500 + MarketUniverse.FINNIFTY),
+        s("RECLTD", "REC Limited", NseSector.NIFTY_FIN_SERVICE, emptySet(), N100_200_500 + MarketUniverse.FINNIFTY),
+        s("CHOLAFIN", "Cholamandalam Inv", NseSector.NIFTY_FIN_SERVICE, emptySet(), N100_200_500 + MarketUniverse.FINNIFTY),
         s("DABUR", "Dabur India", NseSector.NIFTY_FMCG, emptySet(), N100_200_500),
         s("MARICO", "Marico Limited", NseSector.NIFTY_FMCG, emptySet(), N100_200_500),
         s("SIEMENS", "Siemens India", NseSector.NIFTY_INFRA, emptySet(), N100_200_500),
@@ -198,8 +198,30 @@ object NseUniverseRegistry {
         }
     }
 
-    fun symbolsForUniverse(universe: MarketUniverse): List<String> =
-        allStocks.filter { universe in it.universes }.map { it.symbol }.distinct()
+    fun clearDynamicConstituents(category: IndexListCategory) {
+        dynamicConstituentOverrides.remove(category)
+    }
+
+    private fun indexCategoryForUniverse(universe: MarketUniverse): IndexListCategory? = when (universe) {
+        MarketUniverse.NIFTY_50 -> IndexListCategory.NIFTY_50
+        MarketUniverse.SENSEX_30 -> IndexListCategory.SENSEX_30
+        MarketUniverse.BANK_NIFTY -> IndexListCategory.BANK_NIFTY
+        MarketUniverse.FINNIFTY -> IndexListCategory.FINNIFTY
+        MarketUniverse.NIFTY_NEXT_50 -> IndexListCategory.NIFTY_NEXT_50
+        MarketUniverse.NIFTY_100 -> IndexListCategory.NIFTY_100
+        MarketUniverse.NIFTY_200 -> IndexListCategory.NIFTY_200
+        MarketUniverse.NIFTY_500 -> IndexListCategory.NIFTY_500
+        MarketUniverse.NIFTY_MIDCAP_100 -> IndexListCategory.NIFTY_MIDCAP_100
+        MarketUniverse.NIFTY_SMALLCAP_100 -> IndexListCategory.NIFTY_SMALLCAP_100
+        MarketUniverse.NSE_ALL_ELIGIBLE -> IndexListCategory.NSE_ALL_ELIGIBLE
+    }
+
+    fun symbolsForUniverse(universe: MarketUniverse): List<String> {
+        indexCategoryForUniverse(universe)?.let { cat ->
+            dynamicConstituentOverrides[cat]?.let { if (it.isNotEmpty()) return it }
+        }
+        return allStocks.filter { universe in it.universes }.map { it.symbol }.distinct()
+    }
 
     fun symbolsForSector(sector: NseSector): List<String> =
         allStocks.filter { sector in it.sectors }.map { it.symbol }.distinct()
@@ -210,8 +232,14 @@ object NseUniverseRegistry {
             IndexListCategory.NIFTY_50 -> symbolsForUniverse(MarketUniverse.NIFTY_50)
             IndexListCategory.SENSEX_30 -> symbolsForUniverse(MarketUniverse.SENSEX_30)
             IndexListCategory.BANK_NIFTY -> symbolsForUniverse(MarketUniverse.BANK_NIFTY)
+            IndexListCategory.FINNIFTY -> symbolsForUniverse(MarketUniverse.FINNIFTY)
             IndexListCategory.NIFTY_NEXT_50 -> symbolsForUniverse(MarketUniverse.NIFTY_NEXT_50)
+            IndexListCategory.NIFTY_100 -> symbolsForUniverse(MarketUniverse.NIFTY_100)
+            IndexListCategory.NIFTY_200 -> symbolsForUniverse(MarketUniverse.NIFTY_200)
+            IndexListCategory.NIFTY_500 -> symbolsForUniverse(MarketUniverse.NIFTY_500)
             IndexListCategory.NIFTY_MIDCAP_100 -> symbolsForUniverse(MarketUniverse.NIFTY_MIDCAP_100)
+            IndexListCategory.NIFTY_SMALLCAP_100 -> symbolsForUniverse(MarketUniverse.NIFTY_SMALLCAP_100)
+            IndexListCategory.NSE_ALL_ELIGIBLE -> symbolsForUniverse(MarketUniverse.NSE_ALL_ELIGIBLE)
             IndexListCategory.NIFTY_IT -> symbolsForSector(NseSector.NIFTY_IT)
         }
     }

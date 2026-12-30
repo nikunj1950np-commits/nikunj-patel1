@@ -54,11 +54,13 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.HistoricalBreadthPoint
+import com.example.domain.model.IndexListCategory
 import com.example.domain.model.MarketBreadthSummary
 import com.example.domain.model.MarketUniverse
 import com.example.domain.model.SectorMetrics
 import com.example.domain.model.SectorTrend
 import com.example.domain.model.UniverseDetailedBreadth
+import com.example.domain.model.toIndexListCategory
 import com.example.ui.components.BreadthProgressBar
 import com.example.ui.components.DataStatusBadge
 import com.example.ui.components.DivergenceAlertBanner
@@ -66,6 +68,7 @@ import com.example.ui.components.MarketBreadthHistoryChart
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.formatCompactVolume
 import com.example.ui.components.formatInrPrice
+import com.example.ui.components.formatIstTimestamp
 import com.example.ui.components.formatSignedPct
 import com.example.ui.theme.BearishCrimson
 import com.example.ui.theme.BearishCrimsonBg
@@ -73,6 +76,7 @@ import com.example.ui.theme.BullishEmerald
 import com.example.ui.theme.BullishEmeraldBg
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.HairlineBorder
+import com.example.ui.theme.NeutralSlate
 import com.example.ui.theme.ObsidianCanvas
 import com.example.ui.theme.SaffronAmber
 import com.example.ui.theme.SaffronAmberBg
@@ -90,12 +94,13 @@ fun BreadthAndSectorsScreen(
     onSelectUniverse: (MarketUniverse) -> Unit,
     onSelectHistoryDate: (String) -> Unit,
     onOpenStockAnalysis: (String) -> Unit = {},
+    onOpenIndexConstituents: (IndexListCategory) -> Unit = {},
     onRefresh: () -> Unit = {},
     onEnsureBreadthLoaded: () -> Unit = {}
 ) {
     val isHindi = state.language == AppLanguage.HI
     val universeCount = MarketUniverse.entries.size
-    var subTab by remember { mutableIntStateOf(0) } // 0 = Breadth Explorer & 10 Universes, 1 = 15 Sectors, 2 = Rotation & History
+    var subTab by remember { mutableIntStateOf(0) } // 0 = Breadth Explorer & Universes, 1 = 15 Sectors, 2 = Rotation & History
     var selectedDetailUniverse by remember { mutableStateOf(state.selectedUniverse) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -203,7 +208,7 @@ fun BreadthAndSectorsScreen(
 
         when (subTab) {
             0 -> {
-                // Detailed Live Breadth Constituent Explorer across ALL 10 Universes
+                // Detailed Live Breadth Constituent Explorer across ALL Universes
                 item {
                     DetailedIndexBreadthExplorerCard(
                         selectedUniverse = selectedDetailUniverse,
@@ -215,6 +220,7 @@ fun BreadthAndSectorsScreen(
                             onSelectUniverse(univ)
                         },
                         onOpenStockAnalysis = onOpenStockAnalysis,
+                        onOpenFullConstituents = onOpenIndexConstituents,
                         onRefresh = onRefresh
                     )
                 }
@@ -280,7 +286,7 @@ fun BreadthAndSectorsScreen(
                                 onSelect = {
                                     selectedDetailUniverse = universe
                                     onSelectUniverse(universe)
-                                    scope.launch { listState.animateScrollToItem(1) }
+                                    onOpenIndexConstituents(universe.toIndexListCategory())
                                 }
                             )
                         }
@@ -535,19 +541,39 @@ private fun UniverseBreadthCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                MetricMini("Tracked", "${summary.trackedCount}", MaterialTheme.colorScheme.onSurface)
+                MetricMini("Available", "${summary.trackedCount}/${summary.officialCount}", MaterialTheme.colorScheme.onSurface)
+                MetricMini("Missing", "${summary.missingCount}", if (summary.missingCount > 0) SaffronAmber else NeutralSlate)
                 MetricMini("UP", "${summary.advancing} (${String.format(Locale.US, "%.0f%%", summary.advancingPct)})", BullishEmerald)
                 MetricMini("DOWN", "${summary.declining} (${String.format(Locale.US, "%.0f%%", summary.decliningPct)})", BearishCrimson)
-                MetricMini("UNCH", "${summary.unchanged}", MaterialTheme.colorScheme.onSurfaceVariant)
                 MetricMini("A/D", String.format(Locale.US, "%.2f", summary.adRatio), TelemetryCyan)
             }
 
             BreadthProgressBar(summary.advancing, summary.declining, summary.unchanged)
-            Text(
-                text = "${if (isHindi) "बाजार शक्ति" else "Market Strength"}: ${if (isHindi) summary.overallStrengthHi else summary.overallStrengthEn}",
-                style = MaterialTheme.typography.labelSmall,
-                color = TelemetryCyan
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "${if (isHindi) "बाजार शक्ति" else "Coverage ${String.format(Locale.US, "%.0f%%", summary.coveragePct)}"}: ${if (isHindi) summary.overallStrengthHi else summary.overallStrengthEn}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TelemetryCyan,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = if (isHindi) "शेयर देखें →" else "Constituents →",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TelemetryCyan,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            if (summary.lastUpdatedEpochMs > 0L) {
+                Text(
+                    text = "Snapshot: ${formatIstTimestamp(summary.lastUpdatedEpochMs)} • Source: ${summary.source}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = NeutralSlate
+                )
+            }
         }
     }
 }
@@ -605,9 +631,13 @@ private fun SectorDetailCard(
                         }
                     }
                     Text(
-                        text = formatSignedPct(sec.pctChange),
+                        text = if (sec.hasSufficientData) formatSignedPct(sec.pctChange) else "N/A",
                         style = MaterialTheme.typography.labelLarge,
-                        color = if (sec.pctChange >= 0) BullishEmerald else BearishCrimson,
+                        color = when {
+                            !sec.hasSufficientData -> MaterialTheme.colorScheme.onSurfaceVariant
+                            sec.pctChange >= 0 -> BullishEmerald
+                            else -> BearishCrimson
+                        },
                         fontWeight = FontWeight.Bold
                     )
                     Surface(
@@ -716,6 +746,7 @@ private fun DetailedIndexBreadthExplorerCard(
     isHindi: Boolean,
     onSelectDetailUniverse: (MarketUniverse) -> Unit,
     onOpenStockAnalysis: (String) -> Unit,
+    onOpenFullConstituents: (IndexListCategory) -> Unit,
     onRefresh: () -> Unit
 ) {
     val allUniverses = MarketUniverse.entries
@@ -749,17 +780,31 @@ private fun DetailedIndexBreadthExplorerCard(
                         modifier = Modifier.testTag("detailed_explorer_title")
                     )
                     Text(
-                        text = "VWAP / EMA 9 / EMA 21 • 52W High/Low • Tap any stock for Chart",
+                        text = "VWAP / EMA 9/20/21/50/200 • 52W High/Low • Tap any stock for Chart",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                TextButton(onClick = onRefresh, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Refresh breadth", tint = TelemetryCyan, modifier = Modifier.size(15.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = { onOpenFullConstituents(selectedUniverse.toIndexListCategory()) },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        modifier = Modifier.testTag("open_full_constituents_explorer_btn")
+                    ) {
+                        Text(
+                            text = if (isHindi) "पूरा एक्सप्लोरर →" else "Full List →",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TelemetryCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    TextButton(onClick = onRefresh, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)) {
+                        Icon(Icons.Default.Refresh, contentDescription = "Refresh breadth", tint = TelemetryCyan, modifier = Modifier.size(15.dp))
+                    }
                 }
             }
 
-            // Horizontally scrollable selector chips for ALL 10 Universes
+            // Horizontally scrollable selector chips for ALL Universes
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.testTag("detail_breadth_universes_row")
@@ -792,25 +837,42 @@ private fun DetailedIndexBreadthExplorerCard(
                 }
             } else {
                 // Bullish / Bearish Breadth Badge + A/D counts
-                val badgeBg = if (detail.isBullishBreadth) BullishEmeraldBg else BearishCrimsonBg
-                val badgeFg = if (detail.isBullishBreadth) BullishEmerald else BearishCrimson
+                // Direction is shown only when coverage meets the universe minimum; otherwise it is withheld.
+                val sufficientCoverage = detail.isSufficientCoverage
+                val badgeBg = when {
+                    !sufficientCoverage -> MaterialTheme.colorScheme.surfaceVariant
+                    detail.isBullishBreadth -> BullishEmeraldBg
+                    else -> BearishCrimsonBg
+                }
+                val badgeFg = when {
+                    !sufficientCoverage -> MaterialTheme.colorScheme.onSurfaceVariant
+                    detail.isBullishBreadth -> BullishEmerald
+                    else -> BearishCrimson
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Surface(
-                        color = badgeBg,
-                        shape = RoundedCornerShape(8.dp),
-                        border = BorderStroke(1.dp, badgeFg.copy(alpha = 0.6f))
-                    ) {
-                        Text(
-                            text = if (detail.isBullishBreadth) "BULLISH BREADTH" else "BEARISH BREADTH",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = badgeFg,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            color = badgeBg,
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, badgeFg.copy(alpha = 0.6f))
+                        ) {
+                            Text(
+                                text = when {
+                                    !sufficientCoverage -> "INSUFFICIENT COVERAGE"
+                                    detail.isBullishBreadth -> "BULLISH BREADTH"
+                                    else -> "BEARISH BREADTH"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = badgeFg,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                        DataStatusBadge(detail.dataStatus, isHindi)
                     }
                     Text(
                         text = "Adv ${detail.advancing} / Dec ${detail.declining} / Unch ${detail.unchanged} • A/D ${String.format(Locale.US, "%.2f", detail.adRatio)}",
@@ -818,33 +880,70 @@ private fun DetailedIndexBreadthExplorerCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                 }
+                Text(
+                    text = "Coverage: ${detail.totalTracked}/${detail.officialCount} (${String.format(Locale.US, "%.0f%%", detail.coveragePct)}) • Missing: ${detail.missingCount} • ${detail.source}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (detail.missingCount > 0) SaffronAmber else BullishEmerald
+                )
 
                 BreadthProgressBar(detail.advancing, detail.declining, detail.unchanged)
 
-                // Technical Internals Grid: % Above VWAP, % Above EMA 9, % Above EMA 21, 52W High/Low
+                // Technical Internals Grid: % Above VWAP, EMA 9/20/21/50/200, 52W High/Low
                 Surface(color = CarbonSurface, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        MetricMini(
-                            "% > VWAP",
-                            detail.pctAboveVwap?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—",
-                            if ((detail.pctAboveVwap ?: 0.0) >= 50.0) BullishEmerald else BearishCrimson
-                        )
-                        MetricMini(
-                            "% > EMA9",
-                            detail.pctAboveEma9?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—",
-                            if ((detail.pctAboveEma9 ?: 0.0) >= 50.0) BullishEmerald else BearishCrimson
-                        )
-                        MetricMini(
-                            "% > EMA21",
-                            detail.pctAboveEma21?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—",
-                            if ((detail.pctAboveEma21 ?: 0.0) >= 50.0) BullishEmerald else BearishCrimson
-                        )
-                        MetricMini("52W H / L", "${detail.new52WeekHighs} / ${detail.new52WeekLows}", SaffronAmber)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            MetricMini(
+                                "% > VWAP",
+                                detail.pctAboveVwap?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—",
+                                if ((detail.pctAboveVwap ?: 0.0) >= 50.0) BullishEmerald else BearishCrimson
+                            )
+                            MetricMini(
+                                "% > EMA9",
+                                detail.pctAboveEma9?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—",
+                                if ((detail.pctAboveEma9 ?: 0.0) >= 50.0) BullishEmerald else BearishCrimson
+                            )
+                            MetricMini(
+                                "% > EMA21",
+                                detail.pctAboveEma21?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—",
+                                if ((detail.pctAboveEma21 ?: 0.0) >= 50.0) BullishEmerald else BearishCrimson
+                            )
+                            MetricMini("52W H / L", "${detail.new52WeekHighs} / ${detail.new52WeekLows}", SaffronAmber)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("breadth_ema_20_50_200_row"),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            MetricMini(
+                                "% > EMA20",
+                                detail.pctAboveEma20?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—",
+                                if ((detail.pctAboveEma20 ?: 0.0) >= 50.0) BullishEmerald else BearishCrimson
+                            )
+                            MetricMini(
+                                "% > EMA50",
+                                detail.pctAboveEma50?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—",
+                                if ((detail.pctAboveEma50 ?: 0.0) >= 50.0) BullishEmerald else BearishCrimson
+                            )
+                            MetricMini(
+                                "% > EMA200",
+                                detail.pctAboveEma200?.let { String.format(Locale.US, "%.0f%%", it) } ?: "—",
+                                if ((detail.pctAboveEma200 ?: 0.0) >= 50.0) BullishEmerald else BearishCrimson
+                            )
+                            MetricMini(
+                                "Updated",
+                                if (detail.lastUpdatedEpochMs > 0L) formatIstTimestamp(detail.lastUpdatedEpochMs).substringAfterLast(", ") else "—",
+                                NeutralSlate
+                            )
+                        }
                     }
                 }
 

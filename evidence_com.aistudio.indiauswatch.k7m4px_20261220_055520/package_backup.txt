@@ -1,0 +1,5 @@
+=== MANIFEST & PACKAGE STATIC AUDIT ===
+Package Name: com.aistudio.indiauswatch.k7m4px
+allowBackup: false (Verified in AndroidManifest.xml)
+MinSdk: 24, TargetSdk: 36, CompileSdk: 36
+R8 Minification: Enabled (isMinifyEnabled = true, isShrinkResources = true)

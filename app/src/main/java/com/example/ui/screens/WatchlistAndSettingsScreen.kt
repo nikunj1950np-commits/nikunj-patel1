@@ -29,6 +29,11 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import com.example.data.remote.upstox.UpstoxConnectionState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -47,6 +52,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -66,6 +72,8 @@ import com.example.R
 import com.example.data.firebase.SavedAiReportDoc
 import com.example.data.firebase.WatchlistStockDoc
 import com.example.data.firebase.toSafeSentiment
+import com.example.data.remote.iifl.IiflBackendSettings
+import com.example.data.remote.iifl.IiflConnectionState
 import androidx.compose.foundation.lazy.LazyRow
 import com.example.domain.engine.AdvancedTradingEngine
 import com.example.domain.engine.NseUniverseRegistry
@@ -76,6 +84,7 @@ import com.example.domain.model.WatchlistCategory
 import com.example.ui.auth.onGoogleSignInClicked
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SentimentPill
+import com.example.ui.components.formatEpochTimestamp
 import com.example.ui.components.formatInrPrice
 import com.example.ui.components.formatSignedPct
 import com.example.ui.theme.BearishCrimson
@@ -114,7 +123,16 @@ fun WatchlistAndSettingsScreen(
     onOpenSmartAlerts: () -> Unit = {},
     categorizedWatchlist: List<CategorizedWatchlistItem> = emptyList(),
     onAddCategorizedWatchlist: (String, String, WatchlistCategory, String, String, String) -> Unit = { _, _, _, _, _, _ -> },
-    onRemoveCategorizedWatchlist: (Long) -> Unit = {}
+    onRemoveCategorizedWatchlist: (Long) -> Unit = {},
+    iiflSettings: IiflBackendSettings = IiflBackendSettings(),
+    onSaveIiflBackendConfig: (String, Boolean) -> Unit = { _, _ -> },
+    onTestIiflBackendConnection: (String?) -> Unit = {},
+    onSyncIiflContractMaster: () -> Unit = {},
+    onSaveUpstoxToken: (String) -> Unit = {},
+    onClearUpstoxToken: () -> Unit = {},
+    onReconnectUpstox: () -> Unit = {},
+    onOpenLiveDiagnostics: () -> Unit = {},
+    onSyncUpstoxInstrumentMaster: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -145,7 +163,8 @@ fun WatchlistAndSettingsScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianCanvas),
+            .background(ObsidianCanvas)
+            .testTag("settings_list"),
         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -759,24 +778,443 @@ fun WatchlistAndSettingsScreen(
 
         // Data Provider & API Transparency Diagnostics
         item {
+            var iiflUrlInput by remember(iiflSettings.backendBaseUrl) {
+                mutableStateOf(iiflSettings.backendBaseUrl)
+            }
+            var iiflFeedEnabled by remember(iiflSettings.useIiflFeedWhenConfigured) {
+                mutableStateOf(iiflSettings.useIiflFeedWhenConfigured)
+            }
+            val tele = state.iiflTelemetry
+            val iiflAccent = when (tele.connectionState) {
+                IiflConnectionState.CONNECTED -> BullishEmerald
+                IiflConnectionState.CHECKING, IiflConnectionState.DEGRADED -> SaffronAmber
+                IiflConnectionState.AUTH_EXPIRED, IiflConnectionState.ERROR -> BearishCrimson
+                IiflConnectionState.UNCONFIGURED -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+
             Card(
                 colors = CardDefaults.cardColors(containerColor = CarbonSurface),
                 border = BorderStroke(1.dp, HairlineBorder),
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("API & Data Provider Status", style = MaterialTheme.typography.titleSmall, color = TelemetryCyan)
-                    Text("• NSE/BSE Indices & Equities: Yahoo Finance Public v8 API (Free / Zero-Budget, Delayed or EOD Historical)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
+                    Text("• NSE/BSE Indices & Equities: Upstox V3 Live WebSocket Feed & Historical API", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text("• NSE Options Chain & FII/DII Cash: NSE India Public Endpoints (Subject to NSE anti-bot session rules; labels UNAVAILABLE if blocked)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text("• India & US Govt News: Official PIB, RBI, SEBI, Federal Reserve & White House RSS (Free / Live)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text("• Gemini AI Impact & Daily Report: Firebase AI Logic (Zero API Key)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     Text("• Cloud Watchlist & Reports: Cloud Firestore Enterprise (Google Sign-In)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
-                    Text(
-                        text = "• Optional Broker Real-Time Tick Adapter (NSE All Listed & Tick-by-Tick Options): ${if (state.brokerAdapterConfigured) "BROKER_API_KEY Detected" else "Not configured — add BROKER_API_KEY in AI Studio Secrets for real-time tick-by-tick feeds"}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = SaffronAmber
-                    )
+
+                    if (com.example.domain.config.FeatureFlags.iiflBackendEnabled) {
+                    Spacer(Modifier.height(4.dp))
+                    Surface(
+                        color = SlateCard,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, iiflAccent.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("iifl_backend_config_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "IIFL Read-Only Backend (Personal)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TelemetryCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = tele.connectionState.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = iiflAccent,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.testTag("iifl_connection_status_label")
+                                )
+                            }
+                            Text(
+                                text = "Read-only market data proxy only (Market Quotes, Historical, Depth, OI, Contracts). Zero IIFL secrets, access tokens, checksums, or order placement live in this APK.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "Last IIFL Update: ${formatEpochTimestamp(tele.lastUpdatedEpochMs)} • Contracts Cached: ${tele.loadedContractCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.testTag("iifl_last_update_label")
+                            )
+                            if (!tele.lastErrorMessage.isNullOrBlank()) {
+                                Surface(
+                                    color = BearishCrimsonBg,
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, BearishCrimson.copy(alpha = 0.5f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "API Error: ${tele.lastErrorMessage}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = BearishCrimson,
+                                        modifier = Modifier
+                                            .padding(8.dp)
+                                            .testTag("iifl_error_message_label")
+                                    )
+                                }
+                            }
+                            OutlinedTextField(
+                                value = iiflUrlInput,
+                                onValueChange = { iiflUrlInput = it },
+                                label = { Text("Private Backend HTTPS Base URL") },
+                                placeholder = { Text("https://iifl-proxy.yourdomain.com") },
+                                singleLine = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("iifl_backend_url_input")
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Prefer IIFL Read-Only Feed",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Switch(
+                                    checked = iiflFeedEnabled,
+                                    onCheckedChange = { enabled ->
+                                        iiflFeedEnabled = enabled
+                                        onSaveIiflBackendConfig(iiflUrlInput, enabled)
+                                    },
+                                    modifier = Modifier.testTag("iifl_feed_enable_switch")
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = { onSaveIiflBackendConfig(iiflUrlInput, iiflFeedEnabled) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = TelemetryCyan,
+                                        contentColor = ObsidianCanvas
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("iifl_save_url_btn")
+                                ) {
+                                    Text("Save URL", fontWeight = FontWeight.Bold)
+                                }
+                                OutlinedButton(
+                                    onClick = { onTestIiflBackendConnection(iiflUrlInput) },
+                                    border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.6f)),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("iifl_test_connection_btn")
+                                ) {
+                                    Text("Test Health", color = TelemetryCyan)
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = onSyncIiflContractMaster,
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("iifl_sync_contracts_btn")
+                            ) {
+                                Text("Sync NSEEQ Contract Master (Read-Only)", color = MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        color = SlateCard,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, if (state.upstoxTokenConfigured) BullishEmerald.copy(alpha = 0.45f) else HairlineBorder),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("upstox_v3_config_card")
+                    ) {
+                        var upstoxTokenInput by remember { mutableStateOf("") }
+                        var showTokenText by remember { mutableStateOf(false) }
+
+                        DisposableEffect(Unit) {
+                            onDispose {
+                                upstoxTokenInput = ""
+                                showTokenText = false
+                            }
+                        }
+
+                        val upstoxAccent = when {
+                            state.upstoxTokenClearFailed -> BearishCrimson
+                            !state.upstoxTokenConfigured -> MaterialTheme.colorScheme.onSurfaceVariant
+                            state.upstoxConnectionState == UpstoxConnectionState.LIVE -> BullishEmerald
+                            state.upstoxConnectionState == UpstoxConnectionState.CONNECTED -> TelemetryCyan
+                            state.upstoxConnectionState == UpstoxConnectionState.STALE ||
+                                state.upstoxConnectionState == UpstoxConnectionState.CONNECTING ||
+                                state.upstoxConnectionState == UpstoxConnectionState.AUTHENTICATING -> SaffronAmber
+                            state.upstoxConnectionState == UpstoxConnectionState.UNAUTHORIZED ||
+                                state.upstoxConnectionState == UpstoxConnectionState.ERROR -> BearishCrimson
+                            state.upstoxConnectionState == UpstoxConnectionState.MARKET_CLOSED -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> SaffronAmber
+                        }
+
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Upstox V3 Market Feed",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = TelemetryCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = when {
+                                        state.upstoxTokenClearFailed -> "CLEAR FAILED — RETRY"
+                                        state.upstoxTokenConfigured -> state.upstoxConnectionState.name
+                                        else -> "NOT CONFIGURED"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = upstoxAccent,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.testTag("upstox_status_badge")
+                                )
+                            }
+                            Text(
+                                text = "Data Source: UPSTOX V3 • Hardware-backed Android KeyStore AES-256-GCM storage. Zero tokens compiled into APK or logs. Read-only V3 WebSocket ticks (NIFTY 50 & SENSEX).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val ageLabel = state.upstoxTickAgeSeconds?.let { "${it}s" } ?: "—"
+                            val storageLabel = when {
+                                state.upstoxTokenClearFailed -> "Clear Failed — Retry"
+                                state.upstoxTokenConfigured -> "Encrypted KeyStore"
+                                else -> "No Token"
+                            }
+                            Text(
+                                text = "Storage: $storageLabel • Last Tick: ${formatEpochTimestamp(state.upstoxLastTickMs)} • Tick Age: $ageLabel • Decoded Ticks: ${state.upstoxDecodedTickCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.upstoxTokenClearFailed) BearishCrimson else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.testTag("upstox_last_tick_label")
+                            )
+                            Text(
+                                text = "NIFTY 3m: ${state.upstoxNifty3mStatus.labelEn} (${state.upstoxNifty3mClosedCount} closed) • 15m: ${state.upstoxNifty15mStatus.labelEn} (${state.upstoxNifty15mClosedCount} closed)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TelemetryCyan,
+                                modifier = Modifier.testTag("upstox_settings_candle_status")
+                            )
+                            Text(
+                                text = "SENSEX 3m: ${state.upstoxSensex3mStatus.labelEn} (${state.upstoxSensex3mClosedCount} closed) • 15m: ${state.upstoxSensex15mStatus.labelEn} (${state.upstoxSensex15mClosedCount} closed)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TelemetryCyan,
+                                modifier = Modifier.testTag("upstox_settings_sensex_candle_status")
+                            )
+
+                            OutlinedTextField(
+                                value = upstoxTokenInput,
+                                onValueChange = { upstoxTokenInput = it },
+                                label = { Text("Upstox Analytics Token") },
+                                placeholder = {
+                                    Text(
+                                        if (state.upstoxTokenConfigured) "•••••••••••••••• (Enter new token to replace)"
+                                        else "Paste Analytics Token here"
+                                    )
+                                },
+                                singleLine = true,
+                                visualTransformation = if (showTokenText) VisualTransformation.None else PasswordVisualTransformation(),
+                                trailingIcon = {
+                                    IconButton(
+                                        onClick = { showTokenText = !showTokenText },
+                                        modifier = Modifier.testTag("upstox_toggle_visibility_btn")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (showTokenText) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (showTokenText) "Hide Token" else "Show Token",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("upstox_token_input")
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Button(
+                                    onClick = {
+                                        if (upstoxTokenInput.isNotBlank()) {
+                                            onSaveUpstoxToken(upstoxTokenInput)
+                                            upstoxTokenInput = ""
+                                            showTokenText = false
+                                        }
+                                    },
+                                    enabled = upstoxTokenInput.isNotBlank(),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = TelemetryCyan,
+                                        contentColor = ObsidianCanvas
+                                    ),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("upstox_save_token_btn")
+                                ) {
+                                    Text(
+                                        text = if (state.upstoxTokenConfigured) "Replace Token" else "Save Token",
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        onClearUpstoxToken()
+                                        upstoxTokenInput = ""
+                                        showTokenText = false
+                                    },
+                                    enabled = state.upstoxTokenConfigured || state.upstoxTokenClearFailed,
+                                    border = BorderStroke(1.dp, BearishCrimson.copy(alpha = 0.6f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = BearishCrimson),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("upstox_clear_token_btn")
+                                ) {
+                                    Text(if (state.upstoxTokenClearFailed) "Retry Clear" else "Clear Token")
+                                }
+                            }
+
+                            if (!state.upstoxTokenClearFailed &&
+                                state.upstoxTokenConfigured &&
+                                state.upstoxConnectionState != UpstoxConnectionState.CONNECTED &&
+                                state.upstoxConnectionState != UpstoxConnectionState.LIVE
+                            ) {
+                                OutlinedButton(
+                                    onClick = onReconnectUpstox,
+                                    border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.6f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = TelemetryCyan),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("upstox_reconnect_btn")
+                                ) {
+                                    Text("Reconnect Upstox Live Feed")
+                                }
+                            }
+
+                            Spacer(Modifier.height(4.dp))
+                            Button(
+                                onClick = onOpenLiveDiagnostics,
+                                colors = ButtonDefaults.buttonColors(containerColor = TelemetryCyanBg, contentColor = TelemetryCyan),
+                                border = BorderStroke(1.dp, TelemetryCyan),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("open_live_diagnostics_btn")
+                            ) {
+                                Text("Open Live Market Diagnostics Dashboard", fontWeight = FontWeight.Bold)
+                            }
+
+                            Spacer(Modifier.height(6.dp))
+                            val reg = state.upstoxRegistrySync
+                            Surface(
+                                color = ObsidianCanvas,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, HairlineBorder),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("upstox_instrument_registry_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Upstox NSE/BSE Instrument Master",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = TelemetryCyan,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            text = if (reg.totalCount > 0) "${reg.totalCount} Instruments" else "Not Synced",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                                            color = if (reg.totalCount > 0) BullishEmerald else SaffronAmber,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.testTag("upstox_registry_total_badge")
+                                        )
+                                    }
+                                    Text(
+                                        text = "NSE EQ: ${reg.nseEqCount} • NSE IDX: ${reg.nseIndexCount} • BSE IDX: ${reg.bseIndexCount} • BSE EQ: ${reg.bseEqCount}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Last Master Sync: ${formatEpochTimestamp(reg.lastSyncedEpochMs)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    if (!reg.lastError.isNullOrBlank()) {
+                                        Text(
+                                            text = "Master Sync Error: ${reg.lastError}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = BearishCrimson
+                                        )
+                                    }
+                                    OutlinedButton(
+                                        onClick = onSyncUpstoxInstrumentMaster,
+                                        enabled = !reg.isSyncing,
+                                        border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.6f)),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("sync_upstox_instrument_master_btn")
+                                    ) {
+                                        if (reg.isSyncing) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = TelemetryCyan
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text("Syncing Upstox Master...", color = TelemetryCyan)
+                                        } else {
+                                            Text("Sync Upstox NSE/BSE Instrument Master", color = TelemetryCyan)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

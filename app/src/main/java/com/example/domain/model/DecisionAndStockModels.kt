@@ -124,9 +124,29 @@ enum class IndexListCategory(
     NIFTY_50("NIFTY_50", "NIFTY 50", "निफ्टी 50", "^NSEI", 50),
     SENSEX_30("SENSEX_30", "SENSEX 30", "सेंसेक्स 30", "^BSESN", 30),
     BANK_NIFTY("BANK_NIFTY", "NIFTY BANK", "निफ्टी बैंक", "^NSEBANK", 12),
+    FINNIFTY("FINNIFTY", "FINNIFTY", "फिननिफ्टी", "^CNXFIN", 20),
     NIFTY_NEXT_50("NIFTY_NEXT_50", "NIFTY NEXT 50", "निफ्टी नेक्स्ट 50", "^NSMIDCP", 50),
+    NIFTY_100("NIFTY_100", "NIFTY 100", "निफ्टी 100", "^CNX100", 100),
+    NIFTY_200("NIFTY_200", "NIFTY 200", "निफ्टी 200", "^CNX200", 200),
+    NIFTY_500("NIFTY_500", "NIFTY 500", "निफ्टी 500", "^CRSLDX", 500),
     NIFTY_MIDCAP_100("NIFTY_MIDCAP_100", "NIFTY MIDCAP 100", "निफ्टी मिडकैप 100", "^CNXMID", 100),
+    NIFTY_SMALLCAP_100("NIFTY_SMALLCAP_100", "NIFTY SMALLCAP 100", "निफ्टी स्मॉलकैप 100", "^CNXSMALLCAP", 100),
+    NSE_ALL_ELIGIBLE("NSE_ALL_ELIGIBLE", "NSE ALL ELIGIBLE", "एनएसई सभी शेयर", "^CRSLDX", 2000),
     NIFTY_IT("NIFTY_IT", "NIFTY IT", "निफ्टी आईटी", "^CNXIT", 10)
+}
+
+fun MarketUniverse.toIndexListCategory(): IndexListCategory = when (this) {
+    MarketUniverse.NIFTY_50 -> IndexListCategory.NIFTY_50
+    MarketUniverse.SENSEX_30 -> IndexListCategory.SENSEX_30
+    MarketUniverse.BANK_NIFTY -> IndexListCategory.BANK_NIFTY
+    MarketUniverse.FINNIFTY -> IndexListCategory.FINNIFTY
+    MarketUniverse.NIFTY_NEXT_50 -> IndexListCategory.NIFTY_NEXT_50
+    MarketUniverse.NIFTY_100 -> IndexListCategory.NIFTY_100
+    MarketUniverse.NIFTY_200 -> IndexListCategory.NIFTY_200
+    MarketUniverse.NIFTY_500 -> IndexListCategory.NIFTY_500
+    MarketUniverse.NIFTY_MIDCAP_100 -> IndexListCategory.NIFTY_MIDCAP_100
+    MarketUniverse.NIFTY_SMALLCAP_100 -> IndexListCategory.NIFTY_SMALLCAP_100
+    MarketUniverse.NSE_ALL_ELIGIBLE -> IndexListCategory.NSE_ALL_ELIGIBLE
 }
 
 enum class StockSortOption(val labelEn: String, val labelHi: String) {
@@ -139,8 +159,8 @@ enum class StockSortOption(val labelEn: String, val labelHi: String) {
 enum class ChartTimeframe(
     val id: String,
     val label: String,
-    val yahooRange: String,
-    val yahooInterval: String,
+    val lookbackRange: String,
+    val candleInterval: String,
     val holdingPeriodEn: String,
     val resampleGroupSize: Int = 1
 ) {
@@ -162,6 +182,21 @@ enum class StockRecommendation(val labelEn: String, val labelHi: String) {
     SELL_BEARISH("SELL – BEARISH CONFIRMATION", "SELL – मंदी की पुष्टि"),
     WAIT("WAIT – NO CLEAR CONFIRMATION", "WAIT – स्पष्ट पुष्टि नहीं")
 }
+
+data class ChartDiagnosticsTelemetry(
+    val instrumentKey: String? = null,
+    val historicalApiStatus: String = "NOT_FETCHED",
+    val historicalCandleCount: Int = 0,
+    val lastHistoricalCandleTimestampMs: Long? = null,
+    val wsSubscriptionStatus: String = "UNSUBSCRIBED",
+    val lastWsTickTimestampMs: Long? = null,
+    val lastRestSnapshotTimestampMs: Long? = null,
+    val candleAggregationStatus: String = "UNAVAILABLE",
+    val missingCandleCount: Int = 0,
+    val indicatorReadiness: String = "INSUFFICIENT",
+    val signalSuppressionReason: String? = null,
+    val dataSourceStatus: DataStatus = DataStatus.UNAVAILABLE
+)
 
 data class StockDeepAnalysis(
     val symbol: String,
@@ -235,7 +270,14 @@ data class StockDeepAnalysis(
     val sectorPerfPct: Double? = null,
     val relativeStrengthVsSector: Double? = null,
     val relativeStrengthVsBenchmark: Double? = null,
-    val globalImpactSummary: String = ""
+    val globalImpactSummary: String = "",
+    val instrumentKey: String? = null,
+    val lastWsTickTimestampMs: Long? = null,
+    val lastRestSnapshotTimestampMs: Long? = null,
+    val lastHistoricalCandleTimestampMs: Long? = null,
+    val tradeQualityScore: com.example.domain.engine.TradeQualityScoreBreakdown? = null,
+    val suppressionReason: String? = null,
+    val chartDiagnostics: ChartDiagnosticsTelemetry? = null
 )
 
 enum class FiiDiiPeriod(val labelEn: String, val labelHi: String, val days: Int) {

@@ -75,7 +75,13 @@ jobs:
           fi
 
       - name: Prepare debug keystore
+        env:
+          DEBUG_KEYSTORE_BASE64_SECRET: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
+          if [ ! -f debug.keystore ] && [ -n "$DEBUG_KEYSTORE_BASE64_SECRET" ]; then
+            printf '%s' "$DEBUG_KEYSTORE_BASE64_SECRET" | tr -d '\r\n ' | base64 -d > debug.keystore || rm -f debug.keystore
+            echo "Using debug keystore from GitHub Secret DEBUG_KEYSTORE_BASE64."
+          fi
           if [ ! -f debug.keystore ] && [ -s debug.keystore.base64 ]; then
             tr -d '\r\n ' < debug.keystore.base64 | base64 -d > debug.keystore || rm -f debug.keystore
           fi
@@ -98,6 +104,20 @@ jobs:
           if [ -n "$SDK_ROOT" ] && [ -x "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" ]; then
             yes | "$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
           fi
+
+      - name: Run unit tests (CI gate)
+        run: gradle :app:testDebugUnitTest --no-build-cache --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx4g -Djava.awt.headless=true -Dfile.encoding=UTF-8"
+
+      - name: Print failing unit test details (diagnostic)
+        if: failure()
+        run: |
+          for f in $(grep -rl "<failure" app/build/test-results 2>/dev/null); do
+            echo "== $f"
+            grep -A 40 "<failure" "$f" | head -80
+          done
+
+      - name: Run Android lint (CI gate)
+        run: gradle :app:lintDebug --no-build-cache --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx4g -Djava.awt.headless=true -Dfile.encoding=UTF-8"
 
       - name: Build Debug APK
         run: gradle :app:assembleDebug --no-build-cache --no-configuration-cache -Dorg.gradle.jvmargs="-Xmx4g -Djava.awt.headless=true -Dfile.encoding=UTF-8"

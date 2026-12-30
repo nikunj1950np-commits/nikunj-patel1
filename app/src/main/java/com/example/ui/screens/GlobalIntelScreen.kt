@@ -72,12 +72,16 @@ import com.example.domain.model.NewsImpactAnalysis
 import com.example.domain.model.NseSector
 import com.example.domain.model.OfficialNewsItem
 import com.example.domain.model.TrackingDimension
+import com.example.domain.engine.MarketBiasAssessment
+import com.example.domain.engine.MarketBiasDirection
 import com.example.ui.components.DataStatusBadge
 import com.example.ui.components.SectionHeader
 import com.example.ui.components.SentimentPill
 import com.example.ui.components.formatSignedNum
 import com.example.ui.theme.BearishCrimson
+import com.example.ui.theme.BearishCrimsonBg
 import com.example.ui.theme.BullishEmerald
+import com.example.ui.theme.BullishEmeraldBg
 import com.example.ui.theme.CarbonSurface
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.ObsidianCanvas
@@ -173,6 +177,7 @@ fun GlobalIntelScreen(
                 selectedType = state.selectedReportType,
                 reportHistory = dailyReportHistory,
                 isHindi = isHindi,
+                showAiPlaceholderNotice = state.aiPlaceholderNotice,
                 onSelectType = onSelectReportType,
                 onGenerate = { onGenerateDailyReport(state.selectedReportType) },
                 onSave = onSaveDailyReport,
@@ -187,6 +192,14 @@ fun GlobalIntelScreen(
                 isHindi = isHindi,
                 onVerifyNse = { onOpenUrl("https://www.nseindia.com/reports/fii-dii") },
                 onOpenDashboard = onOpenFiiDiiDashboard
+            )
+        }
+
+        // Phase 3C Market Bias Assessment Card
+        item {
+            MarketBiasAssessmentCard(
+                assessment = state.marketBiasAssessment,
+                isHindi = isHindi
             )
         }
 
@@ -337,7 +350,7 @@ fun GlobalIntelScreen(
             item {
                 SectionHeader(
                     title = if (isHindi) "ऐतिहासिक न्यूज़ और मार्केट प्रभाव रिकॉर्ड" else "Historical News & Market Impact Archive",
-                    subtitle = "Saved Gemini impact evaluations stored locally in Room DB"
+                    subtitle = "Saved market impact evaluations stored locally in Room DB"
                 )
             }
             if (historicalNewsImpact.isEmpty()) {
@@ -426,7 +439,11 @@ fun GlobalIntelScreen(
                         Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = TelemetryCyan)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = if (isHindi) "Gemini AI बाजार प्रभाव विश्लेषण" else "Gemini AI News Impact Analysis",
+                            text = if (state.aiPlaceholderNotice) {
+                                if (isHindi) "समाचार प्रभाव सारांश (Firebase अनकॉन्फ़िगर्ड)" else "News Impact Preview (Firebase Unconfigured)"
+                            } else {
+                                if (isHindi) "Gemini AI बाजार प्रभाव विश्लेषण" else "Gemini AI News Impact Analysis"
+                            },
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -448,7 +465,11 @@ fun GlobalIntelScreen(
                                 CircularProgressIndicator(color = TelemetryCyan)
                                 Spacer(Modifier.height(10.dp))
                                 Text(
-                                    text = if (isHindi) "भारतीय सेक्टर और शेयर प्रभाव का विश्लेषण हो रहा है..." else "Evaluating Indian sector, NSE stock & macro impact via Gemini 3.8 Flash...",
+                                    text = if (state.aiPlaceholderNotice) {
+                                        if (isHindi) "स्थानीय प्रभाव पूर्वावलोकन तैयार हो रहा है (लाइव Gemini के लिए Firebase आवश्यक)..." else "Generating local impact preview (Firebase required for Gemini AI)..."
+                                    } else {
+                                        if (isHindi) "भारतीय सेक्टर और शेयर प्रभाव का विश्लेषण हो रहा है..." else "Evaluating Indian sector, NSE stock & macro impact via Gemini 3.8 Flash..."
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -473,6 +494,25 @@ fun GlobalIntelScreen(
 
                     is AsyncPanelState.Success -> {
                         val analysis = s.data
+                        if (state.aiPlaceholderNotice) {
+                            Surface(
+                                color = SaffronAmberBg,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.55f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = if (isHindi) {
+                                        "AI सुविधाओं के लिए Firebase आवश्यक है — सैंपल प्लेसहोल्डर विश्लेषण दिखाया जा रहा है।"
+                                    } else {
+                                        "AI features require Firebase — showing sample placeholder response."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SaffronAmber,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -578,6 +618,7 @@ private fun DailyAiReportCard(
     selectedType: DailyReportType,
     reportHistory: List<DailyMarketReport>,
     isHindi: Boolean,
+    showAiPlaceholderNotice: Boolean,
     onSelectType: (DailyReportType) -> Unit,
     onGenerate: () -> Unit,
     onSave: (DailyMarketReport) -> Unit,
@@ -648,6 +689,26 @@ private fun DailyAiReportCard(
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            if (showAiPlaceholderNotice) {
+                Surface(
+                    color = SaffronAmberBg,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (isHindi) {
+                            "AI सुविधाओं के लिए Firebase आवश्यक है — रिपोर्ट सैंपल प्लेसहोल्डर डेटा दिखाती है।"
+                        } else {
+                            "AI features require Firebase — reports currently return sample placeholder responses."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SaffronAmber,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
 
             when (reportState) {
                 is AsyncPanelState.Idle -> {
@@ -1016,6 +1077,153 @@ private fun FullOfficialNewsCard(
                     Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(14.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(if (isHindi) "AI प्रभाव विश्लेषण" else "AI Impact Analysis", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MarketBiasAssessmentCard(
+    assessment: MarketBiasAssessment?,
+    isHindi: Boolean
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        border = BorderStroke(1.2.dp, SaffronAmber.copy(alpha = 0.65f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("phase3c_market_bias_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Header
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isHindi) "फेज 3C मार्केट बायस व मैक्रो मूल्यांकन" else "Phase 3C Market Bias & Macro Assessment",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = SaffronAmber
+                    )
+                    Text(
+                        text = if (isHindi) "FII/DII + ग्लोबल मैक्रो + विक्स + ब्रेड्थ मल्टी-फैक्टर एनालिसिस" else "FII/DII + Global Macro + VIX + Breadth Multi-Factor Confluence",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (assessment != null) {
+                    val (biasBg, biasColor) = when (assessment.overallBias) {
+                        MarketBiasDirection.BULLISH -> BullishEmeraldBg to BullishEmerald
+                        MarketBiasDirection.BEARISH -> BearishCrimsonBg to BearishCrimson
+                        MarketBiasDirection.NEUTRAL -> SlateCard to TelemetryCyan
+                        MarketBiasDirection.WAIT -> SaffronAmberBg to SaffronAmber
+                    }
+                    Surface(
+                        color = biasBg,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, biasColor.copy(alpha = 0.7f))
+                    ) {
+                        Text(
+                            text = assessment.overallBias.name,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = biasColor,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+
+            if (assessment == null) {
+                Text(
+                    text = "Aggregating global macro feeds, FII/DII data, and sector breadth...",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                // Bias row: Intraday & Swing biases + Confidence Score
+                Surface(
+                    color = SlateCard,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("INTRADAY BIAS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = assessment.intradayBias.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (assessment.intradayBias == MarketBiasDirection.BULLISH) BullishEmerald else if (assessment.intradayBias == MarketBiasDirection.BEARISH) BearishCrimson else SaffronAmber
+                            )
+                        }
+                        Column {
+                            Text("SWING BIAS", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                text = assessment.swingBias.name,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (assessment.swingBias == MarketBiasDirection.BULLISH) BullishEmerald else if (assessment.swingBias == MarketBiasDirection.BEARISH) BearishCrimson else SaffronAmber
+                            )
+                        }
+                        Column {
+                            Text("CONFIDENCE", style = MaterialTheme.typography.labelSmall, color = TelemetryCyan)
+                            Text(
+                                text = "${assessment.confidenceScore}/100",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = TelemetryCyan
+                            )
+                        }
+                    }
+                }
+
+                // Explanation
+                Text(
+                    text = assessment.explanation,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+
+                // Evidence Lists
+                if (assessment.bullishEvidence.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Bullish Factors:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = BullishEmerald)
+                        assessment.bullishEvidence.take(3).forEach { ev ->
+                            Text("• $ev", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+
+                if (assessment.bearishEvidence.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("Bearish Factors:", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = BearishCrimson)
+                        assessment.bearishEvidence.take(3).forEach { ev ->
+                            Text("• $ev", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+
+                if (assessment.macroRiskNotes.isNotEmpty()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        assessment.macroRiskNotes.forEach { r ->
+                            Text("ℹ️ $r", style = MaterialTheme.typography.labelSmall, color = SaffronAmber)
+                        }
+                    }
                 }
             }
         }

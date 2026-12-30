@@ -30,13 +30,52 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
+interface MarketAiRepository {
+    val isPlaceholderMode: Boolean
+
+    suspend fun analyzeNewsImpact(
+        news: OfficialNewsItem,
+        macroQuotes: List<MacroQuote>,
+        niftyQuote: IndexQuote?,
+        language: AppLanguage
+    ): Result<NewsImpactAnalysis>
+
+    suspend fun generateDailyMarketReport(
+        indices: List<IndexQuote>,
+        macroQuotes: List<MacroQuote>,
+        niftyBreadth: MarketBreadthSummary?,
+        divergence: MarketStrengthAssessment,
+        topSectors: List<SectorMetrics>,
+        weakSectors: List<SectorMetrics>,
+        topNews: List<OfficialNewsItem>,
+        language: AppLanguage,
+        reportType: DailyReportType = DailyReportType.INTRADAY,
+        decisionSnapshot: MarketDecisionSnapshot? = null,
+        fiiDiiFlow: FiiDiiFlowData? = null,
+        niftyDerivatives: DerivativesChainSnapshot? = null,
+        bankNiftyDerivatives: DerivativesChainSnapshot? = null
+    ): Result<DailyMarketReport>
+
+    suspend fun interpretFiiDii(
+        flow: FiiDiiFlowData?,
+        weeklyFiiNet: Double?,
+        weeklyDiiNet: Double?,
+        niftyQuote: IndexQuote?,
+        language: AppLanguage
+    ): FiiDiiAiInterpretation
+
+    suspend fun explainStockSetup(analysis: StockDeepAnalysis, language: AppLanguage): String
+}
+
 /**
  * Gemini 3.8 Flash service via Firebase AI Logic (zero API key required; secured via App Check).
  * Uses strict responseSchema JSON output AND resilient transparent deterministic fallback
- * whenever Firebase AI Logic is unavailable (e.g. offline or sideloaded APK without Firebase credentials),
- * guaranteeing Daily Market Reports & FII/DII analysis never fail with a dead-end error.
+ * whenever Firebase AI Logic is unavailable, guaranteeing Daily Market Reports & FII/DII analysis
+ * never fail with a dead-end error.
  */
-class GeminiMarketAiService {
+class GeminiMarketAiService : MarketAiRepository {
+
+    override val isPlaceholderMode: Boolean = false
 
     private val newsImpactSchema = Schema.obj(
         properties = mapOf(
@@ -140,7 +179,7 @@ class GeminiMarketAiService {
         )
     }
 
-    suspend fun analyzeNewsImpact(
+    override suspend fun analyzeNewsImpact(
         news: OfficialNewsItem,
         macroQuotes: List<MacroQuote>,
         niftyQuote: IndexQuote?,
@@ -243,7 +282,7 @@ class GeminiMarketAiService {
      * Primary: Gemini 3.8 Flash via Firebase AI Logic.
      * Resilient fallback: Transparent Quantitative Briefing built strictly from real fetched telemetry.
      */
-    suspend fun generateDailyMarketReport(
+    override suspend fun generateDailyMarketReport(
         indices: List<IndexQuote>,
         macroQuotes: List<MacroQuote>,
         niftyBreadth: MarketBreadthSummary?,
@@ -252,18 +291,18 @@ class GeminiMarketAiService {
         weakSectors: List<SectorMetrics>,
         topNews: List<OfficialNewsItem>,
         language: AppLanguage,
-        reportType: DailyReportType = DailyReportType.INTRADAY,
-        decisionSnapshot: MarketDecisionSnapshot? = null,
-        fiiDiiFlow: FiiDiiFlowData? = null,
-        niftyDerivatives: DerivativesChainSnapshot? = null,
-        bankNiftyDerivatives: DerivativesChainSnapshot? = null
+        reportType: DailyReportType,
+        decisionSnapshot: MarketDecisionSnapshot?,
+        fiiDiiFlow: FiiDiiFlowData?,
+        niftyDerivatives: DerivativesChainSnapshot?,
+        bankNiftyDerivatives: DerivativesChainSnapshot?
     ): Result<DailyMarketReport> {
         val nowMs = System.currentTimeMillis()
         val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
         val istStamp = formatIstTimestamp(nowMs)
 
         val dataSources = buildList {
-            add("Yahoo Finance Public (NSE/BSE/US/Asia/FX/Commodities)")
+            add("Upstox V3 Market Terminal")
             add("Official RSS (PIB, RBI, SEBI, Federal Reserve, White House)")
             if (fiiDiiFlow?.fiiNetCrore != null) add(fiiDiiFlow.source)
             if (niftyDerivatives?.pcr != null) add(niftyDerivatives.source)
@@ -433,7 +472,7 @@ class GeminiMarketAiService {
     /**
      * Module 5: AI Institutional Flow Interpretation (FII/DII).
      */
-    suspend fun interpretFiiDii(
+    override suspend fun interpretFiiDii(
         flow: FiiDiiFlowData?,
         weeklyFiiNet: Double?,
         weeklyDiiNet: Double?,
@@ -486,7 +525,7 @@ class GeminiMarketAiService {
     /**
      * Module 4: Optional concise AI commentary on a stock's computed technical setup.
      */
-    suspend fun explainStockSetup(analysis: StockDeepAnalysis, language: AppLanguage): String {
+    override suspend fun explainStockSetup(analysis: StockDeepAnalysis, language: AppLanguage): String {
         val fallback = analysis.setupExplanation
         return try {
             val langNote = if (language == AppLanguage.HI) "Write 3 concise sentences in Hindi." else "Write 3 concise institutional sentences in English."
@@ -738,6 +777,106 @@ class GeminiMarketAiService {
     private fun fmt2(v: Double) = String.format(Locale.US, "%,.2f", v)
     private fun fmtSigned(v: Double?) = if (v == null) "N/A" else String.format(Locale.US, "%+.2f", v)
 
+    internal fun buildPlaceholderNewsAnalysis(
+        news: OfficialNewsItem,
+        language: AppLanguage
+    ): NewsImpactAnalysis {
+        val base = buildDeterministicNewsFallback(news, language, "AI features require Firebase")
+        val prefix = if (language == AppLanguage.HI) {
+            "[सैंपल प्लेसहोल्डर — AI सुविधाओं के लिए Firebase आवश्यक है] "
+        } else {
+            "[Sample Placeholder — AI features require Firebase] "
+        }
+        return base.copy(
+            impactSummary = "$prefix${base.impactSummary}",
+            disclaimer = if (language == AppLanguage.HI) {
+                "AI सुविधाओं के लिए Firebase आवश्यक है। वर्तमान में सैंपल प्लेसहोल्डर विश्लेषण दिखाया जा रहा है।"
+            } else {
+                "AI features require Firebase. Showing sample placeholder response based on sector rules."
+            }
+        )
+    }
+
+    internal fun buildPlaceholderDailyReport(
+        indices: List<IndexQuote>,
+        macroQuotes: List<MacroQuote>,
+        niftyBreadth: MarketBreadthSummary?,
+        divergence: MarketStrengthAssessment,
+        topSectors: List<SectorMetrics>,
+        weakSectors: List<SectorMetrics>,
+        topNews: List<OfficialNewsItem>,
+        language: AppLanguage,
+        reportType: DailyReportType,
+        decisionSnapshot: MarketDecisionSnapshot?,
+        fiiDiiFlow: FiiDiiFlowData?
+    ): DailyMarketReport {
+        val nowMs = System.currentTimeMillis()
+        val today = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
+        val istStamp = formatIstTimestamp(nowMs)
+        val dataSources = buildList {
+            add("Upstox V3 Live Feed & Official NSE/Macro Sources")
+            add("Official RSS (PIB, RBI, SEBI, Federal Reserve, White House)")
+            if (fiiDiiFlow?.fiiNetCrore != null) add(fiiDiiFlow.source)
+        }
+        val missingWarnings = buildList {
+            if (decisionSnapshot != null) addAll(decisionSnapshot.missingDataWarnings.take(5))
+            val unavailableMacros = macroQuotes.filter { it.price == null }.map { it.labelEn }
+            if (unavailableMacros.isNotEmpty()) {
+                add("Unavailable feeds: ${unavailableMacros.joinToString(", ")}")
+            }
+            add("AI features require Firebase — showing sample placeholder briefing.")
+        }.distinct()
+        val srSummary = buildSupportResistanceSummary(decisionSnapshot)
+        return buildDeterministicDailyReportFallback(
+            today = today,
+            istStamp = istStamp,
+            reportType = reportType,
+            indices = indices,
+            macroQuotes = macroQuotes,
+            niftyBreadth = niftyBreadth,
+            divergence = divergence,
+            topSectors = topSectors,
+            weakSectors = weakSectors,
+            topNews = topNews,
+            decisionSnapshot = decisionSnapshot,
+            fiiDiiFlow = fiiDiiFlow,
+            dataSources = dataSources,
+            missingWarnings = missingWarnings,
+            srSummary = srSummary,
+            language = language,
+            fallbackReason = "Firebase setup not enabled"
+        ).copy(
+            generatedByLabel = "Sample Placeholder (AI features require Firebase)"
+        )
+    }
+
+    internal fun buildPlaceholderFiiDii(
+        flow: FiiDiiFlowData?,
+        weeklyFiiNet: Double?,
+        weeklyDiiNet: Double?,
+        niftyQuote: IndexQuote?
+    ): FiiDiiAiInterpretation {
+        val istStamp = formatIstTimestamp(System.currentTimeMillis())
+        if (flow?.fiiNetCrore == null && flow?.diiNetCrore == null) {
+            return FiiDiiAiInterpretation(
+                fiiStance = "[Sample Placeholder] DATA NOT AVAILABLE — Official NSE FII cash flow not reachable on current session.",
+                diiStance = "[Sample Placeholder] DATA NOT AVAILABLE — Official NSE DII cash flow not reachable on current session.",
+                institutionalSentiment = "INSUFFICIENT INSTITUTIONAL DATA (Sample Placeholder)",
+                indexImpactSummary = "AI features require Firebase. Tap 'Verify on NSE' for official figures.",
+                generatedByLabel = "Sample Placeholder (AI features require Firebase)",
+                generatedAtIst = istStamp
+            )
+        }
+        return buildDeterministicFiiDiiFallback(
+            flow = flow,
+            weeklyFiiNet = weeklyFiiNet,
+            weeklyDiiNet = weeklyDiiNet,
+            niftyQuote = niftyQuote,
+            istStamp = istStamp,
+            label = "Sample Placeholder (AI features require Firebase)"
+        )
+    }
+
     companion object {
         private const val TAG = "GeminiMarketAi"
 
@@ -747,5 +886,65 @@ class GeminiMarketAiService {
          */
         const val PRIMARY_MODEL_NAME = "gemini-3.8-flash"
         const val SUPPORTED_FALLBACK_MODEL_NAME = "gemini-3.5-flash-lite"
+    }
+}
+
+class PlaceholderMarketAiRepository : MarketAiRepository {
+    private val helper = GeminiMarketAiService()
+
+    override val isPlaceholderMode: Boolean = true
+
+    override suspend fun analyzeNewsImpact(
+        news: OfficialNewsItem,
+        macroQuotes: List<MacroQuote>,
+        niftyQuote: IndexQuote?,
+        language: AppLanguage
+    ): Result<NewsImpactAnalysis> = Result.success(helper.buildPlaceholderNewsAnalysis(news, language))
+
+    override suspend fun generateDailyMarketReport(
+        indices: List<IndexQuote>,
+        macroQuotes: List<MacroQuote>,
+        niftyBreadth: MarketBreadthSummary?,
+        divergence: MarketStrengthAssessment,
+        topSectors: List<SectorMetrics>,
+        weakSectors: List<SectorMetrics>,
+        topNews: List<OfficialNewsItem>,
+        language: AppLanguage,
+        reportType: DailyReportType,
+        decisionSnapshot: MarketDecisionSnapshot?,
+        fiiDiiFlow: FiiDiiFlowData?,
+        niftyDerivatives: DerivativesChainSnapshot?,
+        bankNiftyDerivatives: DerivativesChainSnapshot?
+    ): Result<DailyMarketReport> = Result.success(
+        helper.buildPlaceholderDailyReport(
+            indices = indices,
+            macroQuotes = macroQuotes,
+            niftyBreadth = niftyBreadth,
+            divergence = divergence,
+            topSectors = topSectors,
+            weakSectors = weakSectors,
+            topNews = topNews,
+            language = language,
+            reportType = reportType,
+            decisionSnapshot = decisionSnapshot,
+            fiiDiiFlow = fiiDiiFlow
+        )
+    )
+
+    override suspend fun interpretFiiDii(
+        flow: FiiDiiFlowData?,
+        weeklyFiiNet: Double?,
+        weeklyDiiNet: Double?,
+        niftyQuote: IndexQuote?,
+        language: AppLanguage
+    ): FiiDiiAiInterpretation = helper.buildPlaceholderFiiDii(flow, weeklyFiiNet, weeklyDiiNet, niftyQuote)
+
+    override suspend fun explainStockSetup(analysis: StockDeepAnalysis, language: AppLanguage): String {
+        val prefix = if (language == AppLanguage.HI) {
+            "[सैंपल प्लेसहोल्डर — AI सुविधाओं के लिए Firebase आवश्यक है] "
+        } else {
+            "[Sample Placeholder — AI features require Firebase] "
+        }
+        return "$prefix${analysis.setupExplanation}"
     }
 }

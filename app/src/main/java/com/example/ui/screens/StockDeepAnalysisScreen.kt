@@ -55,10 +55,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.engine.MarketSessionEngine
+import com.example.domain.engine.TradeQualityClassification
 import com.example.domain.model.AppLanguage
 import com.example.domain.model.ChartIndicatorConfig
 import com.example.domain.model.ChartPriceLevel
 import com.example.domain.model.ChartTimeframe
+import com.example.domain.model.IntradayTipSignal
 import com.example.domain.model.StockDeepAnalysis
 import com.example.domain.model.StockRecommendation
 import com.example.domain.model.WatchlistCategory
@@ -110,6 +112,7 @@ fun StockDeepAnalysisScreen(
     onRefreshOptionsChain: () -> Unit = {},
     onSaveToCategoryWatchlist: (String, String, WatchlistCategory, String, String) -> Unit = { _, _, _, _, _ -> },
     savedPriceLevels: List<ChartPriceLevel> = emptyList(),
+    activeTipSignal: IntradayTipSignal? = state.activeChartTipSignal,
     onAddChartPriceLevel: (Double) -> Unit = {},
     onDeleteChartPriceLevel: (Long) -> Unit = {},
     onClearChartPriceLevels: () -> Unit = {}
@@ -120,7 +123,22 @@ fun StockDeepAnalysisScreen(
     val analysisState = state.stockAnalysisState
     val loaded = (analysisState as? AsyncPanelState.Success)?.data
     var selectedTab by remember(symbol) { mutableIntStateOf(0) } // 0 = Chart, 1 = Options Chain, 2 = Intel & RS
-    var chartConfig by remember { mutableStateOf(ChartIndicatorConfig()) }
+    val openedFromTip = activeTipSignal?.symbol == symbol
+    var chartConfig by remember(symbol, openedFromTip) {
+        mutableStateOf(
+            if (openedFromTip) {
+                ChartIndicatorConfig(
+                    showEma9 = true,
+                    showEma21 = true,
+                    showEma50 = true,
+                    showVwap = true,
+                    showVolume = true
+                )
+            } else {
+                ChartIndicatorConfig()
+            }
+        )
+    }
     var showCategorySaveDialog by remember { mutableStateOf(false) }
 
     val isIndian = remember(symbol) { MarketSessionEngine.isIndianSymbol(symbol) }
@@ -277,7 +295,9 @@ fun StockDeepAnalysisScreen(
                         val a = analysisState.data
                         if (selectedTab == 0) {
                             LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("stock_analysis_lazy_column"),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
@@ -326,15 +346,17 @@ fun StockDeepAnalysisScreen(
                                         analysis = a,
                                         config = chartConfig,
                                         savedPriceLevels = savedPriceLevels,
+                                        activeTipSignal = activeTipSignal,
                                         onAddPriceLevel = onAddChartPriceLevel,
                                         onDeletePriceLevel = onDeleteChartPriceLevel,
                                         onClearPriceLevels = onClearChartPriceLevels
                                     )
                                 }
 
-                                item { StockRecommendationCard(a, isHindi) }
+                                item { StockRecommendationCard(a, isHindi, state.aiPlaceholderNotice) }
                                 item { StockIndicatorsGridCard(a) }
                                 item { StockLevelsAndPriceActionCard(a) }
+                                item { StockChartDiagnosticsCard(a) }
                                 item { StockDeliveryAndInstitutionalCard(a) }
                             }
                         } else {
@@ -377,6 +399,7 @@ private fun ChartIndicatorToggleBar(
     onUpdate: (ChartIndicatorConfig) -> Unit
 ) {
     val itemsList = listOf(
+        Triple(if (config.showLineChart) "Chart: Line" else "Chart: Candle", config.showLineChart) { onUpdate(config.copy(showLineChart = !config.showLineChart)) },
         Triple("EMA 9", config.showEma9) { onUpdate(config.copy(showEma9 = !config.showEma9)) },
         Triple("EMA 21", config.showEma21) { onUpdate(config.copy(showEma21 = !config.showEma21)) },
         Triple("EMA 50", config.showEma50) { onUpdate(config.copy(showEma50 = !config.showEma50)) },
@@ -403,7 +426,8 @@ private fun ChartIndicatorToggleBar(
                     selectedContainerColor = if (label == "Draw Line") SaffronAmberBg else TelemetryCyanBg,
                     selectedLabelColor = if (label == "Draw Line") SaffronAmber else TelemetryCyan,
                     containerColor = CarbonSurface
-                )
+                ),
+                modifier = if (label.startsWith("Chart:")) Modifier.testTag("chart_style_toggle_chip") else Modifier
             )
         }
     }
@@ -451,6 +475,28 @@ private fun StockPriceHeroCard(
                     Text(a.source, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(formatIstTimestamp(a.dataTimestampEpochMs), style = MaterialTheme.typography.labelSmall, color = NeutralSlate)
                 }
+            }
+
+            // Separate WS / REST / Historical Timestamp & Origin Integrity Strip
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                StockMiniMetric(
+                    "WS Live Tick",
+                    a.lastWsTickTimestampMs?.let { formatIstTimestamp(it) } ?: "None",
+                    if (a.lastWsTickTimestampMs != null) BullishEmerald else NeutralSlate
+                )
+                StockMiniMetric(
+                    "REST Snapshot",
+                    a.lastRestSnapshotTimestampMs?.let { formatIstTimestamp(it) } ?: "None",
+                    TelemetryCyan
+                )
+                StockMiniMetric(
+                    "Historical Bar",
+                    a.lastHistoricalCandleTimestampMs?.let { formatIstTimestamp(it) } ?: "None",
+                    SaffronAmber
+                )
             }
 
             // Live polling / closed session honesty note
@@ -655,7 +701,11 @@ private fun SaveToWatchlistCategoryDialog(
 }
 
 @Composable
-private fun StockRecommendationCard(a: StockDeepAnalysis, isHindi: Boolean) {
+private fun StockRecommendationCard(
+    a: StockDeepAnalysis,
+    isHindi: Boolean,
+    showAiPlaceholderNotice: Boolean = false
+) {
     val cur = a.currencySymbol
     val (bg, accent) = when (a.recommendation) {
         StockRecommendation.BUY_BULLISH -> BullishEmeraldBg to BullishEmerald
@@ -672,14 +722,30 @@ private fun StockRecommendationCard(a: StockDeepAnalysis, isHindi: Boolean) {
             .testTag("stock_recommendation_card")
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Surface(color = bg, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, accent)) {
-                Text(
-                    text = if (isHindi) a.recommendation.labelHi else a.recommendation.labelEn,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = accent,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Surface(color = bg, shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, accent)) {
+                    Text(
+                        text = if (isHindi) a.recommendation.labelHi else a.recommendation.labelEn,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = accent,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+                if (a.suggestedHoldingPeriod.startsWith("EOD/SWING")) {
+                    Surface(color = TelemetryCyanBg, shape = RoundedCornerShape(8.dp)) {
+                        Text(
+                            text = "EOD/SWING",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TelemetryCyan,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                        )
+                    }
+                }
             }
 
             if (a.entryZoneLow != null && a.stopLoss != null) {
@@ -700,6 +766,68 @@ private fun StockRecommendationCard(a: StockDeepAnalysis, isHindi: Boolean) {
                 }
             }
 
+            a.tradeQualityScore?.let { tq ->
+                Surface(
+                    color = SlateCard,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.35f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("stock_trade_quality_score")
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                text = if (tq.isEquity) {
+                                    "Trade Quality Score: ${tq.totalScore}/100 (Equity maximum: 80)"
+                                } else {
+                                    "Trade Quality Score: ${tq.totalScore}/100"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TelemetryCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = tq.classification.labelEn,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = when (tq.classification) {
+                                    TradeQualityClassification.STRONG_SETUP -> BullishEmerald
+                                    TradeQualityClassification.MODERATE_SETUP -> SaffronAmber
+                                    TradeQualityClassification.AVOID_WAIT -> NeutralSlate
+                                },
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        val oiLabel = if (tq.isEquity) {
+                            "OI/PCR 0/20 (NOT AVAILABLE)"
+                        } else {
+                            "OI/PCR ${tq.oiPcrScore}/20"
+                        }
+                        Text(
+                            text = "EMA ${tq.emaTrendScore}/20 • VWAP ${tq.vwapScore}/15 • Vol ${tq.volumeScore}/15 • S/R ${tq.supportResistanceScore}/15 • Candle ${tq.candleConfirmationScore}/15 • $oiLabel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            if (!a.suppressionReason.isNullOrBlank()) {
+                Surface(
+                    color = SaffronAmberBg,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Signal Gate: ${a.suppressionReason}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SaffronAmber,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
             Text("Reasons:", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
             a.reasons.forEachIndexed { idx, reason ->
                 Text(
@@ -716,10 +844,32 @@ private fun StockRecommendationCard(a: StockDeepAnalysis, isHindi: Boolean) {
                 }
             }
 
+            if (showAiPlaceholderNotice) {
+                Surface(
+                    color = SaffronAmberBg,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, SaffronAmber.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("stock_ai_unconfigured_notice")
+                ) {
+                    Text(
+                        text = if (isHindi) {
+                            "लाइव Gemini AI के लिए Firebase कॉन्फ़िगर नहीं है — नीचे नियम-आधारित सेटअप सारांश दिखाया जा रहा है।"
+                        } else {
+                            "Rule-based setup summary (Firebase unconfigured for live Gemini AI)"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = SaffronAmber,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
             if (!a.aiNarrativeExplanation.isNullOrBlank()) {
                 Surface(color = SlateCard, shape = RoundedCornerShape(10.dp), modifier = Modifier.fillMaxWidth()) {
                     Row(modifier = Modifier.padding(10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = TelemetryCyan, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = if (showAiPlaceholderNotice) SaffronAmber else TelemetryCyan, modifier = Modifier.size(16.dp))
                         Text(a.aiNarrativeExplanation, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
@@ -810,6 +960,48 @@ private fun StockLevelsAndPriceActionCard(a: StockDeepAnalysis) {
             }
             Text("Price Action: ${a.priceActionSummary}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurface)
         }
+    }
+}
+
+@Composable
+private fun StockChartDiagnosticsCard(a: StockDeepAnalysis) {
+    val diag = a.chartDiagnostics
+    Card(
+        colors = CardDefaults.cardColors(containerColor = CarbonSurface),
+        border = BorderStroke(1.dp, TelemetryCyan.copy(alpha = 0.4f)),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("stock_chart_diagnostics_card")
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Upstox V3 Chart Pipeline Diagnostics",
+                style = MaterialTheme.typography.titleSmall,
+                color = TelemetryCyan,
+                fontWeight = FontWeight.Bold
+            )
+            DiagMetricRow("Instrument Key", diag?.instrumentKey ?: a.instrumentKey ?: "Unmapped / Non-Upstox")
+            DiagMetricRow("Historical API Status", "${diag?.historicalApiStatus ?: "N/A"} (${diag?.historicalCandleCount ?: a.bars.size} candles)")
+            DiagMetricRow("WS Subscription Status", diag?.wsSubscriptionStatus ?: "UNSUBSCRIBED")
+            DiagMetricRow("Candle Aggregation", "${diag?.candleAggregationStatus ?: "N/A"} (Missing: ${diag?.missingCandleCount ?: 0})")
+            DiagMetricRow("Indicator Readiness", diag?.indicatorReadiness ?: "INSUFFICIENT")
+            DiagMetricRow("Data Source Status", "${a.source} • ${a.dataStatus.labelEn}")
+            DiagMetricRow("Last WS Tick", diag?.lastWsTickTimestampMs?.let { formatIstTimestamp(it) } ?: "None")
+            DiagMetricRow("Last REST Snapshot", diag?.lastRestSnapshotTimestampMs?.let { formatIstTimestamp(it) } ?: "None")
+            DiagMetricRow("Last Historical Bar", diag?.lastHistoricalCandleTimestampMs?.let { formatIstTimestamp(it) } ?: "None")
+            diag?.signalSuppressionReason?.let { sup ->
+                DiagMetricRow("Suppression Reason", sup)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagMetricRow(label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
     }
 }
 
