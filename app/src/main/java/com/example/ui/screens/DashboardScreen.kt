@@ -1536,7 +1536,12 @@ private fun QuickMarketInfoGrid(
                     }
                     Spacer(Modifier.height(4.dp))
                     Text(
-                        text = if (selectedBreadth != null) "${selectedBreadth.advancing}↑ / ${selectedBreadth.declining}↓" else "—",
+                        text = when {
+                            selectedBreadth == null -> "—"
+                            selectedBreadth.dataStatus == DataStatus.UNAVAILABLE || selectedBreadth.dataStatus == DataStatus.STALE ->
+                                "Coverage ${selectedBreadth.trackedCount}/${selectedBreadth.officialCount}"
+                            else -> "${selectedBreadth.advancing}↑ / ${selectedBreadth.declining}↓"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         fontFamily = FontFamily.Monospace,
                         fontWeight = FontWeight.Bold,
