@@ -3655,11 +3655,11 @@ class MarketTerminalViewModel(
             nowEpochMs = nowOverlayMs
         )
 
+        // Quotes need the Upstox Analytics Token; without it there is nothing to price, so skip the master download.
+        val fxCrudeEnabled = MarketSessionEngine.evaluateSession(nowOverlayMs).isIndianExchangeOpen &&
+            !upstoxTokenStorage.getAnalyticsToken().isNullOrBlank()
         val fxCrudeMacros = runCatching {
-            fxCrudeFetcher.fetchMacros(
-                nowMs = nowOverlayMs,
-                isMarketOpen = MarketSessionEngine.evaluateSession(nowOverlayMs).isIndianExchangeOpen
-            )
+            fxCrudeFetcher.fetchMacros(nowMs = nowOverlayMs, isMarketOpen = fxCrudeEnabled)
         }.getOrDefault(emptyList())
         val syncedMacros = syncIndiaVixMacroFromIndices(
             replaceMacrosById(rawBundle.macroQuotes, fxCrudeMacros),

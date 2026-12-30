@@ -1,5 +1,7 @@
 package com.example.data.remote.upstox
 
+import kotlinx.coroutines.sync.withLock
+
 import com.example.domain.model.MacroQuote
 import java.io.InputStream
 
@@ -58,23 +60,26 @@ class UpstoxFxCrudeFetcher(
      */
     private suspend fun cachedRows(url: String, segment: String, nowMs: Long): List<UpstoxFuturesRow>? {
         val cacheKey = "$url|$segment"
-        synchronized(SHARED_LOCK) {
-            SHARED_ROWS[cacheKey]?.let { (at, rows) ->
-                if (nowMs - at < MASTER_CACHE_TTL_MS) return rows
+        // One download at a time: concurrent callers wait, then read the cache the first caller filled.
+        return SHARED_MUTEX.withLock {
+            synchronized(SHARED_LOCK) {
+                SHARED_ROWS[cacheKey]?.let { (at, rows) ->
+                    if (nowMs - at < MASTER_CACHE_TTL_MS) return@withLock rows
+                }
+                SHARED_FAILED_AT[cacheKey]?.let { failedAt ->
+                    if (nowMs - failedAt < MASTER_FAILURE_RETRY_MS) return@withLock null
+                }
             }
-            SHARED_FAILED_AT[cacheKey]?.let { failedAt ->
-                if (nowMs - failedAt < MASTER_FAILURE_RETRY_MS) return null
+            try {
+                val parsed = openMaster(url).use { UpstoxFuturesMasterParser.parseFutures(it, segment) }
+                synchronized(SHARED_LOCK) { SHARED_ROWS[cacheKey] = nowMs to parsed }
+                parsed
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                synchronized(SHARED_LOCK) { SHARED_FAILED_AT[cacheKey] = nowMs }
+                null
             }
-        }
-        return try {
-            val parsed = openMaster(url).use { UpstoxFuturesMasterParser.parseFutures(it, segment) }
-            synchronized(SHARED_LOCK) { SHARED_ROWS[cacheKey] = nowMs to parsed }
-            parsed
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            synchronized(SHARED_LOCK) { SHARED_FAILED_AT[cacheKey] = nowMs }
-            null
         }
     }
 
@@ -89,6 +94,7 @@ class UpstoxFxCrudeFetcher(
         const val MASTER_CACHE_TTL_MS = 6L * 60L * 60L * 1000L
         const val MASTER_FAILURE_RETRY_MS = 10L * 60L * 1000L
         private val SHARED_LOCK = Any()
+        private val SHARED_MUTEX = kotlinx.coroutines.sync.Mutex()
         private val SHARED_ROWS = HashMap<String, Pair<Long, List<UpstoxFuturesRow>>>()
         private val SHARED_FAILED_AT = HashMap<String, Long>()
     }
