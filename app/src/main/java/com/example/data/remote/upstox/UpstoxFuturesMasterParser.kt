@@ -53,8 +53,14 @@ object UpstoxFuturesMasterParser {
         if (peek() == JsonReader.Token.NULL) { nextNull<Any>(); null } else nextString()
 
     private fun readExpiryMs(reader: JsonReader): Long? = when (reader.peek()) {
-        JsonReader.Token.NUMBER -> reader.nextDouble().toLong().let { if (it in 1..99_999_999_999L) it * 1000L else it }
-        JsonReader.Token.STRING -> reader.nextString().toLongOrNull()
+        JsonReader.Token.NUMBER -> normalizeToEpochMs(reader.nextDouble().toLong())
+        JsonReader.Token.STRING -> reader.nextString().toLongOrNull()?.let { normalizeToEpochMs(it) }
         else -> { reader.skipValue(); null }
+    }
+
+    /** Values below 1e11 are epoch seconds (valid up to year 5138 in ms); convert them to milliseconds. */
+    internal fun normalizeToEpochMs(raw: Long): Long? {
+        if (raw <= 0L) return null
+        return if (raw < 100_000_000_000L) raw * 1000L else raw
     }
 }
