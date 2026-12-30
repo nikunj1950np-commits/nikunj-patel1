@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.AppLanguage
+import com.example.domain.engine.SetupSide
 import com.example.domain.model.DataStatus
 import com.example.domain.model.DerivativesChainSnapshot
 import com.example.domain.engine.OptionActionRecommendation
@@ -264,6 +265,20 @@ fun TradeConfirmationAndOptionsScreen(
                         lotSize = phase60Analysis.lotSize,
                         nowEpochMs = System.currentTimeMillis()
                     )
+                }
+
+                // Intraday setup checklist (NIFTY only: its candles and daily history are NIFTY-specific)
+                if (selectedChainIdx == 0) {
+                    item {
+                        IntradaySetupCard(
+                            side = when (phase60Analysis.recommendedCandidate?.side) {
+                                "CE" -> SetupSide.CE
+                                "PE" -> SetupSide.PE
+                                else -> null
+                            },
+                            inputs = state.niftyIntradaySetupInputs
+                        )
+                    }
                 }
 
                 // Section (5) CE Opportunities

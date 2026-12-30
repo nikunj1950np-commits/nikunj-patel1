@@ -47,6 +47,7 @@ import com.example.domain.engine.IntradaySuiteEngine
 import com.example.domain.engine.MarketAnalyticsEngine
 import com.example.domain.engine.MarketBiasAssessment
 import com.example.domain.engine.MarketDecisionEngine
+import com.example.domain.engine.IntradaySetupInputs
 import com.example.domain.engine.MarketSessionEngine
 import com.example.domain.engine.NiftyOptionSignalEngine
 import com.example.domain.engine.OhlcvBar
@@ -357,6 +358,7 @@ data class TerminalUiState(
     // Phase 3B & 6.0: Advanced Options Intelligence Summaries (Upstox V2 NIFTY 50, BANK NIFTY & SENSEX)
     val optionsIntelligenceSummary: OptionsAnalysisSummary? = null,
     val niftyOptionsIntelligence: NiftyBankNiftyOptionsAnalysis? = null,
+    val niftyIntradaySetupInputs: IntradaySetupInputs? = null,
     val bankNiftyOptionsIntelligence: NiftyBankNiftyOptionsAnalysis? = null,
     val sensexOptionsIntelligence: NiftyBankNiftyOptionsAnalysis? = null,
     val sensexDerivatives: DerivativesChainSnapshot? = null,
@@ -1880,7 +1882,8 @@ class MarketTerminalViewModel(
         val bankDeriv: DerivativesChainSnapshot?,
         val sensexDeriv: DerivativesChainSnapshot?,
         val optionErrorMsg: String?,
-        val niftyOptionKeys: Set<String> = emptySet()
+        val niftyOptionKeys: Set<String> = emptySet(),
+        val niftyIntradayInputs: IntradaySetupInputs? = null
     )
 
     /** Nearest NIFTY futures (key, previous OI), cached per IST day: the exchange previous OI does not change intraday. */
@@ -2041,6 +2044,17 @@ class MarketTerminalViewModel(
             .filter { it.startsWith("NSE_FO|") } + listOfNotNull(niftyFuturesBaseline?.first))
             .toSet()
 
+        // Intraday setup checklist inputs: NIFTY 3-minute candles, NIFTY daily candles and the chain expiry.
+        val niftyIntradayInputs = IntradaySetupInputs(
+            nowEpochMs = nowMs,
+            spot = niftySpot,
+            marketOpen = MarketSessionEngine.evaluateSession(nowMs).isIndianExchangeOpen,
+            bars = aggregator.getSnapshot(UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50, 3, nowMs)
+                .completedCandles.map { it.toOhlcvBar() },
+            dailyBars = st.indexDailyBars["^NSEI"].orEmpty(),
+            expiryDate = niftyChainRes.expiryDate
+        )
+
         return UpstoxOptionsBatchOutput(
             niftyAnalysis = niftyAnalysis,
             bankAnalysis = bankAnalysis,
@@ -2049,7 +2063,8 @@ class MarketTerminalViewModel(
             bankDeriv = bankDeriv,
             sensexDeriv = sensexDeriv,
             optionErrorMsg = optionErrorMsg,
-            niftyOptionKeys = niftyOptionKeys
+            niftyOptionKeys = niftyOptionKeys,
+            niftyIntradayInputs = niftyIntradayInputs
         )
     }
 
@@ -2158,6 +2173,7 @@ class MarketTerminalViewModel(
             current.copy(
                 isRefreshingOptionsIntelligence = false,
                 niftyOptionsIntelligence = batch.niftyAnalysis,
+                niftyIntradaySetupInputs = batch.niftyIntradayInputs,
                 bankNiftyOptionsIntelligence = if (com.example.domain.config.FeatureFlags.bankNiftyOptionsEnabled) batch.bankAnalysis else null,
                 sensexOptionsIntelligence = batch.sensexAnalysis,
                 niftyDerivatives = resolvedNiftyDeriv,
