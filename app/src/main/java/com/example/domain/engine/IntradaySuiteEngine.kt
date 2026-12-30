@@ -347,13 +347,13 @@ object IntradaySuiteEngine {
                     "${action.labelHi} कन्फर्म ($passedCount/10 कारक लाइव डेटा पर मेल खाते हैं)।"
             }
             TradeConfirmationStage.SETUP_FORMING -> {
-                val sideHint = if (bullVotes > bearVotes) "Bullish" else "Bearish"
+                val sideHint = trendSideHint(emaBias, macdBias, vwapBias)
                 val delayNote = if (!isFreshLive) {
                     " Blocked: ${dataValidation.failureReasonEn ?: status.labelEn} — LIVE feed (≤15 min) required before entry."
                 } else {
                     " Awaiting remaining confluence checks."
                 }
-                "$sideHint SETUP FORMING ($passedCount/10 factors aligned).$delayNote Action remains WAIT." to
+                "${if (sideHint == "Mixed") "Mixed trend" else "$sideHint trend"} — SETUP FORMING ($passedCount/10 factors aligned).$delayNote Action remains WAIT." to
                     "सेटअप बन रहा है ($passedCount/10 कारक)। ${dataValidation.failureReasonHi ?: "पूरी लाइव पुष्टि"} तक WAIT करें।"
             }
             TradeConfirmationStage.WAIT -> {
@@ -388,6 +388,26 @@ object IntradaySuiteEngine {
     // =========================================================================
     // MODULE 12: Options Chain Buildup Classification Helper
     // =========================================================================
+
+    /**
+     * Direction label for the SETUP FORMING header. Derived from the trend
+     * indicators (EMA 9/21, MACD histogram, price vs VWAP), not from the total
+     * vote count, so the header never says "Bullish" while the trend indicators
+     * are bearish. Conflicting trend indicators are reported as "Mixed".
+     */
+    internal fun trendSideHint(
+        emaBias: FactorImpact,
+        macdBias: FactorImpact,
+        vwapBias: FactorImpact,
+    ): String {
+        val bull = listOf(emaBias, macdBias, vwapBias).count { it == FactorImpact.POSITIVE }
+        val bear = listOf(emaBias, macdBias, vwapBias).count { it == FactorImpact.NEGATIVE }
+        return when {
+            bull > bear -> "Bullish"
+            bear > bull -> "Bearish"
+            else -> "Mixed"
+        }
+    }
 
     fun classifyOptionBuildup(priceChange: Double?, changeInOi: Long?): OptionBuildupType {
         if (priceChange == null || changeInOi == null) return OptionBuildupType.NEUTRAL
