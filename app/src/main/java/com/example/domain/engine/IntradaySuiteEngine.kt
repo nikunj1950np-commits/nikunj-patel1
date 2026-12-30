@@ -249,7 +249,7 @@ object IntradaySuiteEngine {
         }
         checks += ConfirmationCheckItem(
             id = "BREADTH", label = "Market Breadth",
-            valueText = breadth?.let { "${it.advancing}↑ / ${it.declining}↓" } ?: "N/A",
+            valueText = breadth?.let { "${it.advancing}↑ / ${it.declining}↓ (${it.trackedCount}/${it.officialCount} tracked)" } ?: "N/A",
             bias = breadthBias, passed = breadthBias != FactorImpact.NEUTRAL
         )
 
