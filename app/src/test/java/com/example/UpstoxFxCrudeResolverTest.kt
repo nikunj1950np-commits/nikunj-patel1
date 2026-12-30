@@ -77,4 +77,14 @@ class UpstoxFxCrudeResolverTest {
         )
         assertEquals(DataStatus.UNAVAILABLE, q.dataStatus)
     }
+
+    @Test
+    fun restSnapshotDuringMarketHoursIsRestNotLive() {
+        val q = UpstoxFxCrudeResolver.toMacroQuote(
+            "BRENT", "BRENT", "Crude", "", "$",
+            UpstoxContractQuote(90.0, 89.0, now - 1_000, isRestSnapshot = true), now, true, "Upstox MCX"
+        )
+        assertEquals(DataStatus.REST_SNAPSHOT, q.dataStatus)
+        assertEquals(90.0, q.price!!, 0.0001)
+    }
 }

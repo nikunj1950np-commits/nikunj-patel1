@@ -392,6 +392,30 @@ class MarketTerminalViewModel(
     private val upstoxClient: UpstoxV3MarketDataClient = UpstoxV3MarketDataClient(tokenStorage = upstoxTokenStorage),
     private val upstoxInstrumentManager: UpstoxInstrumentMasterManager? = null,
     private val upstoxQuoteClient: UpstoxMarketQuoteClient = UpstoxMarketQuoteClient(tokenStorage = upstoxTokenStorage),
+    private val fxCrudeMasterHttp: okhttp3.OkHttpClient = UpstoxInstrumentMasterManager.defaultMasterHttpClient(),
+    private val fxCrudeFetcher: com.example.data.remote.upstox.UpstoxFxCrudeFetcher = com.example.data.remote.upstox.UpstoxFxCrudeFetcher(
+        openMaster = { url ->
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                val resp = fxCrudeMasterHttp.newCall(okhttp3.Request.Builder().url(url).build()).execute()
+                if (!resp.isSuccessful) {
+                    resp.close()
+                    throw java.io.IOException("HTTP ${resp.code} downloading Upstox master")
+                }
+                resp.body?.byteStream() ?: throw java.io.IOException("Empty Upstox master response")
+            }
+        },
+        fetchQuotes = { keys ->
+            val res = upstoxQuoteClient.fetchFullQuotes(keys)
+            res.quotesByKey.mapValues { (_, q) ->
+                com.example.data.remote.upstox.UpstoxContractQuote(
+                    ltp = q.lastPrice,
+                    previousClose = q.previousClose,
+                    tickTimestampMs = res.fetchedAtMs,
+                    isRestSnapshot = true
+                )
+            }
+        }
+    ),
     private val upstoxHistoricalClient: UpstoxHistoricalClient = UpstoxHistoricalClient(tokenStorage = upstoxTokenStorage),
     private val upstoxOptionChainClient: UpstoxOptionChainClient = UpstoxOptionChainClient(tokenStorage = upstoxTokenStorage),
     private val upstoxFuturesOiClient: UpstoxFuturesOiClient = UpstoxFuturesOiClient(
@@ -423,6 +447,15 @@ class MarketTerminalViewModel(
             decisionFlipStreak = 0
             next
         }
+    }
+
+    /** Replaces macro entries with the same id; appends any fresh entry that has no existing id. */
+    private fun replaceMacrosById(macros: List<MacroQuote>, fresh: List<MacroQuote>): List<MacroQuote> {
+        if (fresh.isEmpty()) return macros
+        val byId = fresh.associateBy { it.id }
+        val replaced = macros.map { byId[it.id] ?: it }
+        val existingIds = macros.map { it.id }.toSet()
+        return replaced + fresh.filter { it.id !in existingIds }
     }
 
     private val _uiState = MutableStateFlow(
@@ -3622,7 +3655,16 @@ class MarketTerminalViewModel(
             nowEpochMs = nowOverlayMs
         )
 
-        val syncedMacros = syncIndiaVixMacroFromIndices(rawBundle.macroQuotes, overlaidIndices)
+        // Quotes need the Upstox Analytics Token; without it there is nothing to price, so skip the master download.
+        val fxCrudeEnabled = MarketSessionEngine.evaluateSession(nowOverlayMs).isIndianExchangeOpen &&
+            !upstoxTokenStorage.getAnalyticsToken().isNullOrBlank()
+        val fxCrudeMacros = runCatching {
+            fxCrudeFetcher.fetchMacros(nowMs = nowOverlayMs, isMarketOpen = fxCrudeEnabled)
+        }.getOrDefault(emptyList())
+        val syncedMacros = syncIndiaVixMacroFromIndices(
+            replaceMacrosById(rawBundle.macroQuotes, fxCrudeMacros),
+            overlaidIndices
+        )
         val bundle = rawBundle.copy(
             indices = overlaidIndices,
             macroQuotes = syncedMacros,
