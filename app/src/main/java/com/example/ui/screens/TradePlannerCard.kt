@@ -131,6 +131,25 @@ fun TradePlannerCard(
                 )
             }
 
+            // Risk:reward check (advisory): the target must be at least 2x the stop-loss.
+            val slValue = slText.toDoubleOrNull()
+            val targetValue = targetText.toDoubleOrNull()
+            val rr = if (slValue != null && targetValue != null && slValue > 0.0) targetValue / slValue else null
+            val rrPass = rr != null && rr >= 2.0
+            Text(
+                text = when {
+                    rr == null -> "Risk:reward: stop-loss aur target sahi bharein."
+                    rrPass -> "Risk:reward 1:${String.format(Locale.US, "%.2f", rr)}: PASS (minimum 1:2)"
+                    else -> "Risk:reward 1:${String.format(Locale.US, "%.2f", rr)}: FAIL, minimum 1:2 chahiye (target badhayein ya stop-loss ghatayein)"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = when {
+                    rr == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                    rrPass -> BullishEmerald
+                    else -> BearishCrimson
+                }
+            )
+
             Text(
                 text = "Risk Manager & Budget",
                 style = MaterialTheme.typography.labelLarge,
