@@ -69,8 +69,9 @@ object IntradaySuiteEngine {
         nowEpochMs: Long = System.currentTimeMillis()
     ): List<TradeConfirmationResult> {
         val vix = macroQuotes.firstOrNull { it.id == "INDIAVIX" }
-        return listOf(
-            evaluateInstrumentConfirmation(
+        val bankNiftyInScope = com.example.domain.config.FeatureFlags.bankNiftyOptionsEnabled
+        return buildList {
+            add(evaluateInstrumentConfirmation(
                 instrument = "NIFTY 50",
                 quote = indices["^NSEI"],
                 bars = indexDailyBars["^NSEI"].orEmpty(),
@@ -78,17 +79,20 @@ object IntradaySuiteEngine {
                 breadth = breadthByUniverse[MarketUniverse.NIFTY_50],
                 vix = vix,
                 nowEpochMs = nowEpochMs
-            ),
-            evaluateInstrumentConfirmation(
-                instrument = "BANK NIFTY",
-                quote = indices["^NSEBANK"],
-                bars = indexDailyBars["^NSEBANK"].orEmpty(),
-                derivatives = bankNiftyDerivatives,
-                breadth = breadthByUniverse[MarketUniverse.BANK_NIFTY],
-                vix = vix,
-                nowEpochMs = nowEpochMs
-            ),
-            evaluateInstrumentConfirmation(
+            ))
+            // BANK NIFTY is out of blueprint scope; it is computed only when the feature flag is on.
+            if (bankNiftyInScope) {
+                add(evaluateInstrumentConfirmation(
+                    instrument = "BANK NIFTY",
+                    quote = indices["^NSEBANK"],
+                    bars = indexDailyBars["^NSEBANK"].orEmpty(),
+                    derivatives = bankNiftyDerivatives,
+                    breadth = breadthByUniverse[MarketUniverse.BANK_NIFTY],
+                    vix = vix,
+                    nowEpochMs = nowEpochMs
+                ))
+            }
+            add(evaluateInstrumentConfirmation(
                 instrument = "SENSEX",
                 quote = indices["^BSESN"],
                 bars = indexDailyBars["^BSESN"].orEmpty(),
@@ -96,8 +100,8 @@ object IntradaySuiteEngine {
                 breadth = breadthByUniverse[MarketUniverse.SENSEX_30],
                 vix = vix,
                 nowEpochMs = nowEpochMs
-            )
-        )
+            ))
+        }
     }
 
     private fun evaluateInstrumentConfirmation(

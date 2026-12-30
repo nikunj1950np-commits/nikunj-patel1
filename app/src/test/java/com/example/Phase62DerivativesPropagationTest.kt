@@ -226,8 +226,8 @@ class Phase62DerivativesPropagationTest {
         )
         val niftyOiCheck = confirmations.first { it.instrument == "NIFTY 50" }.checks.first { it.id == "OI" }
         assertTrue(niftyOiCheck.valueText.contains("1.34"))
-        val bankOiCheck = confirmations.first { it.instrument == "BANK NIFTY" }.checks.first { it.id == "OI" }
-        assertTrue(bankOiCheck.valueText.contains("1.18"))
+        // BANK NIFTY is out of blueprint scope (FeatureFlags.bankNiftyOptionsEnabled = false): no confirmation card.
+        assertTrue(confirmations.none { it.instrument == "BANK NIFTY" })
 
         // IntradaySuiteEngine Smart Alerts receive unusual OI alerts for LIVE derivatives
         val alerts = listOf(
