@@ -241,15 +241,23 @@ object IntradaySuiteEngine {
         )
 
         // 9. Market Breadth
+        // Same availability rule as Factor 9: withheld breadth (coverage below threshold, UNAVAILABLE or STALE)
+        // must not vote in the confirmation matrix.
+        val breadthUsable = breadth != null && breadth.trackedCount > 0 &&
+            breadth.dataStatus != DataStatus.UNAVAILABLE && breadth.dataStatus != DataStatus.STALE
         val breadthBias = when {
-            breadth == null || breadth.trackedCount == 0 -> FactorImpact.NEUTRAL
+            !breadthUsable -> FactorImpact.NEUTRAL
             breadth.advancingPct >= 58.0 -> FactorImpact.POSITIVE
             breadth.decliningPct >= 58.0 -> FactorImpact.NEGATIVE
             else -> FactorImpact.NEUTRAL
         }
         checks += ConfirmationCheckItem(
             id = "BREADTH", label = "Market Breadth",
-            valueText = breadth?.let { "${it.advancing}↑ / ${it.declining}↓ (${it.trackedCount}/${it.officialCount} tracked)" } ?: "N/A",
+            valueText = when {
+                breadth == null || breadth.trackedCount == 0 -> "N/A"
+                breadthUsable -> "${breadth.advancing}↑ / ${breadth.declining}↓ (${breadth.trackedCount}/${breadth.officialCount} tracked)"
+                else -> "Coverage ${breadth.trackedCount}/${breadth.officialCount} — withheld"
+            },
             bias = breadthBias, passed = breadthBias != FactorImpact.NEUTRAL
         )
 
