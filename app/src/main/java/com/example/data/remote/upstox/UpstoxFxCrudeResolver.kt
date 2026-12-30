@@ -17,7 +17,8 @@ data class UpstoxFuturesRow(
 data class UpstoxContractQuote(
     val ltp: Double?,
     val previousClose: Double?,
-    val tickTimestampMs: Long?
+    val tickTimestampMs: Long?,
+    val isRestSnapshot: Boolean = false
 )
 
 /**
@@ -76,10 +77,13 @@ object UpstoxFxCrudeResolver {
         if (nowMs - tickTs > QUOTE_MAX_AGE_MS) return unavailable("$sourceLabel: stale tick")
 
         val change = if (prev != null && prev > 0.0) (ltp - prev) / prev * 100.0 else null
+        // A REST snapshot is never reported as LIVE; it is labelled REST SNAPSHOT.
+        val status = if (quote.isRestSnapshot) DataStatus.REST_SNAPSHOT else DataStatus.LIVE
         return MacroQuote(
             id = id, symbol = symbol, labelEn = labelEn, labelHi = labelHi, unit = unit,
-            price = ltp, changePercent = change, dataStatus = DataStatus.LIVE,
-            source = sourceLabel, lastUpdatedEpochMs = tickTs
+            price = ltp, changePercent = change, dataStatus = status,
+            source = if (quote.isRestSnapshot) "$sourceLabel (REST)" else sourceLabel,
+            lastUpdatedEpochMs = tickTs
         )
     }
 }

@@ -40,8 +40,18 @@ class UpstoxFxCrudeFetcher(
         )
     }
 
+    private val rowsCache = HashMap<String, Pair<Long, List<UpstoxFuturesRow>>>()
+
     private suspend fun resolveOne(url: String, segment: String, prefix: String, nowMs: Long): UpstoxFuturesRow? {
-        val rows = openMaster(url).use { UpstoxFuturesMasterParser.parseFutures(it, segment) }
+        val cacheKey = "$url|$segment"
+        val cached = synchronized(rowsCache) { rowsCache[cacheKey] }
+        val rows = if (cached != null && nowMs - cached.first < MASTER_CACHE_TTL_MS) {
+            cached.second
+        } else {
+            val parsed = openMaster(url).use { UpstoxFuturesMasterParser.parseFutures(it, segment) }
+            synchronized(rowsCache) { rowsCache[cacheKey] = nowMs to parsed }
+            parsed
+        }
         return UpstoxFxCrudeResolver.pickFrontMonth(rows, prefix, nowMs)
     }
 
@@ -53,5 +63,6 @@ class UpstoxFxCrudeFetcher(
         // Currency segment and file are unverified; placeholder until confirmed from the Upstox master.
         const val CURRENCY_MASTER_URL = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
         const val CURRENCY_SEGMENT = "NSE_CURRENCY"
+        const val MASTER_CACHE_TTL_MS = 6L * 60L * 60L * 1000L
     }
 }
