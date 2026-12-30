@@ -84,7 +84,7 @@ import java.util.Locale
 /**
  * Combined Screen for:
  * - MODULE 11: AI Trade Confirmation Engine (WAIT / SETUP FORMING / CONFIRMED with 10-check matrix)
- * - MODULE 12 & PHASE 6.0: Live NIFTY 50 & BANK NIFTY Options Intelligence (Upstox V2 Option Chain)
+ * - MODULE 12 & PHASE 6.0: Live NIFTY 50 & SENSEX Options Intelligence (BANK NIFTY gated off) (Upstox V2 Option Chain)
  */
 @Composable
 fun TradeConfirmationAndOptionsScreen(

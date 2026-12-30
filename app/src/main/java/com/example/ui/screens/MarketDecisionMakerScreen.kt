@@ -902,6 +902,10 @@ private fun BacktestValidationCard(bt: BacktestValidationResult, isHindi: Boolea
                 }
             }
 
+            if (bt.hasSufficientValidationData) {
+                BacktestEdgeWarning(bt)
+            }
+
             if (!bt.hasSufficientValidationData) {
                 EmptyTerminalHint("Insufficient validation sample (<30 out-of-sample sessions). Accuracy metrics withheld.")
             } else {
@@ -948,6 +952,45 @@ private fun BacktestValidationCard(bt: BacktestValidationResult, isHindi: Boolea
                     modifier = Modifier.padding(10.dp)
                 )
             }
+        }
+    }
+}
+
+/**
+ * Plain-language warning shown above the backtest metrics. Fires when the
+ * out-of-sample results do not show an edge: accuracy near chance for three
+ * classes (~33%), negative net return after costs, or average R:R below 1.5.
+ */
+@Composable
+private fun BacktestEdgeWarning(bt: BacktestValidationResult) {
+    val accuracy = bt.overallPredictionAccuracyPct
+    val netReturn = bt.netReturnAfterCostsPct
+    val rr = bt.averageRiskReward
+    val weak = (accuracy != null && accuracy < 40.0) ||
+        (netReturn != null && netReturn < 0.0) ||
+        (rr != null && rr < 1.5)
+    if (!weak) return
+    Surface(
+        color = SaffronAmberBg,
+        shape = RoundedCornerShape(8.dp),
+        border = BorderStroke(1.dp, SaffronAmber),
+        modifier = Modifier.fillMaxWidth().testTag("backtest_edge_warning")
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "NO PROVEN EDGE — DO NOT TRADE REAL MONEY ON THIS",
+                style = MaterialTheme.typography.labelLarge,
+                color = SaffronAmber,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = "Overall accuracy ${fmtPct(accuracy)} (about 33% is chance for 3 outcomes). " +
+                    "Net return after costs ${netReturn?.let { formatSignedPct(it) } ?: "—"}. " +
+                    "Average R:R ${rr?.let { String.format(Locale.US, "1 : %.2f", it) } ?: "—"}. " +
+                    "Past simulated results do not predict live options performance.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onBackground
+            )
         }
     }
 }

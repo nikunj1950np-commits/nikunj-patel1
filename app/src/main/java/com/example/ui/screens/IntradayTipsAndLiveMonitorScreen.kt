@@ -79,7 +79,7 @@ import java.util.Locale
 
 /**
  * Dedicated 2-Tab Module:
- * - Tab 0: Advanced Intraday Tips Monitoring (NIFTY 50, BANK NIFTY, SENSEX, FINNIFTY, MIDCAP NIFTY + Liquid F&O Stocks)
+ * - Tab 0: Advanced Intraday Tips Monitoring (NIFTY 50, SENSEX; BANK NIFTY, FINNIFTY, MIDCAP NIFTY only when FeatureFlags.bankNiftyOptionsEnabled is on + Liquid F&O Stocks)
  * - Tab 1: Live Trade Monitoring (Active P/L, Dynamic Trailing SL, Target 1/2/3 Progress, Real Alerts & History Analytics)
  * Strictly informational & analytical — NEVER places automated broker orders.
  */
