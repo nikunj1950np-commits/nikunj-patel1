@@ -5860,7 +5860,8 @@ class MarketTerminalViewModel(
         const val MAX_BACKOFF_RETRIES = 3
         const val MAX_WATCHLIST_SUBSCRIPTIONS = 100
         const val MAX_SCANNER_SUBSCRIPTIONS = 25
-        const val MAX_BREADTH_SUBSCRIPTIONS = 25
+        // NIFTY 50 has 50 constituents; a lower cap leaves breadth with only about half of them subscribed.
+        const val MAX_BREADTH_SUBSCRIPTIONS = 60
         const val MAX_SEARCH_SELECTED_SUBSCRIPTIONS = 15
         private fun todayDateStr(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
 
