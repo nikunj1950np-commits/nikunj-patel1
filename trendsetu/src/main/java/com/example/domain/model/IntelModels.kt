@@ -1,0 +1,1 @@
+../../../../../../../../app/src/main/java/com/example/domain/model/IntelModels.kt

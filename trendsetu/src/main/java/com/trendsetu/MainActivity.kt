@@ -1,0 +1,325 @@
+package com.trendsetu
+
+import android.content.Intent
+import android.os.Bundle
+import android.view.HapticFeedbackConstants
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import com.example.domain.engine.TechnicalIndicatorEngine
+import com.example.domain.engine.TrendSetuPaper
+import com.example.domain.engine.TrendSetuSignalEngine
+import kotlinx.coroutines.delay
+import java.util.Locale
+import kotlin.math.abs
+
+private val Up = Color(0xFF2ECC8F)
+private val Down = Color(0xFFE5575C)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // Intraday use: the screen stays on while the app is open.
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val model = ViewModelProvider(this)[TrendViewModel::class.java]
+        setContent { MaterialTheme(colorScheme = darkColorScheme()) { App(model) } }
+    }
+}
+
+private fun money(value: Double) = "%.1f".format(Locale.US, value)
+
+/** A price is usable only during market hours and if it was fetched in the last 90 seconds. */
+private fun Chain?.premium(strike: Int, side: String): Double? {
+    if (this == null) return null
+    val now = System.currentTimeMillis()
+    if (now - fetchedAtMs > 90_000 || istFormat("HHmm", now) !in "0915".."1529") return null
+    val row = rows.firstOrNull { it.strike == strike } ?: return null
+    return if (side == "CE") row.ceLtp else row.peLtp
+}
+
+@Composable
+private fun App(model: TrendViewModel) {
+    val state by model.state.collectAsStateWithLifecycle()
+    var tab by remember { mutableIntStateOf(0) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                model.refresh()
+                delay(30_000)
+            }
+        }
+    }
+    val view = LocalView.current
+    val signal = state.result?.signal
+    LaunchedEffect(signal) {
+        if (signal == TrendSetuSignalEngine.Signal.BUY_CE || signal == TrendSetuSignalEngine.Signal.BUY_PE) {
+            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
+    }
+    Scaffold(bottomBar = {
+        NavigationBar {
+            listOf("Signal", "Option Chain", "Trades", "Settings").forEachIndexed { i, label ->
+                NavigationBarItem(selected = tab == i, onClick = { tab = i }, icon = {}, label = { Text(label) })
+            }
+        }
+    }) { padding ->
+        LazyColumn(Modifier.padding(padding).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            item { Text("TrendSetu  |  NIFTY 50 intraday", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 8.dp)) }
+            state.message?.let { item { Text(it) } }
+            when (tab) {
+                0 -> item { SignalTab(state, model) }
+                1 -> chainTab(state)
+                2 -> tradesTab(state)
+                else -> item { SettingsTab(state, model) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignalTab(state: UiState, model: TrendViewModel) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "PAPER ONLY. Backtest (Jul-Dec 2026) me ghaata: capital -15.5%. Asli paisa mat lagao.",
+            color = Down, style = MaterialTheme.typography.bodySmall
+        )
+        state.result?.let { r ->
+            val color = when (r.signal) {
+                TrendSetuSignalEngine.Signal.BUY_CE -> Up
+                TrendSetuSignalEngine.Signal.BUY_PE -> Down
+                else -> MaterialTheme.colorScheme.onSurface
+            }
+            Card(Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(12.dp)) {
+                    Text(r.signal.name.replace('_', ' '), color = color, style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.Bold)
+                    Text((r.reasons + r.warnings).joinToString("\n"))
+                }
+            }
+        }
+        if (state.updatedAtMs > 0) Text("Update: " + istFormat("dd MMM HH:mm:ss", state.updatedAtMs), style = MaterialTheme.typography.labelSmall)
+        TradeCard(state, model)
+        if (state.bars.isNotEmpty()) Chart(state)
+    }
+}
+
+@Composable
+private fun TradeCard(state: UiState, model: TrendViewModel) {
+    val open = state.trades.lastOrNull { it.exit == null }
+    if (open != null) {
+        val ltp = state.openChain.premium(open.strike, open.side)
+        val stop = TrendSetuSignalEngine.stopLoss(open.entry)
+        val target = TrendSetuSignalEngine.target(open.entry)
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("Khula paper trade: ${open.strike} ${open.side} @ ${money(open.entry)}")
+                Text("SL ${money(stop)} | Target ${money(target)} | Abhi ${ltp?.let { money(it) } ?: "-"}")
+                val alert = when {
+                    ltp == null -> null
+                    ltp <= stop -> "STOP-LOSS lag gaya, exit karo"
+                    ltp >= target -> "TARGET aa gaya, exit karo"
+                    istFormat("HHmm", System.currentTimeMillis()) >= "1510" -> "3:10 ho gaya, exit karo"
+                    else -> null
+                }
+                alert?.let { Text(it, color = Down, fontWeight = FontWeight.Bold) }
+                Button(onClick = { ltp?.let { model.exitTrade(open, it) } }, enabled = ltp != null) { Text("Paper exit") }
+                if (ltp == null) Button(onClick = { model.removeTrade(open) }) { Text("Ye trade hatao") }
+            }
+        }
+        return
+    }
+    val r = state.result ?: return
+    val side = when (r.signal) {
+        TrendSetuSignalEngine.Signal.BUY_CE -> "CE"
+        TrendSetuSignalEngine.Signal.BUY_PE -> "PE"
+        else -> return
+    }
+    val strike = r.atmStrike ?: return
+    val chain = state.chain ?: return
+    val ltp = chain.premium(strike, side)
+    val lot = state.lotSize
+    if (ltp == null || lot == null) {
+        Text("Option price taaza nahi hai.")
+        return
+    }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("$strike $side @ ${money(ltp)} (expiry ${chain.expiry})")
+            Text("SL ${money(TrendSetuSignalEngine.stopLoss(ltp))} | Target ${money(TrendSetuSignalEngine.target(ltp))}")
+            Button(onClick = {
+                model.addTrade(TrendSetuPaper.Position(istFormat("yyyy-MM-dd", System.currentTimeMillis()), side, strike, chain.expiry, ltp, lot))
+            }) { Text("Paper trade likho (1 lot)") }
+        }
+    }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.chainTab(state: UiState) {
+    val chain = state.chain
+    if (chain == null) {
+        item { Text("Option chain abhi nahi mili.") }
+        return
+    }
+    val atm = chain.rows.minByOrNull { abs(it.strike - chain.spot) }?.strike
+    val center = chain.rows.indexOfFirst { it.strike == atm }
+    val near = chain.rows.subList(maxOf(0, center - 8), minOf(chain.rows.size, center + 9))
+    item { Text("Expiry ${chain.expiry} | Spot ${money(chain.spot)} | ${istFormat("HH:mm:ss", chain.fetchedAtMs)}") }
+    item { ChainRow("CE OI (chg)", "CE price", "Strike", "PE price", "PE OI (chg)", false) }
+    items(near, key = { it.strike }) { s ->
+        ChainRow(
+            "${lakh(s.ceOi)} (${lakh(s.ceOiChange)})", s.ceLtp?.let { money(it) } ?: "-", "${s.strike}",
+            s.peLtp?.let { money(it) } ?: "-", "${lakh(s.peOi)} (${lakh(s.peOiChange)})", s.strike == atm
+        )
+    }
+}
+
+private fun lakh(value: Long) = "%.1fL".format(Locale.US, value / 100_000.0)
+
+@Composable
+private fun ChainRow(a: String, b: String, c: String, d: String, e: String, atm: Boolean) {
+    val background = if (atm) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
+    Row(Modifier.fillMaxWidth().background(background).padding(vertical = 4.dp)) {
+        listOf(a to 1.4f, b to 1f, c to 1f, d to 1f, e to 1.4f).forEach { (text, weight) ->
+            Text(text, Modifier.weight(weight), textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+private fun androidx.compose.foundation.lazy.LazyListScope.tradesTab(state: UiState) {
+    val closed = state.trades.filter { it.exit != null }
+    val wins = closed.count { TrendSetuPaper.netPnl(it) > 0 }
+    item { Text("${closed.size} trades, $wins jeet, net Rs ${money(closed.sumOf { TrendSetuPaper.netPnl(it) })}") }
+    item { ShareButton(closed) }
+    items(closed.reversed()) { p ->
+        Card(Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(10.dp)) {
+                Text("${p.date}  ${p.strike} ${p.side}")
+                Text(
+                    "${money(p.entry)} -> ${money(p.exit ?: 0.0)}   Rs ${money(TrendSetuPaper.netPnl(p))}",
+                    color = if (TrendSetuPaper.netPnl(p) > 0) Up else Down
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShareButton(closed: List<TrendSetuPaper.Position>) {
+    val context = LocalContext.current
+    Button(enabled = closed.isNotEmpty(), onClick = {
+        val csv = "Date,Side,Strike,Expiry,Entry,Exit,Quantity,Net\n" + closed.joinToString("\n") {
+            "${it.date},${it.side},${it.strike},${it.expiry},${it.entry},${it.exit},${it.quantity},${TrendSetuPaper.netPnl(it)}"
+        }
+        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, csv)
+        context.startActivity(Intent.createChooser(send, "Journal share karein"))
+    }) { Text("Journal share (CSV)") }
+}
+
+@Composable
+private fun SettingsTab(state: UiState, model: TrendViewModel) {
+    var token by remember { mutableStateOf("") }
+    var failed by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(if (state.hasToken) "Upstox token saved hai." else "Upstox Analytics Token daalein.")
+        OutlinedTextField(
+            value = token, onValueChange = { token = it }, label = { Text("Analytics Token") },
+            visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth()
+        )
+        Button(enabled = token.isNotBlank(), onClick = {
+            failed = !model.saveToken(token)
+            if (!failed) token = ""
+        }) { Text("Save") }
+        if (failed) Text("Token save nahi hua. Poora token dobara paste karein.", color = Down)
+        if (state.hasToken) Button(onClick = { model.clearToken() }) { Text("Token hatao") }
+        Text("Token phone me encrypted rehta hai. App sirf data padhta hai, order nahi lagata.", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+/** Last 75 five minute candles with EMA 9, EMA 21, CPR, R1, S1 and today's signals. */
+@Composable
+private fun Chart(state: UiState) {
+    val bars = state.bars.takeLast(75)
+    val closes = state.bars.map { it.close }
+    val ema9 = TechnicalIndicatorEngine.calculateEmaSeries(closes, 9).takeLast(bars.size)
+    val ema21 = TechnicalIndicatorEngine.calculateEmaSeries(closes, 21).takeLast(bars.size)
+    val high = bars.maxOf { it.high }
+    val low = bars.minOf { it.low }
+    Canvas(Modifier.fillMaxWidth().height(260.dp)) {
+        val step = size.width / bars.size
+        val range = (high - low).coerceAtLeast(1.0)
+        val pad = 14.dp.toPx()
+        fun y(price: Double) = (pad + (high - price) / range * (size.height - 2 * pad)).toFloat()
+        state.levels?.let { lv ->
+            listOf(lv.cprTop to Color.Gray, lv.cprBottom to Color.Gray, lv.r1 to Down, lv.s1 to Up)
+                .filter { it.first in low..high }
+                .forEach { (price, color) -> drawLine(color.copy(alpha = 0.6f), Offset(0f, y(price)), Offset(size.width, y(price))) }
+        }
+        bars.forEachIndexed { i, b ->
+            val x = step * i + step / 2
+            val color = if (b.close >= b.open) Up else Down
+            drawLine(color, Offset(x, y(b.high)), Offset(x, y(b.low)))
+            val top = y(maxOf(b.open, b.close))
+            drawRect(color, Offset(x - step * 0.35f, top), Size(step * 0.7f, (y(minOf(b.open, b.close)) - top).coerceAtLeast(1f)))
+            state.markers.filter { it.barTime >= b.timestampSec && it.barTime < b.timestampSec + 300 }.forEach { m ->
+                val tip = if (m.call) y(b.low) + 3f else y(b.high) - 3f
+                val base = if (m.call) tip + pad * 0.8f else tip - pad * 0.8f
+                val arrow = Path().apply {
+                    moveTo(x, tip)
+                    lineTo(x - pad * 0.45f, base)
+                    lineTo(x + pad * 0.45f, base)
+                    close()
+                }
+                drawPath(arrow, if (m.call) Color.Green else Color.Magenta)
+            }
+        }
+        listOf(ema9 to Color(0xFF42A5F5), ema21 to Color(0xFFFFB300)).forEach { (series, color) ->
+            for (i in 1 until series.size) {
+                if (series[i - 1].isFinite() && series[i].isFinite()) {
+                    drawLine(color, Offset(step * (i - 1) + step / 2, y(series[i - 1])), Offset(step * i + step / 2, y(series[i])), strokeWidth = 3f)
+                }
+            }
+        }
+    }
+    Text("Neela EMA 9, peela EMA 21. Hara teer BUY CE, gulabi teer BUY PE.", style = MaterialTheme.typography.labelSmall)
+}

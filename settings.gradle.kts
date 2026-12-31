@@ -25,3 +25,4 @@ dependencyResolutionManagement {
 rootProject.name = "GlobalMarketIQ"
 
 include(":app")
+include(":trendsetu")
