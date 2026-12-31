@@ -29,8 +29,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
-import com.example.data.local.MarketHistoryDatabase
 import com.example.data.remote.upstox.EncryptedUpstoxTokenStorage
+import com.example.data.remote.upstox.TrendSetuFutures
+import com.example.data.remote.upstox.UpstoxFuturesRow
 import com.example.data.remote.upstox.UpstoxHistoricalClient
 import com.example.data.remote.upstox.UpstoxInstrumentMasterManager
 import com.example.data.remote.upstox.UpstoxInstrumentMapping
@@ -46,6 +47,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -80,11 +82,22 @@ fun TrendSetuSection(chain: NiftyBankNiftyOptionsAnalysis?, onRefreshChain: () -
     LaunchedEffect(lifecycle) {
         val storage = EncryptedUpstoxTokenStorage(context)
         val client = UpstoxHistoricalClient(tokenStorage = storage)
-        val master = UpstoxInstrumentMasterManager(dao = MarketHistoryDatabase.getInstance(context).upstoxInstrumentDao())
+        val masterClient = UpstoxInstrumentMasterManager.defaultMasterHttpClient()
+        var futures: List<UpstoxFuturesRow> = emptyList()
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 refreshChain()
-                view = load(storage.isTokenConfigured(), client, master, latestChain, latestTrades)
+                if (TrendSetuFutures.nearest(futures, System.currentTimeMillis()) == null) {
+                    futures = try {
+                        withContext(Dispatchers.IO) { TrendSetuFutures.download(masterClient) }
+                    } catch (e: IOException) {
+                        emptyList()
+                    }
+                }
+                view = load(
+                    storage.isTokenConfigured(), client,
+                    TrendSetuFutures.nearest(futures, System.currentTimeMillis()), latestChain, latestTrades
+                )
                 delay(60_000L)
             }
         }
@@ -178,13 +191,14 @@ fun TrendSetuSection(chain: NiftyBankNiftyOptionsAnalysis?, onRefreshChain: () -
 private suspend fun load(
     hasToken: Boolean,
     client: UpstoxHistoricalClient,
-    master: UpstoxInstrumentMasterManager,
+    future: UpstoxFuturesRow?,
     chain: NiftyBankNiftyOptionsAnalysis?,
     trades: List<TrendSetuPaper.Position>
 ): TrendSetuView {
     if (!hasToken) return TrendSetuView(message = "Settings me Upstox Analytics Token daalein.")
-    val future = master.resolveNearestNiftyFutures()
-        ?: return TrendSetuView(message = "NIFTY futures contract nahi mila. App me instrument sync hone dein.")
+    if (future == null) {
+        return TrendSetuView(message = "NIFTY futures ki list download nahi hui. Internet check karein; 1 minute me dobara koshish hogi.")
+    }
     val spotKey = UpstoxInstrumentMapping.UPSTOX_KEY_NIFTY_50
     suspend fun bars(key: String, tf: ChartTimeframe) = client.fetchStockChartCandles(key, tf, forceRefresh = true).bars
     val spot3 = bars(spotKey, ChartTimeframe.M3)
