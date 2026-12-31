@@ -1,0 +1,53 @@
+name: TrendSetu Backtest
+
+on:
+  push:
+    branches: [ trendsetu ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backtest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - name: Prepare placeholder Firebase config and debug keystore
+        run: |
+          if ! grep -q '"client_type"[[:space:]]*:[[:space:]]*3' app/google-services.json 2>/dev/null; then
+            cat > app/google-services.json <<'JSON'
+          {"project_info":{"project_number":"100000000000","project_id":"ci-placeholder"},
+           "client":[{"client_info":{"mobilesdk_app_id":"1:100000000000:android:0000000000000000000000",
+           "android_client_info":{"package_name":"com.aistudio.indiauswatch.k7m4px"}},
+           "oauth_client":[{"client_id":"100000000000-ci-placeholder","client_type":3}],
+           "api_key":[{"current_key":"CI_PLACEHOLDER_KEY_NOT_REAL"}]}],"configuration_version":"1"}
+          JSON
+          fi
+          [ -f debug.keystore ] || keytool -genkeypair -keystore debug.keystore -storepass android \
+            -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug"
+      - name: Download candles
+        env:
+          UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
+        run: |
+          if [ -z "$UPSTOX_ANALYTICS_TOKEN" ]; then
+            echo "::warning::UPSTOX_ANALYTICS_TOKEN secret is missing, so only the unit tests run."
+          else
+            python3 scripts/trendsetu_fetch.py "$RUNNER_TEMP/candles"
+          fi
+      - name: Run TrendSetu tests and backtest
+        env:
+          TRENDSETU_DATA: ${{ runner.temp }}/candles
+        run: gradle :app:testDebugUnitTest --tests 'com.example.TrendSetu*' --no-build-cache --no-configuration-cache
+      - name: Show report
+        run: |
+          if [ -f "$RUNNER_TEMP/candles/report.txt" ]; then
+            cat "$RUNNER_TEMP/candles/report.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
