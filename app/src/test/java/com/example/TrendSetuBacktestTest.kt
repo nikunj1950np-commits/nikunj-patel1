@@ -39,10 +39,21 @@ class TrendSetuBacktestTest {
                 .add(B.Quote(c[3].toLong(), c[4].toDouble(), c[5].toDouble(), c[6].toDouble(), c[7].toDouble()))
         }
         chain.values.forEach { quotes -> quotes.sortBy { it.time } }
-        val model = B.premiumExit(chain)
-        return listOf("TrendSetu" to B.trendSetu, "Simple Rules" to B.simpleRules).joinToString("") { (name, strategy) ->
-            "\nOPTION PREMIUM " + B.report(name, data, B.run(data, strategy, model), model)
-        } + "\nPremium lines: ATM option, SL 20%, target 40%, cost 2 rupees per unit; points are premium rupees."
+        val normal = B.premiumExit(chain)
+        val wide = B.premiumExit(chain, stopFraction = 0.75, targetFraction = 1.50)
+        val variants = listOf(
+            Triple("Current", B.trendSetu, normal),
+            Triple("Morning only (before 11:15)", B.trendSetuWith(lastEntryMin = 11 * 60 + 15), normal),
+            Triple("ADX above 25", B.trendSetuWith(adxMin = 25.0), normal),
+            Triple("SL 25% target 50%", B.trendSetu, wide),
+            Triple("Simple Rules", B.simpleRules, normal)
+        )
+        // 1 November 2026, 00:00 IST
+        val cut = 1_793_471_400L
+        return variants.joinToString("") { (name, strategy, model) ->
+            val trades = B.run(data, strategy, model)
+            "\nOPTION PREMIUM " + B.report(name, data, trades, model) + " || " + B.split(data, trades, cut)
+        } + "\nATM option, cost 2 rupees per unit; points are premium rupees. SL 20% and target 40% unless named."
     }
 
     @Test

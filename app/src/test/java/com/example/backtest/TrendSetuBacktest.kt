@@ -52,7 +52,11 @@ object TrendSetuBacktest {
      * Buys the ATM option of the nearest expiry at the entry bar's open. A bar that opens below the
      * stop fills at the open; a bar touching both levels counts as the stop.
      */
-    fun premiumExit(chain: Map<Contract, List<Quote>>): ExitModel {
+    fun premiumExit(
+        chain: Map<Contract, List<Quote>>,
+        stopFraction: Double = TrendSetuSignalEngine.SL_FRACTION,
+        targetFraction: Double = TrendSetuSignalEngine.TARGET_FRACTION
+    ): ExitModel {
         val expiries = chain.keys.map { it.expiryDay }.distinct().sorted()
         return ExitModel model@{ data, from, call ->
             val start = data.spot3[from].timestampSec
@@ -63,8 +67,8 @@ object TrendSetuBacktest {
             if (i < 0) return@model null
             val entry = quotes[i].open
             if (entry <= 0) return@model null
-            val stop = TrendSetuSignalEngine.stopLoss(entry)
-            val target = TrendSetuSignalEngine.target(entry)
+            val stop = entry * stopFraction
+            val target = entry * targetFraction
             var price: Double
             while (true) {
                 val b = quotes[i]
@@ -116,7 +120,8 @@ object TrendSetuBacktest {
         return bars.subList(maxOf(0, lo - keep), lo)
     }
 
-    val trendSetu = Strategy { d, now, trades, pnl, expiry ->
+    fun trendSetuWith(adxMin: Double = TrendSetuSignalEngine.ADX_MIN, lastEntryMin: Int = 24 * 60) = Strategy { d, now, trades, pnl, expiry ->
+        if (minute(now) >= lastEntryMin) return@Strategy null
         val prev = d.daily.lastOrNull { day(it.timestampSec) < day(now) } ?: return@Strategy null
         val r = TrendSetuSignalEngine.evaluate(
             spot3m = upTo(d.spot3, 3, now),
@@ -127,7 +132,8 @@ object TrendSetuBacktest {
             nowSec = now,
             tradesToday = trades,
             dayPnlPct = pnl,
-            isExpiryDay = expiry
+            isExpiryDay = expiry,
+            adxMin = adxMin
         )
         when (r.signal) {
             TrendSetuSignalEngine.Signal.BUY_CE -> true
@@ -135,6 +141,8 @@ object TrendSetuBacktest {
             else -> null
         }
     }
+
+    val trendSetu = trendSetuWith()
 
     /** The older -4..+4 rules already in the app, for comparison. */
     val simpleRules = Strategy { d, now, trades, pnl, expiry ->
@@ -243,6 +251,14 @@ object TrendSetuBacktest {
         }
         if (both.isEmpty()) return 0.0
         return (1..runs).map { both.sumOf { p -> if (random.nextBoolean()) p.first else p.second } / both.size }.average()
+    }
+
+    /** Trades before and from [cut], so a change can be judged on months it was not picked on. */
+    fun split(data: Data, trades: List<Trade>, cut: Long): String {
+        val (early, late) = trades.partition { data.spot3[it.entryIndex].timestampSec < cut }
+        fun part(t: List<Trade>) = if (t.isEmpty()) "no trades" else
+            "${t.size} trades, ${"%.1f".format(t.sumOf { it.riskUnits })}%"
+        return "Jul-Oct ${part(early)} | Nov-Dec ${part(late)}"
     }
 
     fun report(name: String, data: Data, trades: List<Trade>, model: ExitModel = indexExit): String {

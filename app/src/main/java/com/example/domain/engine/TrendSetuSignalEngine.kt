@@ -162,7 +162,8 @@ object TrendSetuSignalEngine {
         nowSec: Long,
         tradesToday: Int,
         dayPnlPct: Double,
-        isExpiryDay: Boolean
+        isExpiryDay: Boolean,
+        adxMin: Double = ADX_MIN
     ): Result {
         val minute = (((nowSec + IST_OFFSET_SEC) % DAY_SEC) / 60).toInt()
         if (minute < ENTRY_START_MIN || minute >= ENTRY_END_MIN) return waiting("No-trade time")
@@ -216,7 +217,7 @@ object TrendSetuSignalEngine {
             if (if (ce) rsi > 55 else rsi < 45) total += 15
             if (st == ce) total += 15
             val di = if (ce) adx.plusDi > adx.minusDi else adx.minusDi > adx.plusDi
-            if (adx.adx > ADX_MIN && di) total += 10
+            if (adx.adx > adxMin && di) total += 10
             // Volume confirms only the side the candle moved towards.
             if (highVolume && (if (ce) last.close > last.open else last.close < last.open)) total += 10
             val broke = if (ce) {
@@ -243,7 +244,7 @@ object TrendSetuSignalEngine {
         )
 
         val blockers = buildList {
-            if (adx.adx <= ADX_MIN) add("ADX is not above 20")
+            if (adx.adx <= adxMin) add("ADX is not above ${adxMin.roundToInt()}")
             val diAgrees = if (side == Side.CE) adx.plusDi > adx.minusDi else adx.minusDi > adx.plusDi
             if (!diAgrees) add("+DI/-DI direction does not agree")
             if (last.close >= lv.cprBottom && last.close <= lv.cprTop) add("Price is inside CPR")
