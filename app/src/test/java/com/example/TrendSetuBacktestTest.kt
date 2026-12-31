@@ -29,6 +29,37 @@ class TrendSetuBacktestTest {
         assertEquals(setOf(5L, 11L), B.expiryDays(listOf(4L, 5L, 11L)))
     }
 
+    private fun premiumReport(dir: String, data: B.Data): String {
+        val file = File(dir, "opt.csv")
+        if (!file.exists()) return "\nOption premium backtest: no option data"
+        val chain = HashMap<B.Contract, MutableList<B.Quote>>()
+        file.forEachLine { line ->
+            val c = line.split(",")
+            chain.getOrPut(B.Contract(c[0].toLong(), c[1].toInt(), c[2] == "CE")) { mutableListOf() }
+                .add(B.Quote(c[3].toLong(), c[4].toDouble(), c[5].toDouble(), c[6].toDouble(), c[7].toDouble()))
+        }
+        chain.values.forEach { quotes -> quotes.sortBy { it.time } }
+        val model = B.premiumExit(chain)
+        return listOf("TrendSetu" to B.trendSetu, "Simple Rules" to B.simpleRules).joinToString("") { (name, strategy) ->
+            "\nOPTION PREMIUM " + B.report(name, data, B.run(data, strategy, model), model)
+        } + "\nPremium lines: ATM option, SL 20%, target 40%, cost 2 rupees per unit; points are premium rupees."
+    }
+
+    @Test
+    fun premiumStopFillsAtGapOpen() {
+        val start = 1_798_694_700L
+        val spot = listOf(
+            OhlcvBar(start - 180, 25_000.0, 25_001.0, 24_999.0, 25_000.0, 0),
+            OhlcvBar(start, 25_000.0, 25_001.0, 24_999.0, 25_000.0, 0),
+            OhlcvBar(start + 180, 25_000.0, 25_001.0, 24_999.0, 25_000.0, 0)
+        )
+        val data = B.Data(spot, emptyList(), emptyList(), emptyList(), emptyList())
+        val quotes = listOf(B.Quote(start, 100.0, 101.0, 95.0, 100.0), B.Quote(start + 180, 70.0, 75.0, 60.0, 65.0))
+        val model = B.premiumExit(mapOf(B.Contract((start + 19_800) / 86_400 + 5, 25_000, true) to quotes))
+        assertEquals(-32.0, model.exit(data, 1, true)!!.points, 0.001)
+        assertEquals(null, model.exit(data, 1, false))
+    }
+
     /** Runs only when TRENDSETU_DATA points to the CSV folder written by trendsetu_fetch.py. */
     @Test
     fun report() {
@@ -44,8 +75,8 @@ class TrendSetuBacktestTest {
             "Period ${days.first()} to ${days.last()}, ${days.size} trading days",
             B.report("TrendSetu", data, B.run(data, B.trendSetu)),
             B.report("Simple Rules", data, B.run(data, B.simpleRules)),
-            "Index points only: option theta and IV are not included."
-        ).joinToString("\n")
+            "The two lines above are index points: option theta and IV are not included."
+        ).joinToString("\n") + premiumReport(dir!!, data)
         println(text)
         File(dir!!, "report.txt").writeText(text + "\n")
     }

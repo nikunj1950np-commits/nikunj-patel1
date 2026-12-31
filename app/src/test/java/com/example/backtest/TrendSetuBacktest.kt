@@ -27,7 +27,68 @@ object TrendSetuBacktest {
         val daily: List<OhlcvBar>
     )
 
-    data class Trade(val entryIndex: Int, val call: Boolean, val points: Double)
+    data class Trade(val entryIndex: Int, val call: Boolean, val points: Double, val riskUnits: Double)
+
+    /** [points] is net of costs; [riskUnits] is -1 for a loss equal to the planned stop. */
+    data class Exit(val points: Double, val exitIndex: Int, val riskUnits: Double)
+
+    fun interface ExitModel {
+        /** Null when the trade cannot be priced. */
+        fun exit(data: Data, entryIndex: Int, call: Boolean): Exit?
+    }
+
+    val indexExit = ExitModel { data, from, call ->
+        val (points, at) = exitPoints(data.spot3, from, call)
+        Exit(points, at, points / (STOP_POINTS + COST_POINTS))
+    }
+
+    data class Quote(val time: Long, val open: Double, val high: Double, val low: Double, val close: Double)
+    data class Contract(val expiryDay: Long, val strike: Int, val call: Boolean)
+
+    /** Assumed round-trip brokerage, taxes and slippage, in premium rupees per unit. */
+    const val PREMIUM_COST = 2.0
+
+    /**
+     * Buys the ATM option of the nearest expiry at the entry bar's open. A bar that opens below the
+     * stop fills at the open; a bar touching both levels counts as the stop.
+     */
+    fun premiumExit(chain: Map<Contract, List<Quote>>): ExitModel {
+        val expiries = chain.keys.map { it.expiryDay }.distinct().sorted()
+        return ExitModel model@{ data, from, call ->
+            val start = data.spot3[from].timestampSec
+            val expiry = expiries.firstOrNull { it >= day(start) } ?: return@model null
+            val strike = Math.round(data.spot3[from - 1].close / 50).toInt() * 50
+            val quotes = chain[Contract(expiry, strike, call)] ?: return@model null
+            var i = quotes.indexOfFirst { it.time == start }
+            if (i < 0) return@model null
+            val entry = quotes[i].open
+            if (entry <= 0) return@model null
+            val stop = TrendSetuSignalEngine.stopLoss(entry)
+            val target = TrendSetuSignalEngine.target(entry)
+            var price: Double
+            while (true) {
+                val b = quotes[i]
+                if (b.low <= stop) {
+                    price = minOf(b.open, stop)
+                    break
+                }
+                if (b.high >= target) {
+                    price = maxOf(b.open, target)
+                    break
+                }
+                val next = quotes.getOrNull(i + 1)
+                if (next == null || day(next.time) != day(start) || minute(b.time) + 3 >= SQUARE_OFF_MIN) {
+                    price = b.close
+                    break
+                }
+                i++
+            }
+            val net = price - entry - PREMIUM_COST
+            var at = from
+            while (at + 1 < data.spot3.size && data.spot3[at].timestampSec < quotes[i].time) at++
+            Exit(net, at, net / (entry - stop + PREMIUM_COST))
+        }
+    }
 
     /** Returns true for CE, false for PE, null for no trade. */
     fun interface Strategy {
@@ -132,7 +193,7 @@ object TrendSetuBacktest {
         }
     }
 
-    fun run(data: Data, strategy: Strategy): List<Trade> {
+    fun run(data: Data, strategy: Strategy, model: ExitModel = indexExit): List<Trade> {
         val bars = data.spot3
         val expiry = expiryDays(bars.map { day(it.timestampSec) }.distinct())
         val futureDays = data.fut5.map { day(it.timestampSec) }.toSet()
@@ -157,27 +218,34 @@ object TrendSetuBacktest {
                 i++
                 continue
             }
-            val (points, exit) = exitPoints(bars, i + 1, call)
-            trades += Trade(i + 1, call, points)
+            val result = model.exit(data, i + 1, call)
+            if (result == null) {
+                i++
+                continue
+            }
+            trades += Trade(i + 1, call, result.points, result.riskUnits)
             count++
             // 1% of capital is risked per trade, so a full stop is -1%.
-            pnlPct += points / (STOP_POINTS + COST_POINTS)
-            i = exit + 1
+            pnlPct += result.riskUnits
+            i = maxOf(result.exitIndex, i + 1) + 1
         }
         return trades
     }
 
     /** Same entry times with a coin-toss direction, averaged over [runs]. */
-    fun randomBaseline(data: Data, trades: List<Trade>, runs: Int = 500): Double {
+    fun randomBaseline(data: Data, trades: List<Trade>, model: ExitModel = indexExit, runs: Int = 500): Double {
         if (trades.isEmpty()) return 0.0
         val random = Random(7)
-        val both = trades.map {
-            exitPoints(data.spot3, it.entryIndex, true).first to exitPoints(data.spot3, it.entryIndex, false).first
+        val both = trades.mapNotNull {
+            val up = model.exit(data, it.entryIndex, true)
+            val down = model.exit(data, it.entryIndex, false)
+            if (up == null || down == null) null else up.points to down.points
         }
+        if (both.isEmpty()) return 0.0
         return (1..runs).map { both.sumOf { p -> if (random.nextBoolean()) p.first else p.second } / both.size }.average()
     }
 
-    fun report(name: String, data: Data, trades: List<Trade>): String {
+    fun report(name: String, data: Data, trades: List<Trade>, model: ExitModel = indexExit): String {
         if (trades.isEmpty()) return "$name: no trades"
         val wins = trades.filter { it.points > 0 }
         val losses = trades.filter { it.points <= 0 }
@@ -186,6 +254,9 @@ object TrendSetuBacktest {
             "avg win ${"%.1f".format(wins.map { it.points }.average().takeUnless { it.isNaN() } ?: 0.0)}, " +
             "avg loss ${"%.1f".format(losses.map { it.points }.average().takeUnless { it.isNaN() } ?: 0.0)}, " +
             "expectancy ${"%.1f".format(expectancy)} points per trade after costs, " +
-            "random direction ${"%.1f".format(randomBaseline(data, trades))}, no trading 0.0"
+            "random direction ${"%.1f".format(randomBaseline(data, trades, model))}, no trading 0.0, " +
+            "total ${"%.1f".format(trades.sumOf { it.riskUnits })}% of capital at 1% risk per trade, " +
+            "first half ${"%.1f".format(trades.take(trades.size / 2).sumOf { it.riskUnits })}%, " +
+            "second half ${"%.1f".format(trades.drop(trades.size / 2).sumOf { it.riskUnits })}%"
     }
 }
