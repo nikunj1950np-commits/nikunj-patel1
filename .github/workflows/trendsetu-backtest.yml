@@ -50,4 +50,5 @@ jobs:
         run: |
           if [ -f "$RUNNER_TEMP/candles/report.txt" ]; then
             cat "$RUNNER_TEMP/candles/report.txt" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "::notice title=TrendSetu backtest::$(sed 's/%/%25/g' "$RUNNER_TEMP/candles/report.txt" | awk '{printf "%s%%0A", $0}')"
           fi
