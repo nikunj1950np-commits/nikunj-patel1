@@ -1,6 +1,13 @@
 package com.trendsetu
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
 import android.view.WindowManager
@@ -44,7 +51,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -63,24 +69,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         // Intraday use: the screen stays on while the app is open.
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        val model = ViewModelProvider(this)[TrendViewModel::class.java]
+        val model = TrendStore.get(this)
         setContent { MaterialTheme(colorScheme = darkColorScheme()) { App(model) } }
     }
 }
 
 private fun money(value: Double) = "%.1f".format(Locale.US, value)
 
-/** A price is usable only during market hours and if it was fetched in the last 90 seconds. */
-private fun Chain?.premium(strike: Int, side: String): Double? {
-    if (this == null) return null
-    val now = System.currentTimeMillis()
-    if (now - fetchedAtMs > 90_000 || istFormat("HHmm", now) !in "0915".."1529") return null
-    val row = rows.firstOrNull { it.strike == strike } ?: return null
-    return if (side == "CE") row.ceLtp else row.peLtp
-}
-
 @Composable
-private fun App(model: TrendViewModel) {
+private fun App(model: TrendStore) {
     val state by model.state.collectAsStateWithLifecycle()
     var tab by remember { mutableIntStateOf(0) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -120,7 +117,7 @@ private fun App(model: TrendViewModel) {
 }
 
 @Composable
-private fun SignalTab(state: UiState, model: TrendViewModel) {
+private fun SignalTab(state: UiState, model: TrendStore) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             "PAPER ONLY. Backtest (Jul-Dec 2026) me ghaata: capital -15.5%. Asli paisa mat lagao.",
@@ -140,13 +137,14 @@ private fun SignalTab(state: UiState, model: TrendViewModel) {
             }
         }
         if (state.updatedAtMs > 0) Text("Update: " + istFormat("dd MMM HH:mm:ss", state.updatedAtMs), style = MaterialTheme.typography.labelSmall)
+        AlertCard(state)
         TradeCard(state, model)
         if (state.bars.isNotEmpty()) Chart(state)
     }
 }
 
 @Composable
-private fun TradeCard(state: UiState, model: TrendViewModel) {
+private fun TradeCard(state: UiState, model: TrendStore) {
     val open = state.trades.lastOrNull { it.exit == null }
     if (open != null) {
         val ltp = state.openChain.premium(open.strike, open.side)
@@ -257,7 +255,7 @@ private fun ShareButton(closed: List<TrendSetuPaper.Position>) {
 }
 
 @Composable
-private fun SettingsTab(state: UiState, model: TrendViewModel) {
+private fun SettingsTab(state: UiState, model: TrendStore) {
     var token by remember { mutableStateOf("") }
     var failed by remember { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -273,6 +271,49 @@ private fun SettingsTab(state: UiState, model: TrendViewModel) {
         if (failed) Text("Token save nahi hua. Poora token dobara paste karein.", color = Down)
         if (state.hasToken) Button(onClick = { model.clearToken() }) { Text("Token hatao") }
         Text("Token phone me encrypted rehta hai. App sirf data padhta hai, order nahi lagata.", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun AlertCard(state: UiState) {
+    val context = LocalContext.current
+    var enabled by remember { mutableStateOf(AlertService.isEnabled(context)) }
+    var denied by remember { mutableStateOf(false) }
+    fun turnOn() {
+        AlertService.setEnabled(context, true)
+        enabled = true
+        denied = false
+        AlertService.startIfDue(context)
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) turnOn() else denied = true
+    }
+    // Opening the app on a market day restarts the alerts.
+    LaunchedEffect(state.hasToken) { if (state.hasToken) AlertService.startIfDue(context) }
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(if (enabled) "Alert CHALU" else "Alert band", fontWeight = FontWeight.Bold)
+            Text("BUY CE/PE, stop-loss, target aur 3:10 par notification. Har market din app ek baar kholein.", style = MaterialTheme.typography.bodySmall)
+            Button(onClick = {
+                if (enabled) {
+                    AlertService.stop(context)
+                    enabled = false
+                } else if (Build.VERSION.SDK_INT >= 33 &&
+                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    turnOn()
+                }
+            }) { Text(if (enabled) "Alert band karo" else "Alert chalu karo") }
+            if (enabled) {
+                Button(onClick = { AlertService.test(context) }) { Text("Test alert") }
+                Button(onClick = {
+                    context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}")))
+                }) { Text("Battery setting (Unrestricted karein)") }
+            }
+            if (denied) Text("Notification ki permission nahi mili. Phone settings me TrendSetu ko allow karein.", color = Down)
+        }
     }
 }
 

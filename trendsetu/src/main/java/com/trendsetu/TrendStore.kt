@@ -1,12 +1,11 @@
 package com.trendsetu
 
-import android.app.Application
 import android.content.Context
-import androidx.lifecycle.AndroidViewModel
 import com.example.data.remote.upstox.EncryptedUpstoxTokenStorage
 import com.example.domain.engine.OhlcvBar
 import com.example.domain.engine.TrendSetuPaper
 import com.example.domain.engine.TrendSetuSignalEngine
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,7 +34,24 @@ data class UiState(
     val updatedAtMs: Long = 0
 )
 
-class TrendViewModel(app: Application) : AndroidViewModel(app) {
+/** A price is usable only during market hours and if it was fetched in the last 90 seconds. */
+internal fun Chain?.premium(strike: Int, side: String): Double? {
+    if (this == null) return null
+    val now = System.currentTimeMillis()
+    if (now - fetchedAtMs > 90_000 || istFormat("HHmm", now) !in "0915".."1529") return null
+    val row = rows.firstOrNull { it.strike == strike } ?: return null
+    return if (side == "CE") row.ceLtp else row.peLtp
+}
+
+/** One shared copy of the data, used by the screen and by the alert service. */
+class TrendStore private constructor(app: Context) {
+    companion object {
+        @Volatile private var instance: TrendStore? = null
+        fun get(context: Context): TrendStore = instance ?: synchronized(this) {
+            instance ?: TrendStore(context.applicationContext).also { instance = it }
+        }
+    }
+
     private val storage = EncryptedUpstoxTokenStorage(app)
     private val api = UpstoxApi { storage.getAnalyticsToken() }
     private val prefs = app.getSharedPreferences("trendsetu_paper", Context.MODE_PRIVATE)
@@ -78,6 +94,8 @@ class TrendViewModel(app: Application) : AndroidViewModel(app) {
             mutable.update { it.copy(hasToken = false, message = "Settings me Upstox Analytics Token daalein.") }
             return@withLock
         }
+        // The screen and the alert service both poll; one fetch serves both.
+        if (state.value.message == null && System.currentTimeMillis() - state.value.updatedAtMs < 20_000) return@withLock
         try {
             withContext(Dispatchers.IO) { fetch() }
         } catch (e: IOException) {
@@ -85,6 +103,10 @@ class TrendViewModel(app: Application) : AndroidViewModel(app) {
             mutable.update { it.copy(message = "Data nahi mila: ${e.message}", result = null, chain = null, openChain = null) }
         } catch (e: JSONException) {
             mutable.update { it.copy(message = "Upstox ka jawab samajh nahi aaya.", result = null, chain = null, openChain = null) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            mutable.update { it.copy(message = "Data padhne me dikkat: ${e.javaClass.simpleName}", result = null, chain = null, openChain = null) }
         }
     }
 
