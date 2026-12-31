@@ -121,6 +121,7 @@ import com.example.ui.screens.MarketDecisionMakerScreen
 import com.example.ui.screens.StockDeepAnalysisScreen
 import com.example.ui.screens.StockScannerScreen
 import com.example.ui.screens.TradeConfirmationAndOptionsScreen
+import com.example.ui.screens.TrendSetuSection
 import com.example.ui.screens.WatchlistAndSettingsScreen
 import com.example.ui.theme.BullishEmerald
 import com.example.ui.theme.CarbonSurface
@@ -966,6 +967,12 @@ private fun IndiaUsWatchTerminalHost(
                                 },
                                 onSelectSensexExpiry = { exp ->
                                     viewModel.selectSensexOptionsExpiry(exp)
+                                },
+                                trendSetuContent = {
+                                    TrendSetuSection(
+                                        chain = uiState.niftyOptionsIntelligence,
+                                        onRefreshChain = { viewModel.refreshUpstoxOptionsIntelligence(forceRefresh = true) }
+                                    )
                                 }
                             )
 

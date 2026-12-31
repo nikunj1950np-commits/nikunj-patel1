@@ -94,7 +94,8 @@ fun TradeConfirmationAndOptionsScreen(
     onRefresh: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onSelectExpiry: (Boolean, String) -> Unit = { _, _ -> },
-    onSelectSensexExpiry: (String) -> Unit = {}
+    onSelectSensexExpiry: (String) -> Unit = {},
+    trendSetuContent: (@Composable () -> Unit)? = null
 ) {
     val isHindi = state.language == AppLanguage.HI
     var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) }
@@ -190,6 +191,10 @@ fun TradeConfirmationAndOptionsScreen(
                         )
                     }
                 }
+            }
+
+            if (selectedChainIdx == 0 && trendSetuContent != null) {
+                item(key = "trendsetu") { trendSetuContent() }
             }
 
             val chain: DerivativesChainSnapshot? = when (selectedChainIdx) {
