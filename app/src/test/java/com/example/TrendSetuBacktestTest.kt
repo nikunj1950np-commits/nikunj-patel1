@@ -39,7 +39,9 @@ class TrendSetuBacktestTest {
             OhlcvBar(c[0].toLong(), c[1].toDouble(), c[2].toDouble(), c[3].toDouble(), c[4].toDouble(), c[5].toLong())
         }
         val data = B.Data(load("spot3.csv"), load("spot5.csv"), load("spot15.csv"), load("fut5.csv"), load("day.csv"))
+        val days = data.fut5.map { java.time.Instant.ofEpochSecond(it.timestampSec + 19_800).toString().take(10) }.distinct()
         val text = listOf(
+            "Period ${days.first()} to ${days.last()}, ${days.size} trading days",
             B.report("TrendSetu", data, B.run(data, B.trendSetu)),
             B.report("Simple Rules", data, B.run(data, B.simpleRules)),
             "Index points only: option theta and IV are not included."
