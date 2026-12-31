@@ -19,6 +19,10 @@ object TrendSetuSignalEngine {
     const val MIN_SPOT_BARS = 35
     const val ENTRY_START_MIN = 9 * 60 + 30
     const val ENTRY_END_MIN = 15 * 60
+    const val LUNCH_START_MIN = 12 * 60
+    const val LUNCH_END_MIN = 13 * 60 + 15
+    const val MARKET_OPEN_MIN = 9 * 60 + 15
+    const val RISK_PER_TRADE_PCT = 1.0
     const val MAX_CANDLE_AGE_SEC = 10 * 60L
     const val SL_FRACTION = 0.80
     const val TARGET_FRACTION = 1.40
@@ -66,6 +70,30 @@ object TrendSetuSignalEngine {
             prevHigh = p.high,
             prevLow = p.low
         )
+    }
+
+    data class OpeningRange(val high: Double, val low: Double)
+
+    /** High and low of today's first 15 minutes, from 5 min bars. Null unless all three are present. */
+    fun openingRange(bars5m: List<OhlcvBar>, nowSec: Long): OpeningRange? {
+        val first = bars5m.filter {
+            val minute = ((it.timestampSec + IST_OFFSET_SEC) % DAY_SEC) / 60
+            istDay(it.timestampSec) == istDay(nowSec) && minute >= MARKET_OPEN_MIN && minute < ENTRY_START_MIN
+        }
+        if (first.size != 3) return null
+        return OpeningRange(first.maxOf { it.high }, first.minOf { it.low })
+    }
+
+    /**
+     * Lots that keep the loss at the stop-loss within [RISK_PER_TRADE_PCT] of capital and can be
+     * paid for. 0 means skip the trade. Charges and slippage are not included.
+     */
+    fun lots(capital: Double, entryPremium: Double, lotSize: Int): Int {
+        if (!(capital > 0) || !(entryPremium > 0) || lotSize <= 0) return 0
+        val riskPerLot = (entryPremium - stopLoss(entryPremium)) * lotSize
+        val byRisk = (capital * RISK_PER_TRADE_PCT / 100 / riskPerLot + 1e-9).toInt()
+        val byCash = (capital / (entryPremium * lotSize)).toInt()
+        return minOf(byRisk, byCash)
     }
 
     /** Wilder ADX. Needs at least 2 * period + 1 bars. */
@@ -138,6 +166,7 @@ object TrendSetuSignalEngine {
     ): Result {
         val minute = (((nowSec + IST_OFFSET_SEC) % DAY_SEC) / 60).toInt()
         if (minute < ENTRY_START_MIN || minute >= ENTRY_END_MIN) return waiting("No-trade time")
+        if (minute >= LUNCH_START_MIN && minute < LUNCH_END_MIN) return waiting("Lunch time: no new trades")
         if (isExpiryDay) return waiting("Expiry day: no new trades")
         if (tradesToday >= MAX_TRADES_PER_DAY) return waiting("Max trades reached today")
         if (!dayPnlPct.isFinite() || dayPnlPct <= -DAILY_LOSS_LIMIT_PCT) return waiting("Daily loss limit reached")
@@ -177,6 +206,7 @@ object TrendSetuSignalEngine {
         val highVolume = fut.volume > history.map { it.volume }.average()
 
         val lv = levels(previousDay)
+        val opening = openingRange(s5, nowSec) ?: return waiting("Opening range candles missing")
 
         fun score(side: Side): Int {
             val ce = side == Side.CE
@@ -190,9 +220,9 @@ object TrendSetuSignalEngine {
             // Volume confirms only the side the candle moved towards.
             if (highVolume && (if (ce) last.close > last.open else last.close < last.open)) total += 10
             val broke = if (ce) {
-                last.close > lv.r1 || last.close > lv.prevHigh
+                last.close > lv.r1 || last.close > lv.prevHigh || last.close > opening.high
             } else {
-                last.close < lv.s1 || last.close < lv.prevLow
+                last.close < lv.s1 || last.close < lv.prevLow || last.close < opening.low
             }
             if (broke) total += 5
             return total

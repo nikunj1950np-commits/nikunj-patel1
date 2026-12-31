@@ -108,6 +108,28 @@ class TrendSetuSignalEngineTest {
     }
 
     @Test
+    fun lunchTimeWaits() {
+        val lunch = now + 90 * 60
+        assertEquals(listOf("Lunch time: no new trades"), run(8.0, at = lunch).reasons)
+    }
+
+    @Test
+    fun openingRangeUsesFirstFifteenMinutes() {
+        val bars = trend(5, 8.0)
+        val firstThree = bars.subList(bars.size - 20, bars.size - 17)
+        val range = E.openingRange(bars, now)!!
+        assertEquals(firstThree.maxOf { it.high }, range.high, 0.001)
+        assertEquals(firstThree.minOf { it.low }, range.low, 0.001)
+    }
+
+    @Test
+    fun lotsStayWithinOnePercentRisk() {
+        // Stop is 20 points on a 100 premium, so one 65-quantity lot risks 1,300.
+        assertEquals(1, E.lots(capital = 200_000.0, entryPremium = 100.0, lotSize = 65))
+        assertEquals(0, E.lots(capital = 100_000.0, entryPremium = 100.0, lotSize = 65))
+    }
+
+    @Test
     fun oldCandlesWait() {
         val r = run(8.0, at = now + 30 * 60)
         assertEquals(listOf("Stale data"), r.reasons)
