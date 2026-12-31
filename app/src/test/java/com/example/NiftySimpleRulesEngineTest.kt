@@ -31,7 +31,7 @@ class NiftySimpleRulesEngineTest {
         ema9 = ema9, ema21 = ema21, rsi14 = rsi, macdHist = macd,
         openingRangeHigh = orh, openingRangeLow = orl, candleOpen = open, candleClose = close,
         candleVolume = volume, avgVolume = avgVolume, premium = premium, lotSize = 75,
-        capital = 200_000.0, tradesToday = tradesToday, dayPnlPct = dayPnl
+        capital = 300_000.0, tradesToday = tradesToday, dayPnlPct = dayPnl
     )
 
     @Test
@@ -83,10 +83,10 @@ class NiftySimpleRulesEngineTest {
 
     @Test
     fun riskTooSmallForOneLotReturnsWaitWithReason() {
-        // capital 200k * 1% = 2000; premium 120 -> risk per unit 30 -> 66 units < 75 lot
-        val d = E.evaluate(base(premium = 120.0).copy(capital = 200_000.0, lotSize = 75).let { it })
-        assertEquals(E.Action.CE, d.action)
-        val small = E.evaluate(base(premium = 120.0).copy(capital = 100_000.0))
+        // 3,00,000 * 1% = 3000; premium 120 -> risk per unit 30 -> 100 units -> 1 lot of 75: allowed
+        assertEquals(E.Action.CE, E.evaluate(base(premium = 120.0)).action)
+        // 2,00,000 * 1% = 2000 -> 66 units < 75: cannot buy one lot
+        val small = E.evaluate(base(premium = 120.0).copy(capital = 200_000.0))
         assertEquals(E.Action.WAIT, small.action)
         assertNull(small.stopLossPremium)
         assertTrue(small.reasons.first().contains("cannot buy one lot"))
