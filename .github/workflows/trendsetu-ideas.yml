@@ -1,0 +1,20 @@
+name: TrendSetu Ideas
+
+on:
+  push:
+    branches: [ trendsetu ]
+    paths: [ scripts/trendsetu_ideas.py, .github/workflows/trendsetu-ideas.yml ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ideas:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test ideas on several years of candles
+        env:
+          UPSTOX_ANALYTICS_TOKEN: ${{ secrets.UPSTOX_ANALYTICS_TOKEN }}
+        run: python3 scripts/trendsetu_ideas.py
