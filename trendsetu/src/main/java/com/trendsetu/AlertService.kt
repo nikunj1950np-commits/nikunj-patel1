@@ -131,7 +131,7 @@ class AlertService : Service() {
                 val state = store.state.value
                 failures = if (state.message == null) 0 else failures + 1
                 check(state, failures)
-                val text = state.message ?: "Signal: ${state.result?.signal?.name?.replace('_', ' ')} (${istFormat("HH:mm", state.updatedAtMs)})"
+                val text = state.message ?: "${state.market.name} signal: ${state.result?.signal?.name?.replace('_', ' ')} (${istFormat("HH:mm", state.updatedAtMs)})"
                 manager(this).notify(STATUS_ID, status(text))
             } else {
                 manager(this).notify(STATUS_ID, status("9:15 ka intezar"))
@@ -148,27 +148,29 @@ class AlertService : Service() {
         val sent = JSONObject(saved.getString("sent", "{}") ?: "{}")
         val map = sent.keys().asSequence().filter { it.startsWith(date) }.associateWith { sent.getInt(it) }
         val open = state.trades.lastOrNull { it.exit == null }
+        val name = state.market.name
+        val id = "$date $name"
         val alerts = TrendSetuAlerts.due(
-            date, minute, state.result?.signal, state.result?.atmStrike, open,
+            id, minute, state.result?.signal, state.result?.atmStrike, open,
             open?.let { state.openChain.premium(it.strike, it.side) }, map
         ).toMutableList()
         // Only a fresh breakout is announced, once a day, and not while a trade is open.
         val orb = state.breakout
-        if (orb != null && open == null && "$date|ORB" !in map &&
+        if (orb != null && open == null && "$id|ORB" !in map &&
             System.currentTimeMillis() / 1000 - orb.closedAtSec < 600
         ) {
             alerts += TrendSetuAlerts.Alert(
-                "$date|ORB", "ORB breakout: ${orb.side} (paper)",
-                "NIFTY ${orb.close.toInt()}, SL ${orb.stop.toInt()}, target ${orb.target.toInt()}"
+                "$id|ORB", "ORB breakout: ${orb.side} (paper)",
+                "$name ${orb.close.toInt()}, SL ${orb.stop.toInt()}, target ${orb.target.toInt()}"
             )
         }
-        if (failures >= 4 && "$date|DATA" !in map) {
-            alerts += TrendSetuAlerts.Alert("$date|DATA", "TrendSetu: data nahi aa raha", state.message.orEmpty())
+        if (failures >= 4 && "$id|DATA" !in map) {
+            alerts += TrendSetuAlerts.Alert("$id|DATA", "TrendSetu: data nahi aa raha", state.message.orEmpty())
         }
         if (alerts.isEmpty()) return
         val updated = JSONObject(map as Map<*, *>)
         alerts.forEach {
-            notifyAlert(this, it.title, it.text, it.key.substringAfter('|').hashCode())
+            notifyAlert(this, "$name: ${it.title}", it.text, "$name ${it.key.substringAfter('|')}".hashCode())
             updated.put(it.key, minute)
         }
         saved.edit().putString("sent", updated.toString()).apply()

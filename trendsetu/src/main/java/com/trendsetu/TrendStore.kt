@@ -22,6 +22,7 @@ import java.io.IOException
 data class Marker(val barTime: Long, val call: Boolean)
 
 data class UiState(
+    val market: Market = Market.NIFTY,
     val hasToken: Boolean = false,
     val message: String? = "Data aa raha hai...",
     val result: TrendSetuSignalEngine.Result? = null,
@@ -61,13 +62,15 @@ class TrendStore private constructor(app: Context) {
     private val prefs = app.getSharedPreferences("trendsetu_paper", Context.MODE_PRIVATE)
     private val lock = Mutex()
     private val mutable = MutableStateFlow(
-        UiState(hasToken = storage.isTokenConfigured(), trades = load(prefs.getString("trades", null)))
+        UiState(
+            market = Market.values().firstOrNull { it.name == prefs.getString("market", null) } ?: Market.NIFTY,
+            hasToken = storage.isTokenConfigured(), trades = load(prefs.getString("trades", null)))
     )
     val state = mutable.asStateFlow()
 
-    private var future: Pair<String, Long>? = null
+    private val futures = HashMap<Market, Pair<String, Long>>()
     private val pastCandles = HashMap<String, List<OhlcvBar>>()
-    private var contracts: Contracts? = null
+    private val contracts = HashMap<Market, Contracts>()
     private var cacheDay = ""
 
     fun saveToken(token: String): Boolean {
@@ -79,6 +82,15 @@ class TrendStore private constructor(app: Context) {
     fun clearToken() {
         storage.clearAnalyticsToken()
         mutable.update { it.copy(hasToken = false, result = null, bars = emptyList(), chain = null, openChain = null) }
+    }
+
+    /** Switching is blocked while a paper trade is open, so its price and alerts keep working. */
+    suspend fun setMarket(market: Market) = lock.withLock {
+        if (state.value.market == market || state.value.trades.any { it.exit == null }) return@withLock
+        prefs.edit().putString("market", market.name).apply()
+        mutable.update {
+            UiState(market = market, hasToken = it.hasToken, trades = it.trades)
+        }
     }
 
     fun addTrade(position: TrendSetuPaper.Position) = store(state.value.trades + position)
@@ -117,14 +129,15 @@ class TrendStore private constructor(app: Context) {
     /** Latest NIFTY price only, cheap enough to poll every few seconds while the screen is open. */
     suspend fun refreshQuote() {
         if (!storage.isTokenConfigured()) return
+        val market = state.value.market
         val quote = try {
-            withContext(Dispatchers.IO) { api.quote() }
+            withContext(Dispatchers.IO) { api.quote(market) }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             null // An old price is dropped instead of being shown as live.
         }
-        mutable.update { it.copy(quote = quote) }
+        mutable.update { if (it.market == market) it.copy(quote = quote) else it }
     }
 
     private fun candles(key: String, minutes: Int, days: Int, now: Long): List<OhlcvBar> {
@@ -133,39 +146,40 @@ class TrendStore private constructor(app: Context) {
     }
 
     private fun fetch() {
+        val market = state.value.market
         val now = System.currentTimeMillis()
         val today = istFormat("yyyy-MM-dd", now)
         if (today != cacheDay) {
             pastCandles.clear()
-            contracts = null
-            future = null
+            contracts.clear()
+            futures.clear()
             cacheDay = today
         }
-        val fut = future?.takeIf { it.second >= now } ?: api.niftyFuture(now).also { future = it }
-        val info = contracts ?: api.contracts(today).also { contracts = it }
+        val fut = futures[market]?.takeIf { it.second >= now } ?: api.future(market, now).also { futures[market] = it }
+        val info = contracts[market] ?: api.contracts(market, today).also { contracts[market] = it }
         val expiry = info.expiries.firstOrNull() ?: throw IOException("Option expiry nahi mili")
 
-        val spot3 = candles(NIFTY_KEY, 3, 7, now)
-        val spot5 = candles(NIFTY_KEY, 5, 14, now)
-        val spot15 = candles(NIFTY_KEY, 15, 28, now)
+        val spot3 = candles(market.key, 3, 7, now)
+        val spot5 = candles(market.key, 5, 14, now)
+        val spot15 = candles(market.key, 15, 28, now)
         val fut5 = candles(fut.first, 5, 14, now)
-        val daily = pastCandles.getOrPut("day") { api.history(NIFTY_KEY, "days", 1, 20, now) }
+        val daily = pastCandles.getOrPut("${market.key}|day") { api.history(market.key, "days", 1, 20, now) }
             .sortedBy { it.timestampSec }
         val previousBar = daily.lastOrNull { istFormat("yyyy-MM-dd", it.timestampSec * 1000) < today }
             ?: throw IOException("Pichhle din ka data nahi mila")
         val previous = TrendSetuSignalEngine.PreviousDay(previousBar.high, previousBar.low, previousBar.close)
 
-        val chain = api.chain(expiry)
+        val chain = api.chain(market, expiry)
         val open = state.value.trades.lastOrNull { it.exit == null }
         val openChain = when {
             open == null -> null
             open.expiry == expiry -> chain
-            open.expiry >= today -> api.chain(open.expiry)
+            open.expiry >= today -> api.chain(market, open.expiry)
             else -> null
         }
 
         fun evaluate(at: Long, count: Int, pnl: Double) = TrendSetuSignalEngine.evaluate(
-            spot3, spot5, spot15, fut5, previous, at, count, pnl, expiry == today
+            spot3, spot5, spot15, fut5, previous, at, count, pnl, expiry == today, strikeStep = market.strikeStep
         )
         val markers = mutableListOf<Marker>()
         var last: TrendSetuSignalEngine.Signal? = null
@@ -196,7 +210,7 @@ class TrendStore private constructor(app: Context) {
         list.forEach { p ->
             put(JSONObject().apply {
                 put("date", p.date); put("side", p.side); put("strike", p.strike); put("expiry", p.expiry)
-                put("entry", p.entry); put("quantity", p.quantity); p.exit?.let { put("exit", it) }; put("tag", p.tag)
+                put("entry", p.entry); put("quantity", p.quantity); p.exit?.let { put("exit", it) }; put("tag", p.tag); put("index", p.index)
             })
         }
     }.toString()
@@ -208,7 +222,7 @@ class TrendStore private constructor(app: Context) {
             TrendSetuPaper.Position(
                 o.getString("date"), o.getString("side"), o.getInt("strike"), o.getString("expiry"),
                 o.getDouble("entry"), o.getInt("quantity"), if (o.has("exit")) o.getDouble("exit") else null,
-                o.optString("tag", "SCORE")
+                o.optString("tag", "SCORE"), o.optString("index", "NIFTY")
             )
         }
     } catch (e: JSONException) {

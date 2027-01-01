@@ -13,7 +13,8 @@ object TrendSetuPaper {
         val entry: Double,
         val quantity: Int,
         val exit: Double? = null,
-        val tag: String = "SCORE"
+        val tag: String = "SCORE",
+        val index: String = "NIFTY"
     )
 
     fun netPnl(p: Position): Double = p.exit?.let { (it - p.entry - COST) * p.quantity } ?: 0.0

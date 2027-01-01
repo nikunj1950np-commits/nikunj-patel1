@@ -163,7 +163,8 @@ object TrendSetuSignalEngine {
         tradesToday: Int,
         dayPnlPct: Double,
         isExpiryDay: Boolean,
-        adxMin: Double = ADX_MIN
+        adxMin: Double = ADX_MIN,
+        strikeStep: Int = STRIKE_STEP
     ): Result {
         val minute = (((nowSec + IST_OFFSET_SEC) % DAY_SEC) / 60).toInt()
         if (minute < ENTRY_START_MIN || minute >= ENTRY_END_MIN) return waiting("No-trade time")
@@ -240,7 +241,7 @@ object TrendSetuSignalEngine {
 
         fun result(signal: Signal) = Result(
             signal, side, ceScore, peScore, reasons, warnings,
-            (last.close / STRIKE_STEP).roundToInt() * STRIKE_STEP
+            (last.close / strikeStep).roundToInt() * strikeStep
         )
 
         val blockers = buildList {

@@ -16,8 +16,13 @@ import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.zip.GZIPInputStream
 
-const val NIFTY_KEY = "NSE_INDEX|Nifty 50"
-private const val MASTER_URL = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
+private const val MASTER_URL = "https://assets.upstox.com/market-quote/instruments/exchange/"
+
+/** The index names double as the futures symbol prefix. */
+enum class Market(val key: String, val exchange: String, val strikeStep: Int) {
+    NIFTY("NSE_INDEX|Nifty 50", "NSE", 50),
+    SENSEX("BSE_INDEX|SENSEX", "BSE", 100)
+}
 
 fun istFormat(pattern: String, ms: Long): String = SimpleDateFormat(pattern, Locale.US)
     .apply { timeZone = TimeZone.getTimeZone("Asia/Kolkata") }
@@ -81,17 +86,17 @@ class UpstoxApi(private val token: () -> String?) {
     fun today(key: String, minutes: Int): List<OhlcvBar> =
         candles("https://api.upstox.com/v3/historical-candle/intraday/${encoded(key)}/minutes/$minutes")
 
-    fun quote(): Quote {
+    fun quote(market: Market): Quote {
         val url = "https://api.upstox.com/v3/market-quote/ltp".toHttpUrl().newBuilder()
-            .addQueryParameter("instrument_key", NIFTY_KEY).build()
+            .addQueryParameter("instrument_key", market.key).build()
         val rows = data(url.toString()) as JSONObject
         val row = rows.getJSONObject(rows.keys().next())
         return Quote(row.getDouble("last_price"), row.optDouble("cp").takeIf { it > 0 }, System.currentTimeMillis())
     }
 
-    fun contracts(todayIst: String): Contracts {
+    fun contracts(market: Market, todayIst: String): Contracts {
         val url = "https://api.upstox.com/v2/option/contract".toHttpUrl().newBuilder()
-            .addQueryParameter("instrument_key", NIFTY_KEY).build()
+            .addQueryParameter("instrument_key", market.key).build()
         val rows = data(url.toString()) as org.json.JSONArray
         val all = (0 until rows.length()).map { rows.getJSONObject(it) }
         return Contracts(
@@ -100,9 +105,9 @@ class UpstoxApi(private val token: () -> String?) {
         )
     }
 
-    fun chain(expiry: String): Chain {
+    fun chain(market: Market, expiry: String): Chain {
         val url = "https://api.upstox.com/v2/option/chain".toHttpUrl().newBuilder()
-            .addQueryParameter("instrument_key", NIFTY_KEY)
+            .addQueryParameter("instrument_key", market.key)
             .addQueryParameter("expiry_date", expiry).build()
         val rows = data(url.toString()) as org.json.JSONArray
         var spot = 0.0
@@ -120,9 +125,9 @@ class UpstoxApi(private val token: () -> String?) {
         return Chain(expiry, spot, strikes, System.currentTimeMillis())
     }
 
-    /** Instrument key of the nearest NIFTY 50 future, from the public instrument master. */
-    fun niftyFuture(nowMs: Long): Pair<String, Long> {
-        client.newCall(Request.Builder().url(MASTER_URL).build()).execute().use { response ->
+    /** Instrument key of the nearest future of the index, from the public instrument master. */
+    fun future(market: Market, nowMs: Long): Pair<String, Long> {
+        client.newCall(Request.Builder().url("$MASTER_URL${market.exchange}.json.gz").build()).execute().use { response ->
             if (!response.isSuccessful) throw IOException("Instrument list HTTP ${response.code}")
             var best: Pair<String, Long>? = null
             val stream = GZIPInputStream(response.body!!.byteStream())
@@ -149,13 +154,13 @@ class UpstoxApi(private val token: () -> String?) {
                         }
                     }
                     reader.endObject()
-                    if (segment == "NSE_FO" && type == "FUT" && symbol.startsWith("NIFTY ") &&
+                    if (segment == "${market.exchange}_FO" && type == "FUT" && symbol.startsWith("${market.name} ") &&
                         expiry >= nowMs && expiry < (best?.second ?: Long.MAX_VALUE)
                     ) best = key to expiry
                 }
                 reader.endArray()
             }
-            return best ?: throw IOException("NIFTY future nahi mila")
+            return best ?: throw IOException("${market.name} future nahi mila")
         }
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -40,6 +41,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -61,6 +63,7 @@ import com.example.domain.engine.TechnicalIndicatorEngine
 import com.example.domain.engine.TrendSetuPaper
 import com.example.domain.engine.TrendSetuSignalEngine
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 
@@ -117,8 +120,9 @@ private fun App(model: TrendStore) {
         }
     }) { padding ->
         LazyColumn(Modifier.padding(padding).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            item { Text("TrendSetu  |  NIFTY 50 intraday", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 8.dp)) }
-            item { PriceHeader(state.quote) }
+            item { Text("TrendSetu  |  intraday", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 8.dp)) }
+            item { MarketSwitch(state, model) }
+            item { PriceHeader(state.market, state.quote) }
             state.message?.let { item { Text(it) } }
             when (tab) {
                 0 -> item { SignalTab(state, model) }
@@ -134,9 +138,35 @@ private fun App(model: TrendStore) {
 }
 
 @Composable
-private fun PriceHeader(quote: Quote?) {
+private fun MarketSwitch(state: UiState, model: TrendStore) {
+    val scope = rememberCoroutineScope()
+    val locked = state.trades.any { it.exit == null }
+    Column {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Market.values().forEach { market ->
+                FilterChip(
+                    selected = state.market == market,
+                    enabled = !locked || state.market == market,
+                    onClick = {
+                        scope.launch {
+                            model.setMarket(market)
+                            model.refreshQuote()
+                            model.refresh()
+                        }
+                    },
+                    label = { Text(market.name) }
+                )
+            }
+        }
+        if (locked) Text("Index badalne ke liye pehle khula paper trade band karein.", style = MaterialTheme.typography.labelSmall)
+        if (state.market == Market.SENSEX) Text("SENSEX par ye rules test nahi hue.", style = MaterialTheme.typography.labelSmall, color = Down)
+    }
+}
+
+@Composable
+private fun PriceHeader(market: Market, quote: Quote?) {
     if (quote == null) {
-        Text("NIFTY price: -")
+        Text("${market.name} price: -")
         return
     }
     val change = quote.previousClose?.let { quote.price - it }
@@ -144,7 +174,7 @@ private fun PriceHeader(quote: Quote?) {
     val open = istFormat("HHmm", now) in "0915".."1529" && istFormat("EEE", now) !in listOf("Sat", "Sun")
     Column {
         Text(
-            "NIFTY ${money(quote.price)}" + (change?.let { "  (${if (it >= 0) "+" else ""}${money(it)})" } ?: ""),
+            "${market.name} ${money(quote.price)}" + (change?.let { "  (${if (it >= 0) "+" else ""}${money(it)})" } ?: ""),
             color = if ((change ?: 0.0) >= 0) Up else Down,
             style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold
         )
@@ -227,7 +257,7 @@ private fun TradeCard(state: UiState, model: TrendStore) {
             Text("$strike $side @ ${money(ltp)} (expiry ${chain.expiry})")
             Text("SL ${money(TrendSetuSignalEngine.stopLoss(ltp))} | Target ${money(TrendSetuSignalEngine.target(ltp))}")
             Button(onClick = {
-                model.addTrade(TrendSetuPaper.Position(istFormat("yyyy-MM-dd", System.currentTimeMillis()), side, strike, chain.expiry, ltp, lot))
+                model.addTrade(TrendSetuPaper.Position(istFormat("yyyy-MM-dd", System.currentTimeMillis()), side, strike, chain.expiry, ltp, lot, null, "SCORE", state.market.name))
             }) { Text("Paper trade likho (1 lot)") }
         }
     }
@@ -283,7 +313,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.tradesTab(state: UiSt
     items(closed.reversed()) { p ->
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(10.dp)) {
-                Text("${p.date}  ${p.strike} ${p.side}  ${p.tag}")
+                Text("${p.date}  ${p.index} ${p.strike} ${p.side}  ${p.tag}")
                 Text(
                     "${money(p.entry)} -> ${money(p.exit ?: 0.0)}   Rs ${money(TrendSetuPaper.netPnl(p))}",
                     color = if (TrendSetuPaper.netPnl(p) > 0) Up else Down
@@ -297,8 +327,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.tradesTab(state: UiSt
 private fun ShareButton(closed: List<TrendSetuPaper.Position>) {
     val context = LocalContext.current
     Button(enabled = closed.isNotEmpty(), onClick = {
-        val csv = "Date,Side,Strike,Expiry,Entry,Exit,Quantity,Net,Type\n" + closed.joinToString("\n") {
-            "${it.date},${it.side},${it.strike},${it.expiry},${it.entry},${it.exit},${it.quantity},${TrendSetuPaper.netPnl(it)},${it.tag}"
+        val csv = "Date,Side,Strike,Expiry,Entry,Exit,Quantity,Net,Type,Index\n" + closed.joinToString("\n") {
+            "${it.date},${it.side},${it.strike},${it.expiry},${it.entry},${it.exit},${it.quantity},${TrendSetuPaper.netPnl(it)},${it.tag},${it.index}"
         }
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, csv)
         context.startActivity(Intent.createChooser(send, "Journal share karein"))
@@ -348,7 +378,7 @@ private fun BuyDialog(state: UiState, model: TrendStore, strike: Int, side: Stri
             TextButton(enabled = ready, onClick = {
                 if (chain != null && ltp != null && lot != null) {
                     val today = istFormat("yyyy-MM-dd", System.currentTimeMillis())
-                    model.addTrade(TrendSetuPaper.Position(today, side, strike, chain.expiry, ltp, lot, null, "MANUAL"))
+                    model.addTrade(TrendSetuPaper.Position(today, side, strike, chain.expiry, ltp, lot, null, "MANUAL", state.market.name))
                 }
                 close()
             }) { Text("Buy (paper)") }
@@ -375,14 +405,14 @@ private fun OrbCard(state: UiState, model: TrendStore) {
                     color = if (orb.side == "CE") Up else Down
                 )
                 val chain = state.chain
-                val strike = (Math.round(orb.close / 50) * 50).toInt()
+                val strike = (Math.round(orb.close / state.market.strikeStep) * state.market.strikeStep).toInt()
                 val ltp = chain.premium(strike, orb.side)
                 val lot = state.lotSize
-                val taken = state.trades.any { it.exit == null || (it.date == today && it.tag == "ORB") }
+                val taken = state.trades.any { it.exit == null || (it.date == today && it.tag == "ORB" && it.index == state.market.name) }
                 val fresh = System.currentTimeMillis() / 1000 - orb.closedAtSec < 600
                 if (fresh && !taken && chain != null && ltp != null && lot != null) {
                     Button(onClick = {
-                        model.addTrade(TrendSetuPaper.Position(today, orb.side, strike, chain.expiry, ltp, lot, null, "ORB"))
+                        model.addTrade(TrendSetuPaper.Position(today, orb.side, strike, chain.expiry, ltp, lot, null, "ORB", state.market.name))
                     }) { Text("ORB paper trade: $strike ${orb.side} @ ${money(ltp)}") }
                 }
             }
