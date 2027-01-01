@@ -15,6 +15,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
@@ -31,6 +33,7 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -80,6 +83,8 @@ private fun money(value: Double) = "%.1f".format(Locale.US, value)
 private fun App(model: TrendStore) {
     val state by model.state.collectAsStateWithLifecycle()
     var tab by remember { mutableIntStateOf(0) }
+    var pick by remember { mutableStateOf<Pair<Int, String>?>(null) }
+    pick?.let { (strike, side) -> BuyDialog(state, model, strike, side) { pick = null } }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -117,8 +122,11 @@ private fun App(model: TrendStore) {
             state.message?.let { item { Text(it) } }
             when (tab) {
                 0 -> item { SignalTab(state, model) }
-                1 -> chainTab(state)
-                2 -> tradesTab(state)
+                1 -> chainTab(state) { strike, side -> pick = strike to side }
+                2 -> {
+                    if (state.trades.any { it.exit == null }) item { TradeCard(state, model) }
+                    tradesTab(state)
+                }
                 else -> item { SettingsTab(state, model) }
             }
         }
@@ -225,7 +233,7 @@ private fun TradeCard(state: UiState, model: TrendStore) {
     }
 }
 
-private fun androidx.compose.foundation.lazy.LazyListScope.chainTab(state: UiState) {
+private fun androidx.compose.foundation.lazy.LazyListScope.chainTab(state: UiState, onPick: (Int, String) -> Unit) {
     val chain = state.chain
     if (chain == null) {
         item { Text("Option chain abhi nahi mili.") }
@@ -235,11 +243,13 @@ private fun androidx.compose.foundation.lazy.LazyListScope.chainTab(state: UiSta
     val center = chain.rows.indexOfFirst { it.strike == atm }
     val near = chain.rows.subList(maxOf(0, center - 8), minOf(chain.rows.size, center + 9))
     item { Text("Expiry ${chain.expiry} | Spot ${money(chain.spot)} | ${istFormat("HH:mm:ss", chain.fetchedAtMs)}") }
+    item { Text("Paper buy ke liye CE price ya PE price dabao.", style = MaterialTheme.typography.bodySmall) }
     item { ChainRow("CE OI (chg)", "CE price", "Strike", "PE price", "PE OI (chg)", false) }
     items(near, key = { it.strike }) { s ->
         ChainRow(
             "${lakh(s.ceOi)} (${lakh(s.ceOiChange)})", s.ceLtp?.let { money(it) } ?: "-", "${s.strike}",
-            s.peLtp?.let { money(it) } ?: "-", "${lakh(s.peOi)} (${lakh(s.peOiChange)})", s.strike == atm
+            s.peLtp?.let { money(it) } ?: "-", "${lakh(s.peOi)} (${lakh(s.peOiChange)})", s.strike == atm,
+            { onPick(s.strike, "CE") }, { onPick(s.strike, "PE") }
         )
     }
 }
@@ -247,11 +257,20 @@ private fun androidx.compose.foundation.lazy.LazyListScope.chainTab(state: UiSta
 private fun lakh(value: Long) = "%.1fL".format(Locale.US, value / 100_000.0)
 
 @Composable
-private fun ChainRow(a: String, b: String, c: String, d: String, e: String, atm: Boolean) {
+private fun ChainRow(
+    a: String, b: String, c: String, d: String, e: String, atm: Boolean,
+    onCe: (() -> Unit)? = null, onPe: (() -> Unit)? = null
+) {
     val background = if (atm) MaterialTheme.colorScheme.primaryContainer else Color.Transparent
     Row(Modifier.fillMaxWidth().background(background).padding(vertical = 4.dp)) {
-        listOf(a to 1.4f, b to 1f, c to 1f, d to 1f, e to 1.4f).forEach { (text, weight) ->
-            Text(text, Modifier.weight(weight), textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall)
+        listOf(a to 1.4f, b to 1f, c to 1f, d to 1f, e to 1.4f).forEachIndexed { i, (text, weight) ->
+            val tap = when (i) {
+                1 -> onCe
+                3 -> onPe
+                else -> null
+            }
+            val cell = if (tap != null) Modifier.weight(weight).clickable(onClick = tap).padding(vertical = 10.dp) else Modifier.weight(weight)
+            Text(text, cell, textAlign = TextAlign.Center, style = MaterialTheme.typography.labelSmall)
         }
     }
 }
@@ -304,6 +323,38 @@ private fun SettingsTab(state: UiState, model: TrendStore) {
         if (state.hasToken) Button(onClick = { model.clearToken() }) { Text("Token hatao") }
         Text("Token phone me encrypted rehta hai. App sirf data padhta hai, order nahi lagata.", style = MaterialTheme.typography.bodySmall)
     }
+}
+
+@Composable
+private fun BuyDialog(state: UiState, model: TrendStore, strike: Int, side: String, close: () -> Unit) {
+    val chain = state.chain
+    val ltp = chain.premium(strike, side)
+    val lot = state.lotSize
+    val busy = state.trades.any { it.exit == null }
+    val ready = !busy && chain != null && ltp != null && lot != null
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("Paper buy: $strike $side") },
+        text = {
+            Text(
+                when {
+                    busy -> "Pehle khula paper trade exit karo."
+                    ltp == null || lot == null -> "Taaza price nahi hai. Market time me try karo."
+                    else -> "1 lot ($lot) @ ${money(ltp)} = Rs ${money(ltp * lot)}\nSL ${money(TrendSetuSignalEngine.stopLoss(ltp))} | Target ${money(TrendSetuSignalEngine.target(ltp))}\nAsli order nahi lagega."
+                }
+            )
+        },
+        confirmButton = {
+            TextButton(enabled = ready, onClick = {
+                if (chain != null && ltp != null && lot != null) {
+                    val today = istFormat("yyyy-MM-dd", System.currentTimeMillis())
+                    model.addTrade(TrendSetuPaper.Position(today, side, strike, chain.expiry, ltp, lot, null, "MANUAL"))
+                }
+                close()
+            }) { Text("Buy (paper)") }
+        },
+        dismissButton = { TextButton(onClick = close) { Text("Cancel") } }
+    )
 }
 
 @Composable

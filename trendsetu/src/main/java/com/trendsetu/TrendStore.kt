@@ -179,7 +179,7 @@ class TrendStore private constructor(app: Context) {
             }
             last = signal
         }
-        val stats = TrendSetuPaper.dayStats(state.value.trades, today)
+        val stats = TrendSetuPaper.dayStats(state.value.trades.filter { it.tag != "MANUAL" }, today)
         mutable.update {
             it.copy(
                 hasToken = true, message = null,
