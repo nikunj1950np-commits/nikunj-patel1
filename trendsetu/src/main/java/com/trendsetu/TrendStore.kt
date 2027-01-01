@@ -31,7 +31,8 @@ data class UiState(
     val openChain: Chain? = null,
     val lotSize: Int? = null,
     val trades: List<TrendSetuPaper.Position> = emptyList(),
-    val updatedAtMs: Long = 0
+    val updatedAtMs: Long = 0,
+    val quote: Quote? = null
 )
 
 /** A price is usable only during market hours and if it was fetched in the last 90 seconds. */
@@ -108,6 +109,19 @@ class TrendStore private constructor(app: Context) {
         } catch (e: Exception) {
             mutable.update { it.copy(message = "Data padhne me dikkat: ${e.javaClass.simpleName}", result = null, chain = null, openChain = null) }
         }
+    }
+
+    /** Latest NIFTY price only, cheap enough to poll every few seconds while the screen is open. */
+    suspend fun refreshQuote() {
+        if (!storage.isTokenConfigured()) return
+        val quote = try {
+            withContext(Dispatchers.IO) { api.quote() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null // An old price is dropped instead of being shown as live.
+        }
+        mutable.update { it.copy(quote = quote) }
     }
 
     private fun candles(key: String, minutes: Int, days: Int, now: Long): List<OhlcvBar> {

@@ -35,6 +35,8 @@ data class Strike(
 
 data class Chain(val expiry: String, val spot: Double, val rows: List<Strike>, val fetchedAtMs: Long)
 
+data class Quote(val price: Double, val previousClose: Double?, val fetchedAtMs: Long)
+
 data class Contracts(val expiries: List<String>, val lotSize: Int?)
 
 /** Read-only Upstox market data. There is no order call in this app. */
@@ -78,6 +80,14 @@ class UpstoxApi(private val token: () -> String?) {
 
     fun today(key: String, minutes: Int): List<OhlcvBar> =
         candles("https://api.upstox.com/v3/historical-candle/intraday/${encoded(key)}/minutes/$minutes")
+
+    fun quote(): Quote {
+        val url = "https://api.upstox.com/v3/market-quote/ltp".toHttpUrl().newBuilder()
+            .addQueryParameter("instrument_key", NIFTY_KEY).build()
+        val rows = data(url.toString()) as JSONObject
+        val row = rows.getJSONObject(rows.keys().next())
+        return Quote(row.getDouble("last_price"), row.optDouble("cp").takeIf { it > 0 }, System.currentTimeMillis())
+    }
 
     fun contracts(todayIst: String): Contracts {
         val url = "https://api.upstox.com/v2/option/contract".toHttpUrl().newBuilder()

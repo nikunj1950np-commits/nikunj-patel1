@@ -89,6 +89,14 @@ private fun App(model: TrendStore) {
             }
         }
     }
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                model.refreshQuote()
+                delay(3_000)
+            }
+        }
+    }
     val view = LocalView.current
     val signal = state.result?.signal
     LaunchedEffect(signal) {
@@ -105,6 +113,7 @@ private fun App(model: TrendStore) {
     }) { padding ->
         LazyColumn(Modifier.padding(padding).padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             item { Text("TrendSetu  |  NIFTY 50 intraday", style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 8.dp)) }
+            item { PriceHeader(state.quote) }
             state.message?.let { item { Text(it) } }
             when (tab) {
                 0 -> item { SignalTab(state, model) }
@@ -113,6 +122,28 @@ private fun App(model: TrendStore) {
                 else -> item { SettingsTab(state, model) }
             }
         }
+    }
+}
+
+@Composable
+private fun PriceHeader(quote: Quote?) {
+    if (quote == null) {
+        Text("NIFTY price: -")
+        return
+    }
+    val change = quote.previousClose?.let { quote.price - it }
+    val now = System.currentTimeMillis()
+    val open = istFormat("HHmm", now) in "0915".."1529" && istFormat("EEE", now) !in listOf("Sat", "Sun")
+    Column {
+        Text(
+            "NIFTY ${money(quote.price)}" + (change?.let { "  (${if (it >= 0) "+" else ""}${money(it)})" } ?: ""),
+            color = if ((change ?: 0.0) >= 0) Up else Down,
+            style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold
+        )
+        Text(
+            (if (open) "Live" else "Market band, aakhri price") + " | " + istFormat("HH:mm:ss", quote.fetchedAtMs),
+            style = MaterialTheme.typography.labelSmall
+        )
     }
 }
 
