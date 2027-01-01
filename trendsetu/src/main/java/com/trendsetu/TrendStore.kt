@@ -3,6 +3,7 @@ package com.trendsetu
 import android.content.Context
 import com.example.data.remote.upstox.EncryptedUpstoxTokenStorage
 import com.example.domain.engine.OhlcvBar
+import com.example.domain.engine.TrendSetuAlerts
 import com.example.domain.engine.TrendSetuPaper
 import com.example.domain.engine.TrendSetuSignalEngine
 import kotlinx.coroutines.CancellationException
@@ -32,7 +33,9 @@ data class UiState(
     val lotSize: Int? = null,
     val trades: List<TrendSetuPaper.Position> = emptyList(),
     val updatedAtMs: Long = 0,
-    val quote: Quote? = null
+    val quote: Quote? = null,
+    val range: TrendSetuSignalEngine.OpeningRange? = null,
+    val breakout: TrendSetuAlerts.Breakout? = null
 )
 
 /** A price is usable only during market hours and if it was fetched in the last 90 seconds. */
@@ -182,6 +185,8 @@ class TrendStore private constructor(app: Context) {
                 hasToken = true, message = null,
                 result = evaluate(now / 1000, stats.first, stats.second),
                 bars = spot5, levels = TrendSetuSignalEngine.levels(previous), markers = markers,
+                range = TrendSetuSignalEngine.openingRange(spot5, now / 1000),
+                breakout = TrendSetuAlerts.breakout(spot5, now / 1000),
                 chain = chain, openChain = openChain, lotSize = info.lotSize, updatedAtMs = now
             )
         }
@@ -191,7 +196,7 @@ class TrendStore private constructor(app: Context) {
         list.forEach { p ->
             put(JSONObject().apply {
                 put("date", p.date); put("side", p.side); put("strike", p.strike); put("expiry", p.expiry)
-                put("entry", p.entry); put("quantity", p.quantity); p.exit?.let { put("exit", it) }
+                put("entry", p.entry); put("quantity", p.quantity); p.exit?.let { put("exit", it) }; put("tag", p.tag)
             })
         }
     }.toString()
@@ -202,7 +207,8 @@ class TrendStore private constructor(app: Context) {
             val o = array.getJSONObject(i)
             TrendSetuPaper.Position(
                 o.getString("date"), o.getString("side"), o.getInt("strike"), o.getString("expiry"),
-                o.getDouble("entry"), o.getInt("quantity"), if (o.has("exit")) o.getDouble("exit") else null
+                o.getDouble("entry"), o.getInt("quantity"), if (o.has("exit")) o.getDouble("exit") else null,
+                o.optString("tag", "SCORE")
             )
         }
     } catch (e: JSONException) {

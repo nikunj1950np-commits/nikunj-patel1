@@ -168,6 +168,7 @@ private fun SignalTab(state: UiState, model: TrendStore) {
             }
         }
         if (state.updatedAtMs > 0) Text("Update: " + istFormat("dd MMM HH:mm:ss", state.updatedAtMs), style = MaterialTheme.typography.labelSmall)
+        OrbCard(state, model)
         AlertCard(state)
         TradeCard(state, model)
         if (state.bars.isNotEmpty()) Chart(state)
@@ -263,7 +264,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.tradesTab(state: UiSt
     items(closed.reversed()) { p ->
         Card(Modifier.fillMaxWidth()) {
             Column(Modifier.padding(10.dp)) {
-                Text("${p.date}  ${p.strike} ${p.side}")
+                Text("${p.date}  ${p.strike} ${p.side}  ${p.tag}")
                 Text(
                     "${money(p.entry)} -> ${money(p.exit ?: 0.0)}   Rs ${money(TrendSetuPaper.netPnl(p))}",
                     color = if (TrendSetuPaper.netPnl(p) > 0) Up else Down
@@ -277,8 +278,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.tradesTab(state: UiSt
 private fun ShareButton(closed: List<TrendSetuPaper.Position>) {
     val context = LocalContext.current
     Button(enabled = closed.isNotEmpty(), onClick = {
-        val csv = "Date,Side,Strike,Expiry,Entry,Exit,Quantity,Net\n" + closed.joinToString("\n") {
-            "${it.date},${it.side},${it.strike},${it.expiry},${it.entry},${it.exit},${it.quantity},${TrendSetuPaper.netPnl(it)}"
+        val csv = "Date,Side,Strike,Expiry,Entry,Exit,Quantity,Net,Type\n" + closed.joinToString("\n") {
+            "${it.date},${it.side},${it.strike},${it.expiry},${it.entry},${it.exit},${it.quantity},${TrendSetuPaper.netPnl(it)},${it.tag}"
         }
         val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, csv)
         context.startActivity(Intent.createChooser(send, "Journal share karein"))
@@ -302,6 +303,40 @@ private fun SettingsTab(state: UiState, model: TrendStore) {
         if (failed) Text("Token save nahi hua. Poora token dobara paste karein.", color = Down)
         if (state.hasToken) Button(onClick = { model.clearToken() }) { Text("Token hatao") }
         Text("Token phone me encrypted rehta hai. App sirf data padhta hai, order nahi lagata.", style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+@Composable
+private fun OrbCard(state: UiState, model: TrendStore) {
+    val range = state.range ?: return
+    val today = istFormat("yyyy-MM-dd", System.currentTimeMillis())
+    // Levels from an earlier day are not shown.
+    if (state.updatedAtMs == 0L || istFormat("yyyy-MM-dd", state.updatedAtMs) != today) return
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Opening range: ${money(range.low)} - ${money(range.high)}", fontWeight = FontWeight.Bold)
+            val orb = state.breakout
+            if (orb == null) {
+                Text("Breakout abhi nahi (9:30 se 11:30).")
+            } else {
+                Text(
+                    "${orb.side} breakout ${istFormat("HH:mm", orb.closedAtSec * 1000)} par: entry ${money(orb.close)}, SL ${money(orb.stop)}, target ${money(orb.target)}",
+                    color = if (orb.side == "CE") Up else Down
+                )
+                val chain = state.chain
+                val strike = (Math.round(orb.close / 50) * 50).toInt()
+                val ltp = chain.premium(strike, orb.side)
+                val lot = state.lotSize
+                val taken = state.trades.any { it.exit == null || (it.date == today && it.tag == "ORB") }
+                val fresh = System.currentTimeMillis() / 1000 - orb.closedAtSec < 600
+                if (fresh && !taken && chain != null && ltp != null && lot != null) {
+                    Button(onClick = {
+                        model.addTrade(TrendSetuPaper.Position(today, orb.side, strike, chain.expiry, ltp, lot, null, "ORB"))
+                    }) { Text("ORB paper trade: $strike ${orb.side} @ ${money(ltp)}") }
+                }
+            }
+            Text("Sirf practice. Test me ORB ne paisa nahi kamaya.", style = MaterialTheme.typography.bodySmall, color = Down)
+        }
     }
 }
 
@@ -362,6 +397,10 @@ private fun Chart(state: UiState) {
         val range = (high - low).coerceAtLeast(1.0)
         val pad = 14.dp.toPx()
         fun y(price: Double) = (pad + (high - price) / range * (size.height - 2 * pad)).toFloat()
+        state.range?.let { o ->
+            listOf(o.high, o.low).filter { it in low..high }
+                .forEach { drawLine(Color.White, Offset(0f, y(it)), Offset(size.width, y(it)), strokeWidth = 2f) }
+        }
         state.levels?.let { lv ->
             listOf(lv.cprTop to Color.Gray, lv.cprBottom to Color.Gray, lv.r1 to Down, lv.s1 to Up)
                 .filter { it.first in low..high }
@@ -393,5 +432,5 @@ private fun Chart(state: UiState) {
             }
         }
     }
-    Text("Neela EMA 9, peela EMA 21. Hara teer BUY CE, gulabi teer BUY PE.", style = MaterialTheme.typography.labelSmall)
+    Text("Neela EMA 9, peela EMA 21, safed opening range. Hara teer BUY CE, gulabi teer BUY PE.", style = MaterialTheme.typography.labelSmall)
 }

@@ -5,6 +5,35 @@ object TrendSetuAlerts {
 
     const val REPEAT_GAP_MIN = 15
     const val SQUARE_OFF_MIN = 15 * 60 + 10
+    private const val IST_OFFSET_SEC = 19_800L
+
+    /** Opening range breakout: first 5 min close outside the 9:15-9:30 range, up to 11:30 IST. */
+    data class Breakout(
+        val side: String,
+        val close: Double,
+        val stop: Double,
+        val target: Double,
+        val closedAtSec: Long
+    )
+
+    fun breakout(bars5m: List<OhlcvBar>, nowSec: Long): Breakout? {
+        val range = TrendSetuSignalEngine.openingRange(bars5m, nowSec) ?: return null
+        val day = (nowSec + IST_OFFSET_SEC) / 86_400
+        for (bar in bars5m) {
+            val local = bar.timestampSec + IST_OFFSET_SEC
+            val minute = local % 86_400 / 60
+            if (local / 86_400 != day || minute < 9 * 60 + 30 || minute >= 11 * 60 + 30) continue
+            if (bar.timestampSec + 300 > nowSec) continue
+            val side = when {
+                bar.close > range.high -> "CE"
+                bar.close < range.low -> "PE"
+                else -> continue
+            }
+            val stop = if (side == "CE") range.low else range.high
+            return Breakout(side, bar.close, stop, bar.close + 1.5 * (bar.close - stop), bar.timestampSec + 300)
+        }
+        return null
+    }
 
     data class Alert(val key: String, val title: String, val text: String)
 

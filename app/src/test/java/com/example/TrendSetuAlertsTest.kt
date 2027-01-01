@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.domain.engine.OhlcvBar
 import com.example.domain.engine.TrendSetuAlerts
 import com.example.domain.engine.TrendSetuPaper
 import com.example.domain.engine.TrendSetuSignalEngine.Signal
@@ -28,6 +29,20 @@ class TrendSetuAlertsTest {
         assertTrue(due(600, Signal.WATCH).isEmpty())
         assertTrue(due(600, Signal.WAIT).isEmpty())
         assertTrue(due(600, null).isEmpty())
+    }
+
+    @Test fun openingRangeBreakoutUsesClosedCandle() {
+        val nineFifteen = 1_799_034_300L // 4 Jan 2027 09:15 IST
+        fun bar(i: Int, close: Double) =
+            OhlcvBar(nineFifteen + i * 300L, 100.0, maxOf(close, 110.0), minOf(close, 90.0), close, 0)
+        val range = listOf(bar(0, 100.0), bar(1, 100.0), bar(2, 100.0))
+        val bars = range + bar(3, 120.0)
+        assertEquals(null, TrendSetuAlerts.breakout(bars, nineFifteen + 1199))
+        val up = TrendSetuAlerts.breakout(bars, nineFifteen + 1200)!!
+        assertEquals("CE", up.side)
+        assertEquals(90.0, up.stop, 0.0)
+        assertEquals(165.0, up.target, 0.0)
+        assertEquals("PE", TrendSetuAlerts.breakout(range + bar(3, 80.0), nineFifteen + 1200)!!.side)
     }
 
     @Test fun openTradeGivesExitAlertsOnce() {

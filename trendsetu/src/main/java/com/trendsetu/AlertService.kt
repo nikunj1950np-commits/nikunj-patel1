@@ -152,6 +152,16 @@ class AlertService : Service() {
             date, minute, state.result?.signal, state.result?.atmStrike, open,
             open?.let { state.openChain.premium(it.strike, it.side) }, map
         ).toMutableList()
+        // Only a fresh breakout is announced, once a day, and not while a trade is open.
+        val orb = state.breakout
+        if (orb != null && open == null && "$date|ORB" !in map &&
+            System.currentTimeMillis() / 1000 - orb.closedAtSec < 600
+        ) {
+            alerts += TrendSetuAlerts.Alert(
+                "$date|ORB", "ORB breakout: ${orb.side} (paper)",
+                "NIFTY ${orb.close.toInt()}, SL ${orb.stop.toInt()}, target ${orb.target.toInt()}"
+            )
+        }
         if (failures >= 4 && "$date|DATA" !in map) {
             alerts += TrendSetuAlerts.Alert("$date|DATA", "TrendSetu: data nahi aa raha", state.message.orEmpty())
         }
