@@ -12,6 +12,8 @@ START = dt.date(2022, 1, 3)
 SPLIT = dt.date(2025, 1, 1)
 # Assumed option buying cost (charges, spread, time decay) expressed in index points per trade.
 COST = 6.0
+# SENSEX trades at about 3.2 times the NIFTY level, so point distances are scaled by this.
+SCALE = 1.0
 EXIT_MIN = 15 * 60 + 10
 
 
@@ -91,7 +93,7 @@ def coin_toss(bars, prev):
     i = rng.choice(choices)
     side = rng.choice((1, -1))
     c = bars[i]["c"]
-    return trade(bars, i, side, c - side * 30, c + side * 60)
+    return trade(bars, i, side, c - side * 30 * SCALE, c + side * 60 * SCALE)
 
 
 IDEAS = [("Opening range breakout", opening_range), ("Trend pullback (EMA 9/21)", pullback),
@@ -125,13 +127,13 @@ def report(days):
     return "\n".join(lines)
 
 
-def download():
+def download(key=None):
     from trendsetu_fetch import SPOT, TOKEN, v3
     if not TOKEN:
         sys.exit("UPSTOX_ANALYTICS_TOKEN is not set")
     end = dt.datetime.now(IST).date() - dt.timedelta(days=1)
     by_day = {}
-    for ts, o, h, l, c, _ in sorted(v3(SPOT, "minutes", 5, START, end).values()):
+    for ts, o, h, l, c, _ in sorted(v3(key or SPOT, "minutes", 5, START, end).values()):
         t = dt.datetime.fromtimestamp(ts, IST)
         by_day.setdefault(t.date(), []).append(
             {"day": t.date(), "m": t.hour * 60 + t.minute, "o": o, "h": h, "l": l, "c": c})
@@ -141,6 +143,9 @@ def download():
 
 if __name__ == "__main__":
     text = report(download())
+    SCALE, COST = 3.2, 6.0 * 3.2
+    sensex = report(download("BSE_INDEX|SENSEX"))
+    text = f"NIFTY\n{text}\n\nSENSEX\n{sensex}"
     print(text)
     escaped = text.replace("%", "%25").replace("\n", "%0A")
     print(f"::notice title=TrendSetu ideas::{escaped}")
