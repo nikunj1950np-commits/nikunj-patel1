@@ -84,6 +84,39 @@ def trend_day(bars, prev):
     return None
 
 
+def rsi(values, n=14):
+    up = down = 0.0
+    out = [50.0]
+    for i in range(1, len(values)):
+        d = values[i] - values[i - 1]
+        up += (max(d, 0) - up) / n
+        down += (max(-d, 0) - down) / n
+        out.append(100 - 100 / (1 + up / down) if down else 100.0)
+    return out
+
+
+def macd_combo(bars, prev):
+    """EMA 9/21 trend, MACD histogram turning that way, RSI on the same side. Stop: last 3 candles."""
+    closes = [b["c"] for b in prev + bars]
+    fast, slow = ema(closes, 9), ema(closes, 21)
+    line = [a - b for a, b in zip(ema(closes, 12), ema(closes, 26))]
+    hist = [a - b for a, b in zip(line, ema(line, 9))]
+    strength = rsi(closes)
+    for i, b in enumerate(bars):
+        if not 9 * 60 + 45 <= b["m"] < 14 * 60 + 30 or i < 2:
+            continue
+        j = len(prev) + i
+        for side in (1, -1):
+            crossed = side * hist[j] > 0 and side * hist[j - 1] <= 0
+            trend = side * (fast[j] - slow[j]) > 0
+            momentum = side * (strength[j] - 50) > 5
+            recent = bars[i - 2:i + 1]
+            stop = min(x["l"] for x in recent) if side > 0 else max(x["h"] for x in recent)
+            if crossed and trend and momentum and side * (b["c"] - stop) > 0:
+                return trade(bars, i, side, stop, b["c"] + 2 * (b["c"] - stop))
+    return None
+
+
 def coin_toss(bars, prev):
     """Baseline: random side and time. A real idea must clearly beat this."""
     rng = random.Random(bars[0]["day"].toordinal())
@@ -97,7 +130,7 @@ def coin_toss(bars, prev):
 
 
 IDEAS = [("Opening range breakout", opening_range), ("Trend pullback (EMA 9/21)", pullback),
-         ("Trend day", trend_day), ("Random (baseline)", coin_toss)]
+         ("Trend day", trend_day), ("MACD + EMA + RSI", macd_combo), ("Random (baseline)", coin_toss)]
 
 
 def stats(points):
