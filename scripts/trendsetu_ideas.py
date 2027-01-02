@@ -14,6 +14,8 @@ SPLIT = dt.date(2025, 1, 1)
 COST = 6.0
 # SENSEX trades at about 3.2 times the NIFTY level, so point distances are scaled by this.
 SCALE = 1.0
+# (target, stop) in NIFTY points; when set it replaces each idea's own exit.
+FIXED = None
 EXIT_MIN = 15 * 60 + 10
 
 
@@ -27,6 +29,8 @@ def ema(values, n):
 def trade(bars, i, side, stop, target):
     """Enter at the close of bar i. side is +1 (call) or -1 (put). Returns index points."""
     entry = bars[i]["c"]
+    if FIXED:
+        target, stop = entry + side * FIXED[0] * SCALE, entry - side * FIXED[1] * SCALE
     for b in bars[i + 1:]:
         # If stop and target fall in one candle the stop is assumed first. Gaps fill at the open.
         if (b["l"] if side > 0 else -b["h"]) <= side * stop:
@@ -160,6 +164,17 @@ def report(days):
     return "\n".join(lines)
 
 
+def small_target(days):
+    """Same entries, fixed small target."""
+    global FIXED
+    parts = []
+    for stop in (30, 50):
+        FIXED = (50, stop)
+        parts.append(f"== Target 50, stop {stop} (NIFTY points, scaled for SENSEX)\n{report(days)}")
+    FIXED = None
+    return "\n".join(parts)
+
+
 def download(key=None):
     from trendsetu_fetch import SPOT, TOKEN, v3
     if not TOKEN:
@@ -175,10 +190,10 @@ def download(key=None):
 
 
 if __name__ == "__main__":
-    text = report(download())
+    nifty = small_target(download())
     SCALE, COST = 3.2, 6.0 * 3.2
-    sensex = report(download("BSE_INDEX|SENSEX"))
-    text = f"NIFTY\n{text}\n\nSENSEX\n{sensex}"
+    sensex = small_target(download("BSE_INDEX|SENSEX"))
+    text = f"NIFTY\n{nifty}\n\nSENSEX\n{sensex}"
     print(text)
     escaped = text.replace("%", "%25").replace("\n", "%0A")
     print(f"::notice title=TrendSetu ideas::{escaped}")
